@@ -1,0 +1,331 @@
+import { AUTH_STRENGTH_RANK, type AuthStrength } from '@zt/shared';
+import {
+  DEFAULT_GUARDRAILS,
+  type AccessContext, type ConditionResult, type Decision, type DecisionOutcome, type DeviceRequirement,
+  type Policy, type PolicyConditions, type PolicyObligations, type PolicyTrace, type ReasonCode, type SensitivityGuardrails,
+} from './types.ts';
+
+/**
+ * Policy Decision Point (PDP).
+ *
+ * Semantics (see docs/policy-model.md):
+ *  1. Default deny. Access requires at least one matching, satisfied ALLOW policy.
+ *  2. Platform pre-checks run first: disabled user, unpublished app, no healthy connector.
+ *  3. DENY policies are mandatory requirements: when a DENY policy matches the subject/app/action,
+ *     access is denied unless every one of its conditions is met. A DENY policy with no
+ *     conditions blocks unconditionally. Deny always overrides allow.
+ *  4. ALLOW policies are merged with the tenant's sensitivity guardrails (stricter value wins),
+ *     so an admin can never accidentally publish a critical app without MFA/healthy device.
+ *  5. Monitor-mode policies never affect the outcome; their would-be decision is recorded.
+ *  6. When access is not granted, the failures of the "closest" policy are translated into a
+ *     remediable outcome (REQUIRE_MFA, REQUIRE_STEP_UP, REQUIRE_MANAGED_DEVICE) when that is the
+ *     only thing missing, otherwise DENY. Every decision carries plain-language reasons.
+ */
+
+const DEVICE_RANK: Record<DeviceRequirement, number> = { any: 0, registered: 1, healthy_or_warning: 2, healthy: 3 };
+
+const POSTURE_CHECK_REMEDIATION: Record<string, string> = {
+  managed: 'Enroll this device in your organization\'s device management (MDM).',
+  disk_encryption: 'Enable disk encryption (FileVault / BitLocker), then re-run the device posture check.',
+  edr: 'Start your endpoint protection (EDR) agent, then re-run the device posture check.',
+  os_version: 'Update your operating system, then re-run the device posture check.',
+  firewall: 'Turn on the operating system firewall.',
+  checkin_fresh: 'Open the device agent and re-run the posture check.',
+  known_os: 'Re-install the device agent so your operating system can be detected.',
+};
+const POSTURE_CHECK_LABEL: Record<string, string> = {
+  managed: 'device management', disk_encryption: 'disk encryption', edr: 'endpoint protection',
+  os_version: 'minimum OS version', firewall: 'firewall', checkin_fresh: 'recent check-in', known_os: 'OS detection',
+};
+
+export function mergeConditions(policy: PolicyConditions, guard: SensitivityGuardrails[string]): PolicyConditions {
+  if (!guard) return policy;
+  const out: PolicyConditions = { ...policy };
+  if (guard.minAuthStrength) {
+    const cur = policy.minAuthStrength ?? 'none';
+    out.minAuthStrength = AUTH_STRENGTH_RANK[guard.minAuthStrength] > AUTH_STRENGTH_RANK[cur] ? guard.minAuthStrength : cur;
+  }
+  if (guard.device) {
+    const cur = policy.device ?? 'any';
+    out.device = DEVICE_RANK[guard.device] > DEVICE_RANK[cur] ? guard.device : cur;
+  }
+  if (guard.requireManagedDevice) out.requireManagedDevice = true;
+  if (guard.maxRiskScore !== undefined) out.maxRiskScore = Math.min(policy.maxRiskScore ?? 100, guard.maxRiskScore);
+  return out;
+}
+
+function localTime(now: Date, timezone: string): { day: number; hour: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(now);
+    const wd = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
+    const hour = parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10);
+    return { day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(wd), hour };
+  } catch {
+    return { day: now.getUTCDay(), hour: now.getUTCHours() };
+  }
+}
+
+export interface ConditionEvalResult { results: ConditionResult[]; isolation: boolean }
+
+export function evaluateConditions(c: PolicyConditions, ctx: AccessContext, now: Date): ConditionEvalResult {
+  const r: ConditionResult[] = [];
+  let isolation = false;
+  const dev = ctx.device;
+  const isolationEligible = !!c.allowUnmanagedViaIsolation && ctx.application.sensitivity === 'low';
+
+  if (c.minAuthStrength && c.minAuthStrength !== 'none') {
+    const ok = AUTH_STRENGTH_RANK[ctx.authStrength] >= AUTH_STRENGTH_RANK[c.minAuthStrength];
+    const needsMfa = c.minAuthStrength === 'mfa';
+    r.push({
+      condition: `auth_strength>=${c.minAuthStrength}`, passed: ok,
+      code: ok ? 'ALLOWED' : needsMfa ? 'MFA_REQUIRED' : 'STEP_UP_REQUIRED',
+      message: ok ? `Signed in with ${label(ctx.authStrength)}`
+        : needsMfa ? 'This app requires multi-factor authentication (MFA).'
+        : 'This app requires a phishing-resistant sign-in (security key or passkey).',
+      remediation: ok ? undefined : needsMfa ? 'Complete the MFA prompt to continue.' : 'Sign in again using your security key or passkey.',
+    });
+  }
+
+  const devReq = c.device ?? 'any';
+  if (devReq !== 'any') {
+    if (!dev || !dev.registered) {
+      if (isolationEligible) { isolation = true; r.push({ condition: `device>=${devReq}`, passed: true, code: 'ALLOWED', message: 'Unregistered device: access limited to an isolated browser session.' }); }
+      else r.push({ condition: `device>=${devReq}`, passed: false, code: 'DEVICE_NOT_REGISTERED', message: 'Your device is not registered.', remediation: 'Register this device from the portal\'s "My device" page, then try again.' });
+    } else {
+      const ok = devReq === 'registered' ? true
+        : devReq === 'healthy_or_warning' ? dev.posture === 'healthy' || dev.posture === 'warning'
+        : dev.posture === 'healthy';
+      if (!ok && isolationEligible) {
+        isolation = true;
+        r.push({ condition: `device>=${devReq}`, passed: true, code: 'ALLOWED', message: 'Device posture is not healthy: access limited to an isolated browser session.' });
+      } else {
+        const failed = (dev.failedChecks ?? []).map((f) => POSTURE_CHECK_LABEL[f] ?? f);
+        r.push({
+          condition: `device>=${devReq}`, passed: ok, code: ok ? 'ALLOWED' : 'DEVICE_POSTURE_FAILED',
+          message: ok ? `Device posture is ${dev.posture}` : failed.length
+            ? `Your device posture is unhealthy (failed: ${failed.join(', ')}).`
+            : `Your device posture is ${dev.posture}; this app requires a ${devReq === 'healthy' ? 'healthy' : 'compliant'} device.`,
+          remediation: ok ? undefined : (dev.failedChecks ?? []).map((f) => POSTURE_CHECK_REMEDIATION[f]).filter(Boolean).join(' ') || 'Re-run the device posture check from the portal. Contact IT if the issue persists.',
+        });
+      }
+    }
+  }
+
+  if (c.requireManagedDevice) {
+    const ok = !!dev?.registered && dev.managed;
+    if (!ok && isolationEligible) { isolation = true; r.push({ condition: 'managed_device', passed: true, code: 'ALLOWED', message: 'Unmanaged device: access limited to an isolated browser session.' }); }
+    else r.push({
+      condition: 'managed_device', passed: ok, code: ok ? 'ALLOWED' : !dev?.registered ? 'DEVICE_NOT_REGISTERED' : 'DEVICE_UNMANAGED',
+      message: ok ? 'Using a managed device' : !dev?.registered ? 'Your device is not registered.' : 'This app requires a device managed by your organization.',
+      remediation: ok ? undefined : !dev?.registered ? 'Register this device from the portal\'s "My device" page.' : 'Use a company-managed device, or enroll this device in device management (MDM).',
+    });
+  }
+
+  const country = ctx.network.country?.toUpperCase();
+  if (c.blockedCountries?.length) {
+    const ok = !country || !c.blockedCountries.map((x) => x.toUpperCase()).includes(country);
+    r.push({ condition: 'location_not_blocked', passed: ok, code: ok ? 'ALLOWED' : 'LOCATION_BLOCKED',
+      message: ok ? 'Location permitted' : 'Access from your current location is not permitted.',
+      remediation: ok ? undefined : 'Contact your IT or security team if you are travelling for work.' });
+  }
+  if (c.allowedCountries?.length) {
+    const ok = !!country && c.allowedCountries.map((x) => x.toUpperCase()).includes(country);
+    r.push({ condition: 'location_allowed', passed: ok, code: ok ? 'ALLOWED' : 'LOCATION_BLOCKED',
+      message: ok ? `Location ${country} permitted` : 'This app is only available from approved locations.',
+      remediation: ok ? undefined : 'Contact your IT or security team if you need access from this location.' });
+  }
+
+  if (c.timeWindow) {
+    const { day, hour } = localTime(now, c.timeWindow.timezone);
+    const ok = c.timeWindow.days.includes(day) && hour >= c.timeWindow.startHour && hour < c.timeWindow.endHour;
+    r.push({ condition: 'time_window', passed: ok, code: ok ? 'ALLOWED' : 'OUTSIDE_TIME_WINDOW',
+      message: ok ? 'Within allowed hours' : `This app is only available ${c.timeWindow.startHour}:00–${c.timeWindow.endHour}:00 (${c.timeWindow.timezone}) on permitted days.`,
+      remediation: ok ? undefined : 'Try again during the allowed hours, or ask the app owner for an exception.' });
+  }
+
+  if (c.maxRiskScore !== undefined) {
+    const ok = ctx.riskScore <= c.maxRiskScore;
+    r.push({ condition: `risk<=${c.maxRiskScore}`, passed: ok, code: ok ? 'ALLOWED' : 'RISK_TOO_HIGH',
+      message: ok ? `Risk score ${ctx.riskScore} is acceptable` : 'Unusual activity was detected on your account, so access is temporarily restricted.',
+      remediation: ok ? undefined : 'Contact your security team to review recent activity on your account.' });
+  }
+
+  if (c.maxSessionAgeMinutes !== undefined) {
+    const age = (now.getTime() - new Date(ctx.sessionStartedAt).getTime()) / 60000;
+    const ok = age <= c.maxSessionAgeMinutes;
+    r.push({ condition: `session_age<=${c.maxSessionAgeMinutes}m`, passed: ok, code: ok ? 'ALLOWED' : 'SESSION_TOO_OLD',
+      message: ok ? 'Session is recent' : 'Your sign-in is too old for this app.',
+      remediation: ok ? undefined : 'Sign out and sign in again.' });
+  }
+
+  return { results: r, isolation };
+}
+
+function label(a: AuthStrength): string {
+  return { none: 'no authentication', password: 'password only', mfa: 'multi-factor authentication', phishing_resistant: 'a phishing-resistant authenticator' }[a];
+}
+
+function subjectMatches(p: Policy, ctx: AccessContext): boolean {
+  const s = p.subjects;
+  if (s.everyone) return true;
+  if (s.users?.includes(ctx.user.id)) return true;
+  if (s.groups?.some((g) => ctx.user.groups.includes(g))) return true;
+  if (s.roles?.some((r) => ctx.user.roles.includes(r))) return true;
+  return false;
+}
+
+function targetMatches(p: Policy, ctx: AccessContext): boolean {
+  const t = p.targets;
+  if (t.all) return true;
+  if (t.applications?.includes(ctx.application.id)) return true;
+  if (t.sensitivities?.includes(ctx.application.sensitivity)) return true;
+  return false;
+}
+
+function actionMatches(p: Policy, ctx: AccessContext): boolean {
+  return !p.actions || p.actions.length === 0 || p.actions.includes(ctx.action);
+}
+
+const DENY_CODE_PRIORITY: ReasonCode[] = [
+  'LOCATION_BLOCKED', 'RISK_TOO_HIGH', 'DEVICE_NOT_REGISTERED', 'DEVICE_POSTURE_FAILED', 'DEVICE_UNMANAGED',
+  'OUTSIDE_TIME_WINDOW', 'SESSION_TOO_OLD', 'STEP_UP_REQUIRED', 'MFA_REQUIRED',
+];
+
+/** Translate a set of failed conditions into the most helpful outcome. */
+export function outcomeForFailures(failed: ConditionResult[]): { outcome: DecisionOutcome; code: ReasonCode } {
+  const codes = new Set(failed.map((f) => f.code));
+  const only = (...allowed: ReasonCode[]) => [...codes].every((c) => allowed.includes(c));
+  if (codes.size === 0) return { outcome: 'DENY', code: 'NOT_ENTITLED' };
+  if (only('MFA_REQUIRED')) return { outcome: 'REQUIRE_MFA', code: 'MFA_REQUIRED' };
+  if (only('MFA_REQUIRED', 'STEP_UP_REQUIRED')) return { outcome: 'REQUIRE_STEP_UP', code: 'STEP_UP_REQUIRED' };
+  if (only('DEVICE_UNMANAGED')) return { outcome: 'REQUIRE_MANAGED_DEVICE', code: 'DEVICE_UNMANAGED' };
+  // Several problems: report the one the user cannot fix by simply re-authenticating.
+  const primary = DENY_CODE_PRIORITY.find((c) => codes.has(c)) ?? failed[0]!.code;
+  return { outcome: 'DENY', code: primary };
+}
+
+export interface EvaluateOptions { guardrails?: SensitivityGuardrails; now?: Date }
+
+export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateOptions = {}): Decision {
+  const t0 = performance.now();
+  const now = opts.now ?? ctx.now ?? new Date();
+  const guardrails = opts.guardrails ?? DEFAULT_GUARDRAILS;
+  const finish = (d: Omit<Decision, 'evaluatedAt' | 'durationMs'>): Decision => ({
+    ...d, evaluatedAt: now.toISOString(), durationMs: +(performance.now() - t0).toFixed(3),
+  });
+  const pre = (code: ReasonCode, msg: string, rem: string[]): Decision => finish({
+    outcome: 'DENY', code, matchedPolicyId: null, reasons: [msg], remediation: rem, obligations: {}, trace: [], monitor: [],
+  });
+
+  // ---- 1. Platform pre-checks ---------------------------------------------------------------
+  if (ctx.user.disabled) return pre('USER_DISABLED', 'Your account is disabled.', ['Contact your IT administrator.']);
+  if (!ctx.application.published) return pre('APP_NOT_PUBLISHED', `${ctx.application.name} is not published yet.`, ['Ask the application owner to publish the app.']);
+  if (!ctx.application.connectorHealthy) {
+    return pre('CONNECTOR_UNAVAILABLE', `${ctx.application.name} is currently unavailable because no connector is healthy.`,
+      ['This is not a problem with your account or device. Try again in a few minutes; IT has been notified.']);
+  }
+
+  // ---- 2. Evaluate every enabled policy --------------------------------------------------------
+  const ordered = policies.filter((p) => p.enabled).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+  const trace: PolicyTrace[] = [];
+  const monitor: Decision['monitor'] = [];
+  const allowHits: { p: Policy; failed: ConditionResult[]; passed: ConditionResult[]; isolation: boolean }[] = [];
+  const denyHits: { p: Policy; failed: ConditionResult[]; unconditional: boolean }[] = [];
+  const guard = guardrails[ctx.application.sensitivity];
+
+  for (const p of ordered) {
+    const subjectMatched = subjectMatches(p, ctx);
+    const targetMatched = targetMatches(p, ctx) && actionMatches(p, ctx);
+    if (!subjectMatched || !targetMatched) {
+      trace.push({ policyId: p.id, policyName: p.name, mode: p.mode, effect: p.effect, subjectMatched, targetMatched, conditions: [], satisfied: false });
+      continue;
+    }
+    const conds = p.effect === 'allow' ? mergeConditions(p.conditions, guard) : p.conditions;
+    const { results, isolation } = evaluateConditions(conds, ctx, now);
+    const failed = results.filter((x) => !x.passed);
+    const satisfied = p.effect === 'allow' ? failed.length === 0 : results.length > 0 && failed.length === 0;
+    trace.push({ policyId: p.id, policyName: p.name, mode: p.mode, effect: p.effect, subjectMatched, targetMatched, conditions: results, satisfied });
+
+    if (p.mode === 'monitor') {
+      const would: DecisionOutcome = p.effect === 'allow'
+        ? (failed.length === 0 ? 'ALLOW' : outcomeForFailures(failed).outcome)
+        : (results.length === 0 || failed.length > 0 ? 'DENY' : 'ALLOW');
+      monitor.push({ policyId: p.id, policyName: p.name, wouldDecide: would });
+      continue;
+    }
+    if (p.effect === 'deny') {
+      if (results.length === 0) denyHits.push({ p, failed: [], unconditional: true });
+      else if (failed.length > 0) denyHits.push({ p, failed, unconditional: false });
+    } else {
+      allowHits.push({ p, failed, passed: results.filter((x) => x.passed), isolation });
+    }
+  }
+
+  // ---- 3. Unconditional deny wins ---------------------------------------------------------------
+  const hardDeny = denyHits.find((d) => d.unconditional);
+  if (hardDeny) {
+    return finish({
+      outcome: 'DENY', code: 'EXPLICIT_DENY', matchedPolicyId: hardDeny.p.id,
+      reasons: [`Access is blocked by the policy "${hardDeny.p.name}".`],
+      remediation: ['If you believe you need access, request it from the application owner.'],
+      obligations: {}, trace, monitor,
+    });
+  }
+
+  // ---- 4. Default deny: nothing grants access ---------------------------------------------------
+  if (allowHits.length === 0) {
+    return finish({
+      outcome: 'DENY', code: 'NOT_ENTITLED', matchedPolicyId: null,
+      reasons: ['You are not a member of a group that has access to this application.'],
+      remediation: ['Request access from the application owner or your IT team.'],
+      obligations: {}, trace, monitor,
+    });
+  }
+
+  const denyFailures = denyHits.flatMap((d) => d.failed);
+  const satisfiedAllow = allowHits.find((a) => a.failed.length === 0);
+  const groupNote = (() => {
+    const g = ctx.user.groups.find((id) => allowHits.some((a) => a.p.subjects.groups?.includes(id)));
+    return g ? `You are a member of ${ctx.user.groupNames?.[g] ?? 'an entitled group'}.` : null;
+  })();
+
+  // ---- 5. Granted (subject to deny requirements and obligations) --------------------------------
+  if (satisfiedAllow && denyFailures.length === 0) {
+    const obligations: PolicyObligations = { ...(satisfiedAllow.p.obligations ?? {}) };
+    if (satisfiedAllow.isolation) obligations.browserIsolation = true;
+    const reasons = [groupNote, `Access granted by the policy "${satisfiedAllow.p.name}".`, ...satisfiedAllow.passed.map((x) => x.message)].filter(Boolean) as string[];
+    if (obligations.readOnly && (ctx.action === 'write' || ctx.action === 'admin')) {
+      return finish({
+        outcome: 'DENY', code: 'NOT_ENTITLED', matchedPolicyId: satisfiedAllow.p.id,
+        reasons: [...reasons, 'Your access to this application is read-only.'],
+        remediation: ['Request write access from the application owner.'], obligations, trace, monitor,
+      });
+    }
+    const outcome: DecisionOutcome = obligations.browserIsolation ? 'BROWSER_ISOLATION' : obligations.readOnly ? 'ALLOW_READ_ONLY' : 'ALLOW';
+    return finish({ outcome, code: 'ALLOWED', matchedPolicyId: satisfiedAllow.p.id, reasons, remediation: [], obligations, trace, monitor });
+  }
+
+  // ---- 6. Not granted: explain the closest path to access ---------------------------------------
+  const closest = satisfiedAllow ?? [...allowHits].sort((a, b) => a.failed.length - b.failed.length)[0]!;
+  const failures = dedupe([...closest.failed, ...denyFailures]);
+  const { outcome, code } = outcomeForFailures(failures);
+  return finish({
+    outcome, code, matchedPolicyId: closest.p.id,
+    reasons: [groupNote, ...failures.map((f) => f.message)].filter(Boolean) as string[],
+    remediation: [...new Set(failures.map((f) => f.remediation).filter(Boolean) as string[]), 'Contact IT if the issue persists.'],
+    obligations: {}, trace, monitor,
+  });
+}
+
+function dedupe(c: ConditionResult[]): ConditionResult[] {
+  const seen = new Set<string>();
+  return c.filter((x) => (seen.has(x.code + x.condition) ? false : (seen.add(x.code + x.condition), true)));
+}
+
+/** Human-readable multi-line explanation for logs and admin UIs. */
+export function explain(d: Decision): string {
+  return [
+    `Decision: ${d.outcome}`, '', 'Reason:', ...d.reasons.map((r) => `- ${r}`),
+    ...(d.remediation.length ? ['', 'Remediation:', ...d.remediation.map((r) => `- ${r}`)] : []),
+  ].join('\n');
+}

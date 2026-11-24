@@ -1,0 +1,28 @@
+{
+  "name": "zerotrust-platform",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "npm run build -w @zt/shared -w @zt/policy && npm run build -w @zt/web",
+    "test": "vitest run",
+    "lint": "tsc -p tsconfig.check.json --noEmit",
+    "dev:api": "npm run dev -w @zt/api",
+    "dev:web": "npm run dev -w @zt/web",
+    "dev:connector": "npm run dev -w @zt/connector",
+    "seed": "npm run seed -w @zt/api"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.5",
+    "tsx": "^4.19.2",
+    "@types/node": "^22.9.0"
+  }
+}

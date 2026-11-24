@@ -1,0 +1,34 @@
+import { evaluatePosture, type DeviceFacts } from '@zt/policy';
+import type { Db } from '../db/index.ts';
+import type { AuditLog } from '../lib/audit.ts';
+import { newId } from '../lib/crypto.ts';
+import type { Metrics } from '../lib/metrics.ts';
+import type { DeviceRow } from './context.ts';
+import { getSettings } from './tenant.ts';
+
+export function rowToFacts(d: DeviceRow): DeviceFacts {
+  return {
+    id: d.id, managed: d.managed, osType: d.os_type as DeviceFacts['osType'], osVersion: d.os_version, diskEncrypted: d.disk_encrypted,
+    edrRunning: d.edr_running, firewallEnabled: d.firewall_enabled, lastCheckinAt: d.last_checkin_at ? new Date(d.last_checkin_at).toISOString() : null,
+  };
+}
+
+/** Re-evaluate a device's posture, persist the result + history, and audit status changes. */
+export async function recomputePosture(db: Db, audit: AuditLog, metrics: Metrics, tenantId: string, deviceId: string, requestId?: string) {
+  const d = await db.one<DeviceRow>('SELECT * FROM devices WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL', [tenantId, deviceId]);
+  if (!d) return undefined;
+  const settings = await getSettings(db, tenantId);
+  const res = evaluatePosture(rowToFacts(d), settings.posture);
+  for (const f of res.failed) metrics.postureFailures.inc({ check: f });
+  await db.query('UPDATE devices SET posture_status = $1, failed_checks = $2, updated_at = now() WHERE id = $3', [res.status, JSON.stringify(res.failed), d.id]);
+  await db.query('INSERT INTO device_posture_checks (id, tenant_id, device_id, status, checks) VALUES ($1,$2,$3,$4,$5)', [newId('pchk'), tenantId, d.id, res.status, JSON.stringify(res.checks)]);
+  if (d.posture_status !== res.status) {
+    await audit.record({
+      tenantId, actor: { type: 'device', id: d.id, label: d.name }, action: 'device.posture_changed',
+      target: { type: 'device', id: d.id, label: d.name }, result: res.status === 'healthy' ? 'success' : res.status === 'blocked' ? 'failure' : 'info',
+      deviceId: d.id, requestId, reason: `Posture ${d.posture_status} → ${res.status}${res.failed.length ? ` (failed: ${res.failed.join(', ')})` : ''}`,
+      details: { from: d.posture_status, to: res.status, failed: res.failed },
+    });
+  }
+  return res;
+}
