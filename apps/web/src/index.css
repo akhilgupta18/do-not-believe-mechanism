@@ -1,0 +1,21 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  :root { color-scheme: light; }
+  .dark { color-scheme: dark; }
+  body { @apply min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100; }
+  /* Visible, consistent focus ring for keyboard users. */
+  :focus-visible { @apply outline-none ring-2 ring-indigo-500 ring-offset-2 ring-offset-white dark:ring-indigo-400 dark:ring-offset-slate-950; }
+  code, pre, kbd { @apply font-mono; }
+}
+
+@layer components {
+  .card { @apply rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900; }
+  .link { @apply font-medium text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-400; }
+  .muted { @apply text-slate-500 dark:text-slate-400; }
+  .input-base { @apply block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 shadow-sm transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 dark:disabled:bg-slate-800; }
+  .input-invalid { @apply border-rose-500 focus:border-rose-500 focus:ring-rose-500/30 dark:border-rose-400; }
+}

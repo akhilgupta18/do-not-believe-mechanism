@@ -1,4 +1,4 @@
-import type { AuthStrength, PostureStatus, Sensitivity } from '@zt/shared';
+import type { AuthStrength, PostureStatus, Sensitivity } from '@dnb/shared';
 
 export type PolicyEffect = 'allow' | 'deny';
 export type PolicyMode = 'enforce' | 'monitor';
@@ -12,6 +12,9 @@ export interface PolicySubjects {
   users?: string[];   // user ids
   groups?: string[];  // group ids
   roles?: string[];   // role keys
+  /** Non-human principals (service accounts, AI agents). People-subjects never match agents and vice versa. */
+  agents?: string[];  // agent ids
+  allAgents?: boolean;
 }
 
 export interface PolicyTargets {
@@ -33,11 +36,22 @@ export interface PolicyConditions {
   maxSessionAgeMinutes?: number;
   /** For low-risk apps: unmanaged devices get browser-isolated access instead of deny. */
   allowUnmanagedViaIsolation?: boolean;
+  // ---- Agent-only conditions (ignored for people) ----
+  /** Per-API rules: allowed HTTP methods and path prefixes (raw request path, case-sensitive). */
+  apiRules?: { methods?: string[]; pathPrefixes?: string[] };
+  /** Agent requests must come from these CIDR ranges. */
+  sourceIpRanges?: string[];
+  /** Only with a user's delegation ("act on behalf of"), never on the agent's own authority. */
+  delegatedOnly?: boolean;
 }
 
 export interface PolicyObligations {
   readOnly?: boolean;
   browserIsolation?: boolean;
+  /** Agents: per-agent request budget. */
+  requestsPerMinute?: number;
+  /** Agents: which requests go to the audit log (default: all). */
+  logRequests?: 'all' | 'writes';
 }
 
 export interface Policy {
@@ -62,7 +76,9 @@ export interface AccessContext {
   device: { id: string; registered: boolean; managed: boolean; posture: PostureStatus; failedChecks?: string[] } | null;
   network: { ip: string; country?: string };
   riskScore: number; // 0-100, higher is riskier
-  application: { id: string; name: string; sensitivity: Sensitivity; published: boolean; connectorHealthy: boolean };
+  /** `type`: 'web' or a raw-TCP type (ssh, database, kubernetes, tcp, generic). Read-only and isolation
+   *  obligations can only be enforced on web apps; on raw TCP they fail closed. */
+  application: { id: string; name: string; sensitivity: Sensitivity; published: boolean; connectorHealthy: boolean; type?: string };
   action: AccessAction;
   now?: Date;
 }
@@ -80,7 +96,9 @@ export type ReasonCode =
   | 'APP_NOT_PUBLISHED' | 'USER_DISABLED' | 'CONNECTOR_UNAVAILABLE' | 'NOT_ENTITLED'
   | 'EXPLICIT_DENY' | 'MFA_REQUIRED' | 'STEP_UP_REQUIRED' | 'DEVICE_NOT_REGISTERED'
   | 'DEVICE_UNMANAGED' | 'DEVICE_POSTURE_FAILED' | 'LOCATION_BLOCKED' | 'OUTSIDE_TIME_WINDOW'
-  | 'RISK_TOO_HIGH' | 'SESSION_TOO_OLD' | 'SENSITIVITY_GUARDRAIL' | 'ALLOWED';
+  | 'RISK_TOO_HIGH' | 'SESSION_TOO_OLD' | 'SENSITIVITY_GUARDRAIL' | 'ALLOWED'
+  | 'AGENT_DISABLED' | 'AGENTS_SUSPENDED' | 'API_NOT_ALLOWED' | 'IP_NOT_ALLOWED' | 'DELEGATION_REQUIRED'
+  | 'DELEGATION_SCOPE' | 'DELEGATOR_INACTIVE' | 'DELEGATOR_NOT_ENTITLED';
 
 export interface ConditionResult {
   condition: string;

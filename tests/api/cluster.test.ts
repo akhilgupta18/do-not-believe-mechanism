@@ -1,0 +1,139 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import { createServer as createTcp, connect, type AddressInfo } from 'node:net';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import WebSocket from 'ws';
+import { loadConfig } from '../../apps/api/src/config.ts';
+import { migrate, type Db } from '../../apps/api/src/db/index.ts';
+import { seedDemo } from '../../apps/api/src/db/seed.ts';
+import { buildApp } from '../../apps/api/src/app.ts';
+import { signInternal } from '../../apps/api/src/services/cluster.ts';
+import { anchorChains, auditStreamSweep } from '../../apps/api/src/services/auditStream.ts';
+import { Connector } from '../../apps/connector/src/connector.ts';
+import { exchange, serve } from '../../apps/cli/src/client.ts';
+import { Client, testDb } from '../helpers/harness.ts';
+
+/** Two control-plane replicas sharing one database; the connector is attached ONLY to replica B. */
+let dropDb: () => Promise<void> = async () => undefined;
+let db: Db; let A: FastifyInstance; let B: FastifyInstance; let baseA = ''; let baseB = '';
+let upstream: Server; let echo: ReturnType<typeof createTcp>; let echoPort = 0; let connector: Connector;
+const servers: { close(): unknown }[] = [];
+let siem: Server; let siemUrl = ''; const siemSeqs: number[] = [];
+
+beforeAll(async () => {
+  process.env.NODE_ENV = 'test';
+  const key = randomBytes(32); // replicas share DNB_ENCRYPTION_KEY (as they would in production)
+  const cfg = (o = {}) => loadConfig({ demoMode: true, logLevel: 'silent', publicUrl: 'http://localhost:8080', webOrigin: 'http://localhost:5173', reverifySeconds: 0, encryptionKey: key, allowPrivateIdpUrls: true, internalUrl: 'pending', ...o });
+  const t = await testDb(); db = t.db; dropDb = t.drop;
+  await migrate(db);
+  const seed = await seedDemo(db, cfg(), { writeFiles: false }) as { enrollmentToken: string };
+  A = await buildApp(cfg(), db, { jobs: false });
+  B = await buildApp(cfg(), db, { jobs: false });
+  await A.listen({ port: 0, host: '127.0.0.1' }); await B.listen({ port: 0, host: '127.0.0.1' });
+  baseA = `http://127.0.0.1:${(A.server.address() as AddressInfo).port}`;
+  baseB = `http://127.0.0.1:${(B.server.address() as AddressInfo).port}`;
+  A.deps.cluster.internalUrl = baseA; B.deps.cluster.internalUrl = baseB;
+  await A.deps.cluster.beat(); await B.deps.cluster.beat();
+
+  upstream = createServer((req, res) => { res.setHeader('content-type', 'text/plain'); res.end(`private app saw ${req.headers['x-dnb-user-email']} ${req.url}`); });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
+  await db.query(`UPDATE applications SET internal_port = $1 WHERE id = 'app_wiki'`, [(upstream.address() as AddressInfo).port]);
+  echo = createTcp((s) => s.pipe(s));
+  await new Promise<void>((r) => echo.listen(0, '127.0.0.1', () => r()));
+  echoPort = (echo.address() as AddressInfo).port;
+  await db.query(`UPDATE applications SET internal_port = $1 WHERE id = 'app_echo'`, [echoPort]);
+
+  siem = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { for (const e of JSON.parse(b).events) siemSeqs.push(e.seq); res.end('ok'); }); });
+  await new Promise<void>((r) => siem.listen(0, '127.0.0.1', () => r()));
+  siemUrl = `http://127.0.0.1:${(siem.address() as AddressInfo).port}/`;
+
+  connector = new Connector({ controlPlaneUrl: baseB, enrollmentToken: seed.enrollmentToken, stateDir: mkdtempSync(join(tmpdir(), 'dnbc-')), log: () => undefined, pollWaitSeconds: 1 });
+  await connector.start();
+  for (let i = 0; i < 100; i++) {
+    const n = await db.query(`SELECT channel FROM connector_presence WHERE connector_id = $1`, [connector.id]);
+    if (n.length === 2) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+});
+afterAll(async () => {
+  connector?.stop(); servers.forEach((s) => s.close()); upstream?.close(); echo?.close(); siem?.close();
+  await A?.close(); await B?.close(); await dropDb();
+});
+
+describe('multi-replica control plane', () => {
+  it('records connector presence on the replica it is attached to', async () => {
+    const rows = await db.query<{ channel: string; replica_id: string }>(`SELECT channel, replica_id FROM connector_presence WHERE connector_id = $1 ORDER BY channel`, [connector.id]);
+    expect(rows).toEqual([{ channel: 'poll', replica_id: B.deps.cluster.replicaId }, { channel: 'stream', replica_id: B.deps.cluster.replicaId }]);
+    expect(A.deps.streams.local()).toEqual([]);
+  });
+
+  it('web app request on replica A is served through the connector attached to replica B', async () => {
+    const c = new Client(A); await c.login('alice');
+    await c.post('/api/portal/devices/dev_alice_mbp/use-demo');
+    const { page } = await c.openApp('app_wiki', '/runbooks');
+    expect(page!.status).toBe(200);
+    expect(page!.text).toBe('private app saw alice@demo.dnb.local /runbooks');
+    const admin = new Client(A); await admin.login('admin');
+    expect((await admin.post('/api/apps/app_wiki/test-connectivity')).body.ok).toBe(true);
+  });
+
+  it('native TCP tunnel opened on replica A relays bytes through replica B', async () => {
+    const c = new Client(A); await c.login('alice');
+    await c.post('/api/portal/devices/dev_alice_mbp/use-demo');
+    const acc = await c.post('/api/portal/apps/app_echo/access');
+    expect(acc.status, JSON.stringify(acc.body)).toBe(201);
+    const info = await exchange(baseA, acc.body.launch.code);
+    const srv = await serve({ url: baseA, token: info.token, localPort: 0 });
+    servers.push(srv);
+    const payload = randomBytes(256 * 1024);
+    const got = await new Promise<Buffer>((resolve, reject) => {
+      const s = connect((srv.address() as AddressInfo).port, '127.0.0.1');
+      const chunks: Buffer[] = []; let n = 0;
+      s.on('data', (d) => { chunks.push(d); n += d.length; if (n >= payload.length) { s.end(); resolve(Buffer.concat(chunks)); } });
+      s.on('error', reject);
+      setTimeout(() => reject(new Error(`only ${n} bytes`)), 10_000);
+      s.write(payload);
+    });
+    expect(got.equals(payload)).toBe(true);
+  });
+
+  it('internal endpoints require a valid replica signature', async () => {
+    const body = JSON.stringify({ groupId: 'cg_hq', job: { kind: 'probe', appId: 'app_wiki', target: { host: '127.0.0.1', port: 1, protocol: 'tcp' } }, timeoutMs: 1000 });
+    const unsigned = await fetch(`${baseB}/internal/v1/dispatch`, { method: 'POST', body, headers: { 'content-type': 'application/json' } });
+    expect(unsigned.status).toBe(401);
+    const sig = signInternal(randomBytes(32), 'POST', '/internal/v1/dispatch', body);
+    expect((await fetch(`${baseB}/internal/v1/dispatch`, { method: 'POST', body, headers: { 'content-type': 'application/json', ...sig } })).status).toBe(401);
+    const good = signInternal(B.deps.cluster.key, 'POST', '/internal/v1/dispatch', body);
+    const tampered = body.replace('"port":1', '"port":22');
+    expect((await fetch(`${baseB}/internal/v1/dispatch`, { method: 'POST', body: tampered, headers: { 'content-type': 'application/json', ...good } })).status).toBe(401);
+    const code = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`${baseB.replace('http', 'ws')}/internal/v1/stream?group=cg_hq&app=app_echo&host=127.0.0.1&port=${echoPort}`);
+      ws.on('close', (c) => resolve(c));
+      ws.on('error', () => resolve(-1));
+    });
+    expect([4401, -1]).toContain(code); // refused before (HTTP 401) or right after the upgrade
+  });
+
+  it('ignores presence on replicas that stopped heartbeating', async () => {
+    await db.query(`UPDATE replicas SET last_seen_at = now() - interval '1 minute' WHERE id = $1`, [B.deps.cluster.replicaId]);
+    expect(await A.deps.cluster.owners('cg_hq', 'poll')).toEqual([]);
+    await B.deps.cluster.beat();
+    expect((await A.deps.cluster.owners('cg_hq', 'poll')).map((o) => o.replicaId)).toEqual([B.deps.cluster.replicaId]);
+  });
+
+  it('periodic jobs run exactly once across replicas (anchor lease, SIEM delivery lease)', async () => {
+    const anchored = await Promise.all([anchorChains(A.deps), anchorChains(B.deps)]);
+    expect(anchored.reduce((x, y) => x + y, 0)).toBe(1);
+    const admin = new Client(A); await admin.login('admin');
+    expect((await admin.post('/api/audit/sinks', { name: 'SIEM', url: siemUrl, format: 'json' })).status).toBe(201);
+    await Promise.all([auditStreamSweep(A.deps), auditStreamSweep(B.deps), auditStreamSweep(A.deps)]);
+    await auditStreamSweep(B.deps);
+    expect(siemSeqs.length).toBeGreaterThan(20);
+    expect(new Set(siemSeqs).size).toBe(siemSeqs.length); // no duplicates despite concurrent replicas
+    expect([...siemSeqs].sort((a, b) => a - b)).toEqual(siemSeqs);
+  });
+});

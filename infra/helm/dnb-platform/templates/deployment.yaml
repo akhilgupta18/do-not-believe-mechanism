@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: {{ .Release.Name }}-api, labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080" }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PUBLIC_URL, value: {{ .Values.publicUrl | quote }} }
+            - { name: WEB_ORIGIN, value: {{ .Values.publicUrl | quote }} }
+            - { name: TRUST_PROXY, value: {{ .Values.trustProxy | quote }} }
+            - { name: DNB_APPS_DOMAIN, value: {{ .Values.appsDomain | quote }} }
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: DNB_INTERNAL_URL, value: "http://$(POD_IP):8080" }
+            {{- if .Values.geoHeader }}
+            - { name: DNB_GEO_HEADER, value: {{ .Values.geoHeader | quote }} }
+            {{- end }}
+            - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
+            {{- if .Values.deviceMtls.enabled }}
+            # ingress-nginx forwards the (URL-encoded) client certificate in this header and overwrites any client-supplied value.
+            - { name: DNB_CLIENT_CERT_HEADER, value: "ssl-client-cert" }
+            {{- end }}
+          envFrom: [{ secretRef: { name: {{ .Values.existingSecret }} } }]
+          readinessProbe: { httpGet: { path: /readyz, port: http } }
+          livenessProbe: { httpGet: { path: /healthz, port: http } }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }, { name: data, mountPath: /app/.data }]
+      volumes: [{ name: tmp, emptyDir: {} }, { name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  selector: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports: [{ name: http, port: 80, targetPort: http }]
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    {{- if .Values.deviceMtls.enabled }}
+    # Optional client certificates (device certificates). The broker verifies chain + device binding per
+    # tenant; the CA secret lists the tenant device CAs so browsers offer the right certificate
+    # (export with GET /platform/v1/device-cas.pem).
+    nginx.ingress.kubernetes.io/auth-tls-verify-client: "optional_no_ca"
+    nginx.ingress.kubernetes.io/auth-tls-secret: "{{ .Release.Namespace }}/{{ .Values.deviceMtls.caSecret }}"
+    nginx.ingress.kubernetes.io/auth-tls-pass-certificate-to-upstream: "true"
+    {{- end }}
+    # Belt and braces only: snippet annotations are disabled by default since ingress-nginx 1.9. The API
+    # itself refuses /internal/* arriving through the ingress (X-Forwarded-For) and /metrics without the
+    # metrics token or a private source address.
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location ^~ /internal/ { deny all; return 404; }
+      location = /metrics { deny all; return 404; }
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls: [{ hosts: [{{ .Values.ingress.host }}, "*.{{ .Values.appsDomain }}"], secretName: {{ .Values.ingress.tlsSecret }} }]
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: {{ .Release.Name }}-api, port: { name: http } } } }] }
+    - host: "*.{{ .Values.appsDomain }}"
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: {{ .Release.Name }}-api, port: { name: http } } } }] }
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Only the ingress controller (and monitoring) may reach the API pods; replicas may reach each other.
+# Without this, any workload in the cluster could bypass the ingress and, e.g., forge the forwarded
+# client-certificate header.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: {{ .Release.Name }}-api, labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }} } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }} } }
+      ports: [{ port: 8080 }]
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }]
+      ports: [{ port: 8080 }]
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: {{ .Release.Name }}-api }
+spec: { minAvailable: 1, selector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }

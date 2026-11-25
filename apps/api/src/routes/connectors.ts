@@ -1,47 +1,52 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { scopeToTenant } from '../db/scope.ts';
+import { assertQuota } from '../services/tenant.ts';
 import { z } from 'zod';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, requirePerm, route } from '../lib/http.ts';
+import { auditBase, requirePerm, route, safeName, safeText } from '../lib/http.ts';
 
-const CONNECTOR_IMAGE = 'ghcr.io/your-org/zt-connector:0.1.0';
+const CONNECTOR_IMAGE = 'ghcr.io/your-org/dnb-connector:0.1.0';
 const HEARTBEAT_SECONDS = 10;
 
-export function deployInstructions(publicUrl: string, token: string, groupName: string) {
+export function deployInstructions(publicUrl: string, token: string, groupName: string, replicas = 2) {
   const slug = groupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default';
   return {
-    docker: `docker run -d --name zt-connector-${slug} --restart unless-stopped \\\n  -e ZT_CONTROL_PLANE_URL=${publicUrl} \\\n  -e ZT_ENROLLMENT_TOKEN=${token} \\\n  -v zt-connector-${slug}:/var/lib/zt-connector \\\n  ${CONNECTOR_IMAGE}`,
+    docker: `docker run -d --name dnb-connector-${slug} --restart unless-stopped \\\n  -e DNB_CONTROL_PLANE_URL=${publicUrl} \\\n  -e DNB_ENROLLMENT_TOKEN=${token} \\\n  -v dnb-connector-${slug}:/var/lib/dnb-connector \\\n  ${CONNECTOR_IMAGE}`,
     kubernetes: `apiVersion: v1
 kind: Secret
 metadata:
-  name: zt-connector-enrollment
-  namespace: zt-connector
+  name: dnb-connector-enrollment
+  namespace: dnb-connector
 stringData:
-  ZT_ENROLLMENT_TOKEN: "${token}"
+  DNB_ENROLLMENT_TOKEN: "${token}"
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet   # each replica keeps its own connector credential on a persistent volume
 metadata:
-  name: zt-connector-${slug}
-  namespace: zt-connector
+  name: dnb-connector-${slug}
+  namespace: dnb-connector
 spec:
-  replicas: 2
-  selector: { matchLabels: { app: zt-connector } }
+  serviceName: dnb-connector-${slug}
+  replicas: ${replicas}   # the enrollment token allows ${replicas} registration(s) within 1 hour
+  selector: { matchLabels: { app: dnb-connector } }
   template:
-    metadata: { labels: { app: zt-connector } }
+    metadata: { labels: { app: dnb-connector } }
     spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: connector
           image: ${CONNECTOR_IMAGE}
           env:
-            - { name: ZT_CONTROL_PLANE_URL, value: "${publicUrl}" }
-          envFrom: [{ secretRef: { name: zt-connector-enrollment } }]
+            - { name: DNB_CONTROL_PLANE_URL, value: "${publicUrl}" }
+          envFrom: [{ secretRef: { name: dnb-connector-enrollment } }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }
-          volumeMounts: [{ name: state, mountPath: /var/lib/zt-connector }]
-      volumes: [{ name: state, emptyDir: {} }]`,
-    helm: `helm upgrade --install zt-connector-${slug} ./infra/helm/zt-connector \\\n  --namespace zt-connector --create-namespace \\\n  --set controlPlaneUrl=${publicUrl} \\\n  --set enrollmentToken=${token}`,
+          volumeMounts: [{ name: state, mountPath: /var/lib/dnb-connector }]
+  volumeClaimTemplates:
+    - metadata: { name: state }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 64Mi } } }`,
+    helm: `helm upgrade --install dnb-connector-${slug} ./infra/helm/dnb-connector \\\n  --namespace dnb-connector --create-namespace \\\n  --set controlPlaneUrl=${publicUrl} \\\n  --set enrollmentToken=${token} --set replicas=${replicas}`,
     local: `npm run dev:connector -- --url ${publicUrl} --token ${token}`,
     networkRequirements: [
       `Outbound HTTPS (TCP 443) from the connector to ${new URL(publicUrl).host}`,
@@ -69,7 +74,7 @@ export default async function connectorRoutes(app: FastifyInstance) {
 
   route(app, {
     method: 'POST', url: '/api/connector-groups', summary: 'Create a connector group', tag: 'Connectors', permission: 'connectors:write',
-    body: z.object({ name: z.string().trim().min(1).max(80), description: z.string().max(300).default(''), location: z.string().max(80).default('') }),
+    body: z.object({ name: safeName(80), description: safeText(300).default(''), location: safeName(80).or(z.literal('')).default('') }),
   }, async (req, reply, { body }) => {
     const a = requirePerm(req, 'connectors:write');
     if (await db.one(`SELECT 1 FROM connector_groups WHERE tenant_id = $1 AND lower(name) = lower($2) AND deleted_at IS NULL`, [a.tenantId, body.name])) throw new AppError('CONFLICT', 'A connector group with this name already exists.');
@@ -86,20 +91,25 @@ export default async function connectorRoutes(app: FastifyInstance) {
     if (inUse && inUse.n > 0) throw new AppError('CONFLICT', `${inUse.n} application(s) still use this group. Move them to another group first.`);
     const g = await db.one<{ name: string }>(`UPDATE connector_groups SET deleted_at = now(), enroll_token_hash = NULL WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id]);
     if (!g) throw notFound('Connector group');
-    await db.query(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL WHERE connector_group_id = $1`, [req.params.id]);
+    const gone = await db.query<{ id: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL WHERE connector_group_id = $1 RETURNING id`, [req.params.id]);
+    for (const c of gone) { hub.detach(c.id); app.deps.streams.kick(c.id); }
+    await db.query(`DELETE FROM connector_presence WHERE group_id = $1`, [req.params.id]);
     await audit.record({ ...auditBase(req), action: 'connector_group.deleted', result: 'success', target: { type: 'connector_group', id: req.params.id, label: g.name } });
     return { ok: true };
   });
 
-  route(app, { method: 'POST', url: '/api/connector-groups/:id/enrollment-token', summary: 'Issue a one-time enrollment token (1 hour) with deployment commands', tag: 'Connectors', permission: 'connectors:write' }, async (req) => {
+  route(app, {
+    method: 'POST', url: '/api/connector-groups/:id/enrollment-token', summary: 'Issue an enrollment token (1 hour, limited number of registrations) with deployment commands', tag: 'Connectors', permission: 'connectors:write',
+    body: z.object({ replicas: z.number().int().min(1).max(10).default(2) }).prefault({}),
+  }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'connectors:write');
-    const token = newToken('ztenroll');
+    const token = newToken('dnbenroll');
     const g = await db.one<{ name: string }>(
-      `UPDATE connector_groups SET enroll_token_hash = $3, enroll_token_expires_at = now() + interval '1 hour', updated_at = now()
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id, sha256(token)]);
+      `UPDATE connector_groups SET enroll_token_hash = $3, enroll_token_expires_at = now() + interval '1 hour', enroll_token_uses_left = $4, updated_at = now()
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id, sha256(token), body.replicas]);
     if (!g) throw notFound('Connector group');
-    await audit.record({ ...auditBase(req), action: 'connector.enrollment_token_issued', result: 'success', target: { type: 'connector_group', id: req.params.id, label: g.name } });
-    return { token, expiresInMinutes: 60, ...deployInstructions(config.publicUrl, token, g.name) };
+    await audit.record({ ...auditBase(req), action: 'connector.enrollment_token_issued', result: 'success', target: { type: 'connector_group', id: req.params.id, label: g.name }, details: { maxRegistrations: body.replicas } });
+    return { token, expiresInMinutes: 60, maxRegistrations: body.replicas, ...deployInstructions(config.publicUrl, token, g.name, body.replicas) };
   });
 
   route(app, { method: 'GET', url: '/api/connectors', summary: 'List connectors', tag: 'Connectors', permission: 'connectors:read' }, async (req) => {
@@ -112,6 +122,8 @@ export default async function connectorRoutes(app: FastifyInstance) {
     const c = await db.one<{ name: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL, status = 'offline' WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id]);
     if (!c) throw notFound('Connector');
     hub.detach(req.params.id!);
+    app.deps.streams.kick(req.params.id!);  // native TCP channel too, not just the long-poll channel
+    await db.query(`DELETE FROM connector_presence WHERE connector_id = $1`, [req.params.id]);
     await audit.record({ ...auditBase(req), action: 'connector.revoked', result: 'success', target: { type: 'connector', id: req.params.id, label: c.name } });
     return { ok: true };
   });
@@ -122,24 +134,30 @@ export default async function connectorRoutes(app: FastifyInstance) {
     const tok = h?.startsWith('Bearer ') ? h.slice(7) : '';
     if (!tok) throw new AppError('UNAUTHENTICATED', 'Missing connector credential.');
     const c = await db.one<{ id: string; tenant_id: string; name: string; connector_group_id: string; status: string }>(
-      `SELECT id, tenant_id, name, connector_group_id, status FROM connectors WHERE secret_hash = $1 AND deleted_at IS NULL`, [sha256(tok)]);
+      `SELECT id, tenant_id, name, connector_group_id, status FROM connectors WHERE secret_hash = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(tok)]);
     if (!c) throw new AppError('UNAUTHENTICATED', 'Connector credential is invalid or revoked.');
+    scopeToTenant(c.tenant_id);
     return c;
   };
 
   route(app, {
     method: 'POST', url: '/connector/v1/register', summary: 'Exchange a one-time enrollment token for a connector credential', tag: 'Connector protocol', auth: 'none',
     rateLimit: { max: config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' },
-    body: z.object({ token: z.string().min(20).max(200), name: z.string().trim().min(1).max(80).optional(), hostname: z.string().max(253).optional(), version: z.string().max(40).optional() }),
+    body: z.object({ token: z.string().min(20).max(200), name: safeName(80).optional(), hostname: safeName(253).optional(), version: safeName(40).optional() }),
   }, async (req, reply, { body }) => {
-    // Single-use: the token hash is cleared atomically as it is consumed.
+    const pending = await db.one<{ tenant_id: string }>(`SELECT tenant_id FROM connector_groups WHERE enroll_token_hash = $1 AND deleted_at IS NULL`, [sha256(body.token)]);
+    if (pending) await assertQuota(db, pending.tenant_id, 'connectors');
+    // Bounded use: each registration atomically consumes one use; the hash is cleared on the last one.
     const g = await db.one<{ id: string; tenant_id: string; name: string }>(
-      `UPDATE connector_groups SET enroll_token_hash = NULL WHERE enroll_token_hash = $1 AND enroll_token_expires_at > now() AND deleted_at IS NULL RETURNING id, tenant_id, name`, [sha256(body.token)]);
+      `UPDATE connector_groups SET enroll_token_uses_left = enroll_token_uses_left - 1,
+              enroll_token_hash = CASE WHEN enroll_token_uses_left <= 1 THEN NULL ELSE enroll_token_hash END
+        WHERE enroll_token_hash = $1 AND enroll_token_expires_at > now() AND enroll_token_uses_left > 0 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')
+        RETURNING id, tenant_id, name`, [sha256(body.token)]);
     if (!g) {
       throw new AppError('UNAUTHENTICATED', 'Enrollment token is invalid, expired or already used. Generate a new one in the admin console.');
     }
     const id = newId('con');
-    const secret = newToken('ztcon');
+    const secret = newToken('dnbcon');
     const name = body.name ?? body.hostname ?? `connector-${id.slice(-6)}`;
     await db.query(`INSERT INTO connectors (id, tenant_id, connector_group_id, name, status, secret_hash, version, hostname, public_ip) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8)`,
       [id, g.tenant_id, g.id, name, sha256(secret), body.version ?? null, body.hostname ?? null, req.clientIp]);
@@ -150,7 +168,7 @@ export default async function connectorRoutes(app: FastifyInstance) {
 
   route(app, {
     method: 'POST', url: '/connector/v1/heartbeat', summary: 'Connector heartbeat; returns the apps this connector may serve', tag: 'Connector protocol', auth: 'connector',
-    body: z.object({ version: z.string().max(40).optional(), hostname: z.string().max(253).optional(), metrics: z.record(z.union([z.number(), z.string()])).optional(), degraded: z.boolean().optional() }),
+    body: z.object({ version: safeName(40).optional(), hostname: safeName(253).optional(), metrics: z.record(z.string(), z.union([z.number(), z.string()])).optional(), degraded: z.boolean().optional() }),
   }, async (req, _r, { body }) => {
     const c = await connectorAuth(req);
     const status = body.degraded ? 'degraded' : 'healthy';
@@ -165,13 +183,15 @@ export default async function connectorRoutes(app: FastifyInstance) {
 
   route(app, { method: 'GET', url: '/connector/v1/poll', summary: 'Long-poll for tunnel jobs (outbound-only transport)', tag: 'Connector protocol', auth: 'connector', query: z.object({ wait: z.coerce.number().int().min(0).max(30).default(25) }) }, async (req, _r, { query }) => {
     const c = await connectorAuth(req);
+    await app.deps.cluster.announce(c.id, c.connector_group_id, 'poll');
     const jobs = await hub.poll(c.id, c.connector_group_id, query.wait * 1000);
     return { jobs };
   });
 
   route(app, {
     method: 'POST', url: '/connector/v1/respond/:jobId', summary: 'Return the result of a tunnel job', tag: 'Connector protocol', auth: 'connector',
-    body: z.object({ ok: z.boolean(), status: z.number().int().min(100).max(599).optional(), headers: z.record(z.string()).optional(), bodyB64: z.string().max(14_000_000).optional(), latencyMs: z.number().optional(), error: z.string().max(500).optional() }),
+    bodyLimit: 15 * 1024 * 1024, // 10 MiB tunnel payload, base64-encoded (+33%), plus headers
+    body: z.object({ ok: z.boolean(), status: z.number().int().min(100).max(599).optional(), headers: z.record(z.string(), z.string()).optional(), setCookies: z.array(z.string().max(4096)).max(50).optional(), bodyB64: z.string().max(14_000_000).optional(), latencyMs: z.number().optional(), error: z.string().max(500).optional() }),
   }, async (req, _r, { body }) => {
     const c = await connectorAuth(req);
     if (!hub.respond(c.id, req.params.jobId!, body)) throw new AppError('NOT_FOUND', 'Unknown or expired job.');

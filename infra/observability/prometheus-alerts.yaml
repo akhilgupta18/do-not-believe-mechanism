@@ -1,0 +1,70 @@
+# Prometheus alerting rules for the Do Not Believe Access Platform (PrometheusRule-compatible `groups:` body).
+groups:
+  - name: do-not-believe-platform
+    rules:
+      - alert: DNBConnectorGroupDown
+        expr: sum(dnb_connectors{status="healthy"}) == 0 and sum(dnb_connectors) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No healthy connectors: private applications are unreachable"
+          runbook: "docs/operations.md#connector-offline"
+      - alert: DNBConnectorOffline
+        expr: dnb_connectors{status="offline"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} connector(s) offline"
+          runbook: "docs/operations.md#connector-offline"
+      - alert: DNBAccessDenySpike
+        expr: sum(rate(dnb_access_denies_total[10m])) / clamp_min(sum(rate(dnb_access_requests_total[10m])), 1e-9) > 0.5 and sum(rate(dnb_access_requests_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than half of access requests are being denied (policy change or posture outage?)"
+          runbook: "docs/operations.md#deny-spike"
+      - alert: DNBFailedLoginBurst
+        expr: sum(rate(dnb_auth_failed_logins_total[5m])) * 300 > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Possible credential stuffing: more than 50 failed logins in 5 minutes"
+      - alert: DNBPolicyEvaluationSlow
+        expr: histogram_quantile(0.99, sum(rate(dnb_policy_evaluation_duration_seconds_bucket[5m])) by (le)) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 policy evaluation above 10ms"
+      - alert: DNBApiErrors
+        expr: sum(rate(dnb_http_errors_total[5m])) / clamp_min(sum(rate(dnb_http_request_duration_seconds_count[5m])), 1e-9) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate above 2%"
+      - alert: DNBApiLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(dnb_http_request_duration_seconds_bucket{route!~"/connector/v1/poll|/a/.*"}[5m])) by (le)) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency above 500ms"
+      - alert: DNBPostureFailuresRising
+        expr: sum(increase(dnb_device_posture_failures_total[1h])) > 100
+        labels:
+          severity: info
+        annotations:
+          summary: "Many device posture failures in the last hour (EDR or MDM outage?)"
+      - alert: DNBAuditStreamFailing
+        expr: sum(increase(dnb_audit_sink_deliveries_total{result="failure"}[15m])) > 0 and sum(increase(dnb_audit_sink_deliveries_total{result="success"}[15m])) == 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit events are not reaching the SIEM (tamper-evidence gap)"
+          runbook: "docs/operations.md#audit-stream-failing"

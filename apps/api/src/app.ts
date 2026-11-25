@@ -1,19 +1,30 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { dbScope } from './db/scope.ts';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import type { Config } from './config.ts';
+import { aliasFromHost, type Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { AuditLog, redact } from './lib/audit.ts';
 import { safeEqual, sha256 } from './lib/crypto.ts';
 import { AppError } from './lib/errors.ts';
 import { createMetrics, type Metrics } from './lib/metrics.ts';
 import { traceContext } from './lib/tracing.ts';
+import { hasForbiddenControlChars } from './lib/http.ts';
 import { AccessService } from './services/access.ts';
+import { TenantLimiter } from './services/tenant.ts';
+import { AgentGuard } from './services/agents.ts';
+import { Keyring, providerFromEnv } from './services/keys.ts';
+import { authCache } from './services/authCache.ts';
+import { SharedRateLimiter } from './services/rateLimit.ts';
 import { TunnelHub } from './services/tunnel.ts';
+import { StreamHub } from './services/streams.ts';
+import { mtlsFlag } from './services/posture.ts';
+import { Cluster } from './services/cluster.ts';
 import { startJobs } from './services/jobs.ts';
 import { registerRoutes } from './routes/index.ts';
 
@@ -23,21 +34,41 @@ export interface AppDeps {
   audit: AuditLog;
   metrics: Metrics;
   hub: TunnelHub;
+  streams: StreamHub;
+  cluster: Cluster;
   access: AccessService;
+  tenantLimiter: TenantLimiter;
+  limiter: SharedRateLimiter;
+  agentGuard: AgentGuard;
+  keys: Keyring;
 }
 
 declare module 'fastify' {
   interface FastifyInstance { deps: AppDeps }
 }
 
-export const SESSION_COOKIE = 'zt_session';
-export const CSRF_COOKIE = 'zt_csrf';
-export const DEVICE_COOKIE = 'zt_device';
+/**
+ * Platform cookie names. On HTTPS deployments they carry the __Host- prefix (Secure, Path=/, no Domain):
+ * browsers then refuse any cookie of that name set with a Domain attribute, so a malicious app on a sibling
+ * origin (e.g. x.apps.example.com) cannot toss/fixate console or app-session cookies. These are live
+ * ES-module bindings, switched once in buildApp().
+ */
+export let SESSION_COOKIE = 'dnb_session';
+export let CSRF_COOKIE = 'dnb_csrf';
+export let DEVICE_COOKIE = 'dnb_device';
+export let APP_COOKIE = 'dnb_app';
+export let LAUNCH_COOKIE = 'dnb_launch';
+/** Matches every platform cookie name (with or without prefix): never forwarded to / accepted from apps. */
+export const PLATFORM_COOKIE_RE = /^\s*(__Host-|__Secure-)?dnb_/i;
+export const clearOpts = (config: { publicUrl: string }) => ({ path: '/', secure: config.publicUrl.startsWith('https://') });
 
 /** Paths that authenticate with bearer credentials instead of cookies (no CSRF needed). */
-const BEARER_PREFIXES = ['/connector/v1/', '/api/device-agent/'];
+const BEARER_PREFIXES = ['/connector/v1/', '/api/device-agent/', '/api/tunnel/'];
 /** Cookie-authenticated endpoints that may be called before a CSRF cookie exists. */
 const CSRF_EXEMPT = new Set(['/api/auth/login', '/api/auth/accept-invite']);
+/** Endpoints that legitimately receive cross-site POSTs (no Origin/CSRF check). The SAML ACS is
+ *  protected by the IdP-signed assertion and single-use InResponseTo instead. */
+const CROSS_SITE_POST = new Set(['/api/auth/saml/acs']);
 
 export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } = {}): Promise<FastifyInstance> {
   const app = Fastify({
@@ -52,28 +83,71 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
       return typeof h === 'string' && /^[A-Za-z0-9._-]{8,64}$/.test(h) ? h : randomUUID();
     },
     requestIdHeader: false,
-    trustProxy: config.trustProxy,
+    // Requests to <alias>.<appsDomain> are app traffic: route them to the per-app proxy, never to the API.
+    rewriteUrl: (req) => {
+      const alias = aliasFromHost(config, req.headers.host);
+      return alias ? `/__dnb_app/${alias}${req.url ?? '/'}` : (req.url ?? '/');
+    },
+    // Hop count → only the N nearest proxies are trusted (a client-supplied X-Forwarded-For never wins).
+    trustProxy: typeof config.trustProxy === 'number' ? ((_addr: string, hop: number) => hop < (config.trustProxy as number)) : config.trustProxy as boolean | string,
     bodyLimit: 1024 * 1024,
-    disableRequestLogging: config.env === 'test',
+    forceCloseConnections: true,
   });
+  // FIRST hook: every request gets its own mutable database scope (system mode until authenticated;
+  // see db/scope.ts). `done` runs inside the scope, so all later hooks and the handler inherit it.
+  app.addHook('onRequest', (_req, _reply, done) => dbScope.run({ system: true }, done));
 
+  mtlsFlag.value = !!config.clientCertHeader;
+  const host = config.publicUrl.startsWith('https://') ? '__Host-' : '';
+  SESSION_COOKIE = `${host}dnb_session`; CSRF_COOKIE = `${host}dnb_csrf`; DEVICE_COOKIE = `${host}dnb_device`;
+  APP_COOKIE = `${host}dnb_app`; LAUNCH_COOKIE = `${host}dnb_launch`;
   const metrics = createMetrics();
   const audit = new AuditLog(db);
   audit.onEvent((e) => metrics.auditEvents.inc({ action: e.action, result: e.result }));
   const hub = new TunnelHub();
+  const streams = new StreamHub();
+  // Multi-replica: forward work to whichever replica holds a connector of the group.
+  // Envelope encryption: per-tenant data keys wrapped by the configured KEK provider (services/keys.ts).
+  const keys = new Keyring(db, providerFromEnv(config.encryptionKey), config.encryptionKey);
+  const cluster = new Cluster(db, await keys.systemSecret('dnb-replica'), config.internalUrl);
+  hub.forwarder = async (groupId, job, timeoutMs) => {
+    const owners = await cluster.owners(groupId, 'poll');
+    if (!owners.length) return null;
+    return cluster.forwardDispatch(owners[Math.floor(Math.random() * owners.length)]!.url, groupId, job, timeoutMs);
+  };
+  streams.forwarder = async (groupId, appId, host, port) => {
+    const owners = await cluster.owners(groupId, 'stream');
+    for (const o of owners) {
+      try { return await cluster.forwardStream(o.url, groupId, appId, host, port); } catch { /* try the next replica */ }
+    }
+    return null;
+  };
+  streams.onAttach = (connectorId, groupId) => void cluster.announce(connectorId, groupId, 'stream').catch(() => undefined);
+  streams.onDetach = (connectorId) => void cluster.withdraw(connectorId, 'stream').catch(() => undefined);
   const access = new AccessService(db, audit, metrics);
-  app.decorate('deps', { config, db, audit, metrics, hub, access });
+  await authCache(db).attach(db); // LISTEN dnb_invalidate (instant cross-replica invalidation)
+  app.addHook('onClose', async () => authCache(db).detach());
+  const limiter = new SharedRateLimiter(db);
+  if (opts.jobs !== false) limiter.start();
+  app.addHook('onClose', async () => limiter.stop());
+  const tenantLimiter = new TenantLimiter(db, limiter);
+  const agentGuard = new AgentGuard({ db, audit });
+  agentGuard.shared = limiter;
+  app.decorate('deps', { config, db, audit, metrics, hub, streams, cluster, access, tenantLimiter, agentGuard, keys, limiter });
   app.decorateRequest('auth', null);
   app.decorateRequest('clientIp', '');
 
   await app.register(cookie);
+  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
   await app.register(helmet, {
     contentSecurityPolicy: {
       useDefaults: true,
       directives: {
         'default-src': ["'self'"],
-        'script-src': ["'self'", 'https://cdn.jsdelivr.net'],       // Swagger UI on /api/docs
-        'style-src': ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+        // No CDN here: an allowed CDN that serves arbitrary npm/GitHub files is a CSP bypass for any XSS.
+        // /api/docs sets its own nonce + SRI policy.
+        'script-src': ["'self'"],
+        'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:'],
         'connect-src': ["'self'"],
         'frame-ancestors': ["'none'"],
@@ -93,9 +167,11 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
   });
   await app.register(rateLimit, {
     global: true,
-    max: config.env === 'test' ? 10_000 : 600,
+    max: config.rateLimitPerMinute,
     timeWindow: '1 minute',
     keyGenerator: (req) => req.ip,
+    // Replica-to-replica calls are HMAC-authenticated and must not be throttled by the per-IP limit.
+    allowList: (req) => (req.url ?? '').startsWith('/internal/'),
     errorResponseBuilder: (req, ctx) => ({ statusCode: 429, error: { code: 'RATE_LIMITED', message: `Too many requests. Try again in ${Math.ceil(ctx.ttl / 1000)} seconds.`, requestId: req.id } }),
   });
 
@@ -108,15 +184,33 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
     req.log = req.log.child({ trace_id: tc.traceId });
     const token = req.cookies[SESSION_COOKIE];
     if (token) req.auth = await resolveSession(db, config, token);
+    if (req.auth) {
+      await tenantLimiter.check(req.auth.tenantId); // per-tenant plan budget (noisy-neighbour protection)
+      if (!limiter.take(`s:${req.auth.sessionId}`, config.sessionRatePerMinute)) throw new AppError('RATE_LIMITED', 'Too many requests from this session. Slow down and try again in a minute.');
+    }
+  });
+
+  // ---- Input hygiene: no control characters in any structured body (header/log injection) ----------
+  app.addHook('preValidation', async (req) => {
+    const b = req.body;
+    if (b && typeof b === 'object' && !Buffer.isBuffer(b) && typeof (b as { pipe?: unknown }).pipe !== 'function' && hasForbiddenControlChars(b)) {
+      throw new AppError('VALIDATION_FAILED', 'The request contains control characters, which are not allowed.');
+    }
   });
 
   // ---- CSRF: double-submit cookie + Origin check for cookie-authenticated mutations -------------
   app.addHook('preHandler', async (req) => {
     const m = req.method;
     if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return;
-    const path = req.url.split('?')[0]!;
+    if (aliasFromHost(config, req.headers.host)) return; // app-origin traffic: the upstream app owns its CSRF model
+    // Decide on the route the router MATCHED, never on the raw URL: find-my-way decodes percent-escapes
+    // before matching, so `/%61pi/...` runs an /api/ handler while the raw text doesn't start with /api/.
+    const matched = req.routeOptions.url;
+    if (!matched) return; // nothing will handle it (404)
+    const path = matched;
     if (BEARER_PREFIXES.some((p) => path.startsWith(p))) return;
     if (!path.startsWith('/api/')) return;
+    if (CROSS_SITE_POST.has(path)) return;
     const origin = req.headers.origin;
     if (origin && origin !== config.webOrigin && origin !== new URL(config.publicUrl).origin) {
       throw new AppError('CSRF_FAILED', 'Cross-origin request rejected.');
@@ -142,6 +236,10 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
       return reply.status(err.status).send({ error: { code: err.code, message: err.message, details: err.details, requestId: req.id } });
     }
     if (err.statusCode === 429) return reply.status(429).send(err);
+    if (err.code === '23505') {
+      // Unique violation (e.g. a hostname another tenant uses: invisible under row-level security).
+      return reply.status(409).send({ error: { code: 'CONFLICT', message: 'That name or address is already in use.', requestId: req.id } });
+    }
     if (err.statusCode && err.statusCode < 500) {
       const code = err.statusCode === 415 || err.statusCode === 400 ? 'VALIDATION_FAILED' : err.statusCode === 404 ? 'NOT_FOUND' : 'VALIDATION_FAILED';
       return reply.status(err.statusCode).send({ error: { code, message: err.statusCode === 413 ? 'Request body too large.' : 'The request could not be processed.', requestId: req.id } });
@@ -165,31 +263,42 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
 
   if (opts.jobs !== false) {
     const stop = startJobs(app.deps);
-    app.addHook('onClose', async () => stop());
+    cluster.start(() => streams.local());
+    app.addHook('onClose', async () => { stop(); await cluster.stop(); });
   }
-  app.addHook('onClose', async () => hub.close());
+  app.addHook('preClose', async () => { streams.close(); });
+  app.addHook('onClose', async () => { hub.close(); });
   return app;
 }
 
 async function resolveSession(db: Db, config: Config, token: string) {
+  // Cached (services/authCache.ts): revocation, logout, user/role/tenant changes invalidate instantly.
+  const hit = await authCache(db).get(`ses:${sha256(token)}`, () => loadSession(db, token), (v) => v.row.tenant_id);
+  if (!hit) return null;
+  const { row, roles } = hit;
+  if (row.revoked_at || row.status !== 'active' || new Date(row.expires_at) < new Date()) return null;
+  const idleMs = Date.now() - new Date(row.last_seen_at).getTime();
+  if (idleMs > config.sessionIdleMinutes * 60_000) return null;
+  if (idleMs > 60_000) { row.last_seen_at = new Date(); await db.query('UPDATE user_sessions SET last_seen_at = now() WHERE id = $1', [row.id]); }
+  return {
+    tenantId: row.tenant_id, userId: row.user_id, email: row.email, displayName: row.display_name, roles,
+    sessionId: row.id, authStrength: row.auth_strength as 'password', sessionCreatedAt: new Date(row.created_at).toISOString(),
+    state: row.state as 'active',
+  };
+}
+
+async function loadSession(db: Db, token: string) {
   const row = await db.one<{
     id: string; tenant_id: string; user_id: string; auth_strength: string; state: string; created_at: Date; last_seen_at: Date;
     expires_at: Date; revoked_at: Date | null; email: string; display_name: string; status: string;
   }>(
     `SELECT s.id, s.tenant_id, s.user_id, s.auth_strength, s.state, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
             u.email, u.display_name, u.status
-       FROM user_sessions s JOIN users u ON u.id = s.user_id
+       FROM user_sessions s JOIN users u ON u.id = s.user_id JOIN tenants t ON t.id = s.tenant_id AND t.status = 'active'
       WHERE s.token_hash = $1`, [sha256(token)]);
-  if (!row || row.revoked_at || row.status !== 'active' || new Date(row.expires_at) < new Date()) return null;
-  const idleMs = Date.now() - new Date(row.last_seen_at).getTime();
-  if (idleMs > config.sessionIdleMinutes * 60_000) return null;
-  if (idleMs > 60_000) await db.query('UPDATE user_sessions SET last_seen_at = now() WHERE id = $1', [row.id]);
+  if (!row || row.revoked_at || row.status !== 'active') return undefined;
   const roles = (await db.query<{ role_key: string }>('SELECT role_key FROM role_assignments WHERE user_id = $1', [row.user_id])).map((r) => r.role_key);
-  return {
-    tenantId: row.tenant_id, userId: row.user_id, email: row.email, displayName: row.display_name, roles,
-    sessionId: row.id, authStrength: row.auth_strength as 'password', sessionCreatedAt: new Date(row.created_at).toISOString(),
-    state: row.state as 'active',
-  };
+  return { row, roles };
 }
 
 export function setCsrfCookie(reply: FastifyReply, config: Config): string {

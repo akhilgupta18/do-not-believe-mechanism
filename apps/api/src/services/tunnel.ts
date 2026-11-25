@@ -18,7 +18,7 @@ export type TunnelJob =
   | { id: string; kind: 'http'; appId: string; target: TunnelTarget; method: string; path: string; headers: Record<string, string>; bodyB64?: string }
   | { id: string; kind: 'probe'; appId: string; target: TunnelTarget };
 
-export interface TunnelResult { ok: boolean; status?: number; headers?: Record<string, string>; bodyB64?: string; latencyMs?: number; error?: string }
+export interface TunnelResult { ok: boolean; status?: number; headers?: Record<string, string>; setCookies?: string[]; bodyB64?: string; latencyMs?: number; error?: string }
 
 type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never;
 
@@ -33,8 +33,25 @@ export class TunnelHub {
   private waiters: Waiter[] = [];
   /** connectorId -> last poll time; used to know which connectors are actively attached. */
   readonly attached = new Map<string, number>();
+  /** groupId -> last time a connector of that group polled THIS replica. */
+  private groupSeen = new Map<string, number>();
+  /** Multi-replica: forward to the replica that holds a connector of the group (null = nobody). */
+  forwarder?: (groupId: string, job: DistributiveOmit<TunnelJob, 'id'>, timeoutMs: number) => Promise<TunnelResult | null>;
 
-  dispatch(groupId: string, job: DistributiveOmit<TunnelJob, 'id'>, timeoutMs = 15_000): Promise<TunnelResult> {
+  /** True if a connector of this group is (or very recently was) attached to this replica. */
+  hasLocal(groupId: string): boolean {
+    return this.waiters.some((w) => w.groupId === groupId) || Date.now() - (this.groupSeen.get(groupId) ?? 0) < 40_000;
+  }
+
+  async dispatch(groupId: string, job: DistributiveOmit<TunnelJob, 'id'>, timeoutMs = 15_000, opts: { localOnly?: boolean } = {}): Promise<TunnelResult> {
+    if (!opts.localOnly && this.forwarder && !this.hasLocal(groupId)) {
+      const r = await this.forwarder(groupId, job, timeoutMs);
+      if (r) return r;
+    }
+    return this.dispatchLocal(groupId, job, timeoutMs);
+  }
+
+  private dispatchLocal(groupId: string, job: DistributiveOmit<TunnelJob, 'id'>, timeoutMs: number): Promise<TunnelResult> {
     const full = { ...job, id: randomUUID() } as TunnelJob;
     return new Promise<TunnelResult>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -54,6 +71,7 @@ export class TunnelHub {
 
   poll(connectorId: string, groupId: string, waitMs = 25_000, max = 16): Promise<TunnelJob[]> {
     this.attached.set(connectorId, Date.now());
+    this.groupSeen.set(groupId, Date.now());
     const q = this.queues.get(groupId) ?? [];
     if (q.length) {
       const jobs = q.splice(0, max);

@@ -8,16 +8,40 @@ export { DEMO_PASSWORD, DEMO_DOMAIN };
 
 export interface Harness { app: FastifyInstance; db: Db; config: Config; enrollmentToken: string; close: () => Promise<void> }
 
+/**
+ * Test database. Default: in-memory PGlite. With DNB_TEST_PG_URL=postgres://user@host:port/postgres the
+ * suite runs against a REAL PostgreSQL server (the production `pg` driver): each call creates a fresh,
+ * uniquely named database and dropping it is part of `close()`.
+ */
+export async function testDb(): Promise<{ db: Db; drop: () => Promise<void> }> {
+  const admin = process.env.DNB_TEST_PG_URL;
+  if (!admin) { const db = await createDb({}); return { db, drop: () => db.close() }; }
+  const { default: pg } = await import('pg');
+  const name = `dnb_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const c = new pg.Client({ connectionString: admin }); await c.connect(); await c.query(`CREATE DATABASE ${name}`); await c.end();
+  const url = new URL(admin); url.pathname = `/${name}`;
+  const db = await createDb({ url: url.toString() });
+  return {
+    db,
+    drop: async () => {
+      await db.close();
+      const c2 = new pg.Client({ connectionString: admin }); await c2.connect();
+      await c2.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await c2.end();
+    },
+  };
+}
+
 /** Fresh in-memory PostgreSQL (PGlite) + seeded demo tenant per test file. */
 export async function createHarness(overrides: Partial<Config> = {}): Promise<Harness> {
   process.env.NODE_ENV = 'test';
-  const config = loadConfig({ demoMode: true, logLevel: 'silent', publicUrl: 'http://localhost:8080', webOrigin: 'http://localhost:5173', ...overrides });
-  const db = await createDb({});
+  const config = loadConfig({ demoMode: true, logLevel: 'silent', publicUrl: 'http://localhost:8080', webOrigin: 'http://localhost:5173', reverifySeconds: 0, ...overrides });
+  const { db, drop } = await testDb();
   await migrate(db);
+  if (!(await db.enableRls())) throw new Error('row-level security role dnb_app unavailable in the test database');
   const seed = await seedDemo(db, config, { writeFiles: false });
   const app = await buildApp(config, db, { jobs: false });
   await app.ready();
-  return { app, db, config, enrollmentToken: (seed as { enrollmentToken: string }).enrollmentToken, close: async () => { await app.close(); await db.close(); } };
+  return { app, db, config, enrollmentToken: (seed as { enrollmentToken: string }).enrollmentToken, close: async () => { await app.close(); await drop(); } };
 }
 
 /** Minimal cookie-jar client that behaves like the browser console (CSRF header included). */
@@ -38,13 +62,38 @@ export class Client {
   async req(method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
     const h: Record<string, string> = { ...headers };
     if (this.cookies.size) h.cookie = this.cookieHeader();
-    if (method !== 'GET' && this.cookies.get('zt_csrf') && !('x-csrf-token' in headers)) h['x-csrf-token'] = this.cookies.get('zt_csrf')!;
+    if (method !== 'GET' && this.cookies.get('dnb_csrf') && !('x-csrf-token' in headers)) h['x-csrf-token'] = this.cookies.get('dnb_csrf')!;
     const res = await this.app.inject({ method: method as 'GET', url, payload: body as object, headers: h });
     this.absorb(res.headers['set-cookie']);
     let json: any; try { json = res.json(); } catch { json = undefined; }
     return { status: res.statusCode, body: json, text: res.body, headers: res.headers };
   }
   get(url: string) { return this.req('GET', url); }
+
+  /** Request on an app origin (Host: <alias>.apps.localhost). */
+  appReq(alias: string, method: string, path: string, body?: unknown) {
+    return this.req(method, path, body, { host: `${alias}.apps.localhost:8080`, 'x-csrf-token': '' });
+  }
+
+  /**
+   * Portal launch → bound launch flow: app origin /__dnb/start (nonce cookie) → console
+   * /api/portal/launch/confirm (same user) → app origin /__dnb/finish → request `path` there.
+   */
+  async openApp(appId: string, path = '/') {
+    const acc = await this.post(`/api/portal/apps/${appId}/access`, { next: path });
+    if (acc.status !== 201) return { launch: acc, page: undefined };
+    const u = new URL(acc.body.launch.url);
+    const alias = u.hostname.split('.')[0]!;
+    const start = await this.appReq(alias, 'GET', u.pathname + u.search);
+    const confirmUrl = new URL(String(start.headers.location ?? ''), 'http://localhost:5173');
+    if (start.status !== 302 || confirmUrl.pathname !== '/api/portal/launch/confirm') return { launch: acc, start, page: start, alias };
+    const confirm = await this.get(confirmUrl.pathname + confirmUrl.search);
+    if (confirm.status !== 302) return { launch: acc, start, confirm, page: confirm, alias };
+    const fin = new URL(String(confirm.headers.location));
+    const finish = await this.appReq(alias, 'GET', fin.pathname + fin.search);
+    const page = finish.status === 302 && finish.headers.location?.toString().startsWith('/') ? await this.appReq(alias, 'GET', finish.headers.location.toString()) : finish;
+    return { launch: acc, start: finish, confirm, page, alias };
+  }
   post(url: string, body: unknown = {}, headers?: Record<string, string>) { return this.req('POST', url, body, headers); }
   patch(url: string, body: unknown) { return this.req('PATCH', url, body); }
   put(url: string, body: unknown) { return this.req('PUT', url, body); }
@@ -57,6 +106,8 @@ export class Client {
     const r = await this.post('/api/auth/login', { email, password: DEMO_PASSWORD });
     if (r.status !== 200) throw new Error(`login failed: ${r.status} ${JSON.stringify(r.body)}`);
     if (r.body.mfaRequired && opts.mfa !== false) {
+      // Tests sign the same user in many times per 30s window; clear replay state (test-only shortcut).
+      await this.app.deps.db.query('UPDATE users SET mfa_last_step = NULL WHERE lower(email) = lower($1)', [email]);
       const code = await this.get(`/api/dev/mfa-code?email=${encodeURIComponent(email)}`);
       const m = await this.post('/api/auth/mfa', { code: code.body.code });
       if (m.status !== 200) throw new Error(`mfa failed: ${JSON.stringify(m.body)}`);

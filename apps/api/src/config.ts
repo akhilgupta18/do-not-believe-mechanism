@@ -23,9 +23,46 @@ export interface Config {
   connectorOfflineSeconds: number;
   demoMode: boolean;           // enables demo helpers (/api/dev/*). Forbidden in production.
   allowPrivateIdpUrls: boolean;// SSRF guard override for local IdPs (dev only)
-  trustProxy: boolean;
+  /** Fastify trustProxy: number of trusted proxy hops, or a comma-separated list of trusted proxy IPs/CIDRs. */
+  trustProxy: boolean | number | string;
   logLevel: string;
   webDist?: string;            // serve the built console from the API (single-binary mode)
+  /** Each published web app is served from its own origin: <alias>.<appsDomain>. Isolates app
+   *  scripts from the console origin (session + CSRF cookies are host-only on the console host). */
+  appsDomain: string;
+  /** Trusted header carrying the client country, set (and overwritten) by your edge. Unset = ignore. */
+  geoHeader?: string;
+  /** How long a continuous-verification decision may be reused per session and action. */
+  reverifySeconds: number;
+  /** Global per-client request budget per minute (rate limiting). */
+  rateLimitPerMinute: number;
+  /** Per authenticated console session / per app session (cluster-wide). */
+  sessionRatePerMinute: number;
+  appSessionRatePerMinute: number;
+  /** Default per-agent budget when its policy sets none (cluster-wide). */
+  agentRatePerMinute: number;
+  /** Hash-chain anchor interval (minutes); anchors stream to SIEM sinks. */
+  anchorMinutes: number;
+  /** Header in which the ingress forwards the verified mTLS client certificate (URL-encoded PEM). Unset = mTLS not enforced. */
+  clientCertHeader?: string;
+  /** This replica's address as seen by OTHER replicas (e.g. http://<pod-ip>:8080). Set = multi-replica mode. */
+  internalUrl?: string;
+}
+
+/** Public origin for an app alias, e.g. https://wiki.apps.example.com */
+export function appOrigin(cfg: Pick<Config, 'publicUrl' | 'appsDomain'>, alias: string): string {
+  const u = new URL(cfg.publicUrl);
+  return `${u.protocol}//${alias}.${cfg.appsDomain}${u.port ? `:${u.port}` : ''}`;
+}
+
+/** If `host` (Host header) is an app host, return its alias. */
+export function aliasFromHost(cfg: Pick<Config, 'appsDomain'>, host: string | undefined): string | null {
+  if (!host) return null;
+  const h = host.toLowerCase().replace(/:\d+$/, '');
+  const suffix = `.${cfg.appsDomain.toLowerCase()}`;
+  if (!h.endsWith(suffix)) return null;
+  const alias = h.slice(0, -suffix.length);
+  return /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/.test(alias) ? alias : null;
 }
 
 function key(name: string, env: Config['env']): Buffer {
@@ -38,12 +75,23 @@ function key(name: string, env: Config['env']): Buffer {
   if (env === 'production') throw new Error(`${name} is required in production`);
   if (env === 'test') return randomBytes(32);
   // Development: generate once and persist locally (0600) so encrypted demo data survives restarts.
-  const file = process.env.ZT_DEV_KEY_FILE ?? '.data/dev-encryption.key';
+  const file = process.env.DNB_DEV_KEY_FILE ?? '.data/dev-encryption.key';
   if (existsSync(file)) return Buffer.from(readFileSync(file, 'utf8').trim(), 'base64');
   const k = randomBytes(32);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, k.toString('base64'), { mode: 0o600 });
   return k;
+}
+
+/**
+ * NEVER map TRUST_PROXY=true to "trust every hop": then a client-supplied X-Forwarded-For becomes the
+ * client IP (spoofed audit IPs, per-IP rate-limit bypass). "true" means exactly ONE proxy (the ingress).
+ */
+export function parseTrustProxy(v: string | undefined): boolean | number | string {
+  if (!v || v === 'false') return false;
+  if (v === 'true') return 1;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v; // e.g. "10.0.0.0/8,192.168.0.10"
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
@@ -54,25 +102,42 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     port,
     host: process.env.HOST ?? '127.0.0.1',
     databaseUrl: process.env.DATABASE_URL || undefined,
-    dataDir: process.env.ZT_DATA_DIR || undefined,
+    dataDir: process.env.DNB_DATA_DIR || undefined,
     publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}`,
     webOrigin: process.env.WEB_ORIGIN ?? 'http://localhost:5173',
-    encryptionKey: key('ZT_ENCRYPTION_KEY', env),
+    encryptionKey: key('DNB_ENCRYPTION_KEY', env),
     sessionTtlMinutes: Number(process.env.SESSION_TTL_MINUTES ?? 12 * 60),
     sessionIdleMinutes: Number(process.env.SESSION_IDLE_MINUTES ?? 60),
     accessSessionMinutes: Number(process.env.ACCESS_SESSION_MINUTES ?? 60),
     connectorOfflineSeconds: Number(process.env.CONNECTOR_OFFLINE_SECONDS ?? 45),
-    demoMode: process.env.ZT_DEMO_MODE === 'true' || (env !== 'production' && process.env.ZT_DEMO_MODE !== 'false'),
-    allowPrivateIdpUrls: process.env.ZT_ALLOW_PRIVATE_IDP_URLS === 'true' && env !== 'production',
-    trustProxy: process.env.TRUST_PROXY === 'true',
+    demoMode: process.env.DNB_DEMO_MODE === 'true' || (env !== 'production' && process.env.DNB_DEMO_MODE !== 'false'),
+    allowPrivateIdpUrls: process.env.DNB_ALLOW_PRIVATE_IDP_URLS === 'true' && env !== 'production',
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
     logLevel: process.env.LOG_LEVEL ?? (env === 'test' ? 'silent' : 'info'),
-    webDist: process.env.ZT_WEB_DIST || undefined,
+    webDist: process.env.DNB_WEB_DIST || undefined,
+    appsDomain: (process.env.DNB_APPS_DOMAIN ?? (env === 'production' ? '' : 'apps.localhost')).toLowerCase(),
+    geoHeader: process.env.DNB_GEO_HEADER?.toLowerCase() || undefined,
+    reverifySeconds: Number(process.env.DNB_REVERIFY_SECONDS ?? 30),
+    // Per source IP: generous, because a whole office can sit behind one NAT address; authenticated
+    // traffic is budgeted per session instead (below), sensitive unauthenticated routes have their own limits.
+    rateLimitPerMinute: Number(process.env.DNB_RATE_LIMIT_PER_MINUTE ?? (env === 'test' ? 10_000 : 6000)),
+    sessionRatePerMinute: Number(process.env.DNB_SESSION_RATE_PER_MINUTE ?? 1200),
+    appSessionRatePerMinute: Number(process.env.DNB_APP_SESSION_RATE_PER_MINUTE ?? 6000),
+    agentRatePerMinute: Number(process.env.DNB_AGENT_RATE_PER_MINUTE ?? 600),
+    anchorMinutes: Number(process.env.DNB_AUDIT_ANCHOR_MINUTES ?? 60),
+    clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,
+    internalUrl: process.env.DNB_INTERNAL_URL || undefined,
     ...overrides,
   };
   if (cfg.env === 'production') {
-    if (cfg.demoMode) throw new Error('ZT_DEMO_MODE must not be enabled in production');
+    if (cfg.demoMode) throw new Error('DNB_DEMO_MODE must not be enabled in production');
     if (!cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
     if (!cfg.publicUrl.startsWith('https://')) throw new Error('PUBLIC_URL must be https in production');
+    if (!cfg.appsDomain) throw new Error('DNB_APPS_DOMAIN is required in production (e.g. apps.example.com with a wildcard DNS record and certificate)');
+  }
+  const consoleHost = new URL(cfg.publicUrl).hostname.toLowerCase();
+  if (cfg.appsDomain && (consoleHost === cfg.appsDomain || consoleHost.endsWith(`.${cfg.appsDomain}`))) {
+    throw new Error('The console host must not be inside DNB_APPS_DOMAIN; apps must never share an origin with the console.');
   }
   return cfg;
 }

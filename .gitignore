@@ -6,3 +6,6 @@ dist/
 .env.*
 !.env.example
 coverage/
+.data-e2e/
+test-results/
+playwright-report/

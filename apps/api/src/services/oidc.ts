@@ -1,11 +1,12 @@
 import { createPublicKey, verify as cryptoVerify, randomBytes, createHash, type JsonWebKey } from 'node:crypto';
 import type { FastifyReply } from 'fastify';
-import { hasPermission, type AuthStrength } from '@zt/shared';
+import { hasPermission, type AuthStrength } from '@dnb/shared';
 import type { AppDeps, Req } from '../app.ts';
-import { decrypt, encrypt, newId } from '../lib/crypto.ts';
+import { newId } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
 import { safeFetchJson } from '../lib/ssrf.ts';
 import { createUserSession } from '../routes/auth.ts';
+import { resolveFederatedUser, ssoErrorCode } from './federation.ts';
 
 /**
  * OpenID Connect relying party: authorization code flow with PKCE (S256), state and nonce,
@@ -35,12 +36,12 @@ export async function discover(issuerUrl: string, allowPrivate: boolean): Promis
 
 interface IdpRow { id: string; tenant_id: string; name: string; issuer_url: string; client_id: string; client_secret_enc: string | null; scopes: string; claim_mappings: Record<string, string>; group_mappings: { claim: string; groupId: string }[]; enabled: boolean }
 
-const STATE_COOKIE = 'zt_oidc';
+const STATE_COOKIE = 'dnb_oidc';
 
 export function redirectUri(publicUrl: string) { return `${publicUrl.replace(/\/$/, '')}/api/auth/oidc/callback`; }
 
 export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId: string, opts: { test?: boolean } = {}): Promise<string> {
-  const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND kind = 'oidc' AND deleted_at IS NULL`, [idpId]);
+  const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND kind = 'oidc' AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [idpId]);
   if (!idp) throw new AppError('NOT_FOUND', 'Identity provider not found.');
   const isTest = opts.test || (req.query as Record<string, string>)?.test === '1';
   // Test logins (from the setup wizard) are admin-only and never create a session.
@@ -53,7 +54,7 @@ export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId
   const nonce = randomBytes(16).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  const payload = encrypt(JSON.stringify({ idpId, state, nonce, verifier, test: isTest, exp: Date.now() + 10 * 60_000 }), d.config.encryptionKey);
+  const payload = await d.keys.encrypt(null, 'oidc.state', JSON.stringify({ idpId, state, nonce, verifier, test: isTest, exp: Date.now() + 10 * 60_000 }));
   reply.setCookie(STATE_COOKIE, payload, { path: '/api/auth/oidc', httpOnly: true, sameSite: 'lax', secure: d.config.publicUrl.startsWith('https://'), maxAge: 600 });
   const u = new URL(disco.authorization_endpoint);
   u.search = new URLSearchParams({
@@ -88,6 +89,8 @@ export async function verifyIdToken(idToken: string, disco: Discovery, clientId:
   if (claims.iss !== disco.issuer) throw new AppError('UPSTREAM_ERROR', 'id_token issuer mismatch.');
   const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!aud.includes(clientId)) throw new AppError('UPSTREAM_ERROR', 'id_token audience mismatch.');
+  // Multi-audience tokens must name us as the authorized party (OIDC Core 3.1.3.7).
+  if ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) throw new AppError('UPSTREAM_ERROR', 'id_token authorized party (azp) mismatch.');
   if (typeof claims.exp !== 'number' || claims.exp < now - 60) throw new AppError('UPSTREAM_ERROR', 'id_token expired.');
   if (claims.nonce !== nonce) throw new AppError('UPSTREAM_ERROR', 'id_token nonce mismatch.');
   return claims;
@@ -108,15 +111,17 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
   const q = req.query as Record<string, string>;
   const raw = req.cookies[STATE_COOKIE];
   reply.clearCookie(STATE_COOKIE, { path: '/api/auth/oidc' });
-  const fail = (msg: string) => ({ redirect: `/login?error=${encodeURIComponent(msg)}` });
+  const fail = (msg: string) => ({ redirect: `/login?error=${ssoErrorCode(msg)}` });
   if (q.error) return fail(`Your identity provider returned: ${q.error_description ?? q.error}`);
   if (!raw) return fail('Sign-in session expired. Please try again.');
   let st: { idpId: string; state: string; nonce: string; verifier: string; test: boolean; exp: number };
-  try { st = JSON.parse(decrypt(raw, d.config.encryptionKey)); } catch { return fail('Sign-in session invalid. Please try again.'); }
+  try { st = JSON.parse(await d.keys.decrypt(null, 'oidc.state', raw)); } catch { return fail('Sign-in session invalid. Please try again.'); }
   if (st.exp < Date.now() || st.state !== q.state || !q.code) return fail('Sign-in state mismatch. Please try again.');
 
-  const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND deleted_at IS NULL`, [st.idpId]);
+  const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [st.idpId]);
   if (!idp) return fail('Identity provider no longer exists.');
+  // Disabled since the flow started (e.g. an admin reacting to a compromised IdP): no new sessions.
+  if (!idp.enabled && !st.test) return fail('This sign-in option is not enabled.');
   const recordTest = async (ok: boolean, detail: Record<string, unknown>) => {
     if (!st.test) return;
     await d.db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify({ ok, ...detail })]);
@@ -127,7 +132,7 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: new URLSearchParams({
         grant_type: 'authorization_code', code: q.code, redirect_uri: redirectUri(d.config.publicUrl), client_id: idp.client_id,
-        client_secret: idp.client_secret_enc ? decrypt(idp.client_secret_enc, d.config.encryptionKey) : '', code_verifier: st.verifier,
+        client_secret: idp.client_secret_enc ? await d.keys.decrypt(idp.tenant_id, 'idp.client_secret', idp.client_secret_enc) : '', code_verifier: st.verifier,
       }),
     });
     const claims = await verifyIdToken(String(tok.id_token ?? ''), disco, idp.client_id, st.nonce, d.config.allowPrivateIdpUrls);
@@ -144,21 +149,10 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
       await d.audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'idp-test' }, action: 'idp.test_login', result: 'success', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id, details: { email, groups: extGroups, mappedGroups: mapped, authStrength: strength } });
       return { redirect: `/admin/identity-providers/${idp.id}?test=success` };
     }
-    // Just-in-time provisioning + group sync.
-    const user = await d.db.tx(async (t) => {
-      let u = await t.one<{ id: string; status: string }>(`SELECT id, status FROM users WHERE tenant_id = $1 AND lower(email) = $2 AND deleted_at IS NULL`, [idp.tenant_id, email]);
-      if (!u) {
-        u = { id: newId('usr'), status: 'active' };
-        await t.query(`INSERT INTO users (id, tenant_id, email, display_name, status, idp_id, external_id) VALUES ($1,$2,$3,$4,'active',$5,$6)`, [u.id, idp.tenant_id, email, name, idp.id, String(claims.sub)]);
-        await t.query(`INSERT INTO role_assignments (tenant_id, user_id, role_key, granted_by) VALUES ($1,$2,'user','jit')`, [idp.tenant_id, u.id]);
-      } else if (u.status === 'invited') {
-        await t.query(`UPDATE users SET status = 'active', idp_id = $2, external_id = $3 WHERE id = $1`, [u.id, idp.id, String(claims.sub)]);
-        u.status = 'active';
-      }
-      await t.query(`DELETE FROM group_memberships WHERE user_id = $1 AND source = 'idp'`, [u.id]);
-      for (const g of mapped) await t.query(`INSERT INTO group_memberships (tenant_id, group_id, user_id, source) VALUES ($1,$2,$3,'idp') ON CONFLICT DO NOTHING`, [idp.tenant_id, g, u.id]);
-      return u;
-    });
+    const sub = String(claims.sub ?? '');
+    if (!sub) throw new AppError('UPSTREAM_ERROR', 'The id_token has no subject (sub) claim.');
+    const user = await resolveFederatedUser(d, { idp, subject: sub, email, name, // email_verified vouches for the `email` claim only; if another claim is mapped to email it is not verified.
+      emailVerified: (m.email ?? 'email') === 'email' && (claims.email_verified === true || claims.email_verified === 'true'), mappedGroups: mapped });
     if (user.status !== 'active') return fail('Your account is disabled.');
     const s = await createUserSession(d.db, { tenantId: idp.tenant_id, userId: user.id, authStrength: strength, state: 'active', ip: req.clientIp, ua: req.headers['user-agent'], ttlMinutes: d.config.sessionTtlMinutes });
     await d.db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);

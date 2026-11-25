@@ -17,9 +17,9 @@ describe('health & docs', () => {
     const c = new Client(h.app);
     expect((await c.get('/healthz')).body.status).toBe('ok');
     const ready = await c.get('/readyz');
-    expect(ready.body).toMatchObject({ status: 'ready', database: 'pglite' });
+    expect(ready.body).toMatchObject({ status: 'ready', database: process.env.DNB_TEST_PG_URL ? 'pg' : 'pglite' });
     const m = await c.get('/metrics');
-    expect(m.text).toContain('zt_http_request_duration_seconds');
+    expect(m.text).toContain('dnb_http_request_duration_seconds');
     const oa = await c.get('/api/openapi.json');
     expect(oa.body.openapi).toBe('3.0.3');
     expect(Object.keys(oa.body.paths)).toContain('/api/policies/simulate');
@@ -39,36 +39,38 @@ describe('authentication', () => {
     await c.get('/api/auth/session');
     const r = await c.post('/api/auth/login', { email: `alice@${DEMO_DOMAIN}`, password: 'wrong' });
     expect(r.status).toBe(401);
-    expect(r.body.error).toMatchObject({ code: 'INVALID_CREDENTIALS', message: 'Email or password is incorrect.' });
+    expect(r.body.error.code).toBe('INVALID_CREDENTIALS');
+    expect(r.body.error.message).toMatch(/^Email or password is incorrect\./);
     expect(r.body.error.requestId).toBeTruthy();
   });
   it('unknown users get the same response as wrong passwords (no enumeration)', async () => {
     const c = new Client(h.app);
     const r = await c.post('/api/auth/login', { email: `nobody@${DEMO_DOMAIN}`, password: 'x' });
     expect(r.status).toBe(401);
-    expect(r.body.error.message).toBe('Email or password is incorrect.');
+    const known = await c.post('/api/auth/login', { email: `alice@${DEMO_DOMAIN}`, password: 'x' });
+    expect(r.body.error.message).toBe(known.body.error.message);
   });
   it('password → MFA pending → TOTP → active session with mfa strength', async () => {
     const c = new Client(h.app);
     await c.get('/api/auth/session');
     const r = await c.post('/api/auth/login', { email: `alice@${DEMO_DOMAIN}`, password: DEMO_PASSWORD });
     expect(r.body.mfaRequired).toBe(true);
-    const pendingSession = c.cookies.get('zt_session');
+    const pendingSession = c.cookies.get('dnb_session');
     // MFA-pending sessions cannot use the API.
     expect((await c.get('/api/portal/apps')).status).toBe(401);
     expect((await c.post('/api/auth/mfa', { code: '000000' })).status).toBe(401);
     const code = (await c.get(`/api/dev/mfa-code?email=alice@${DEMO_DOMAIN}`)).body.code;
     expect((await c.post('/api/auth/mfa', { code })).status).toBe(200);
-    expect(c.cookies.get('zt_session')).not.toBe(pendingSession); // rotated
+    expect(c.cookies.get('dnb_session')).not.toBe(pendingSession); // rotated
     const s = await c.get('/api/auth/session');
     expect(s.body.user).toMatchObject({ email: `alice@${DEMO_DOMAIN}`, authStrength: 'mfa' });
   });
   it('logout revokes the session server-side', async () => {
     const c = new Client(h.app);
     await c.login('alice');
-    const token = c.cookies.get('zt_session')!;
+    const token = c.cookies.get('dnb_session')!;
     await c.post('/api/auth/logout');
-    const replay = await h.app.inject({ method: 'GET', url: '/api/portal/apps', headers: { cookie: `zt_session=${token}` } });
+    const replay = await h.app.inject({ method: 'GET', url: '/api/portal/apps', headers: { cookie: `dnb_session=${token}` } });
     expect(replay.statusCode).toBe(401);
   });
   it('locks the account after 5 failures and raises a risk signal', async () => {
@@ -77,7 +79,9 @@ describe('authentication', () => {
     for (let i = 0; i < 5; i++) await c.post('/api/auth/login', { email: `dave@${DEMO_DOMAIN}`, password: 'nope' });
     const r = await c.post('/api/auth/login', { email: `dave@${DEMO_DOMAIN}`, password: DEMO_PASSWORD });
     expect(r.status).toBe(401);
-    expect(r.body.error.message).toMatch(/temporarily locked/);
+    // Same message as a wrong password (a "locked" message would reveal the account exists, review 4 ID-7).
+    expect(r.body.error.message).toMatch(/^Email or password is incorrect\./);
+    expect((await h.db.one<{ locked: boolean }>(`SELECT locked_until > now() AS locked FROM users WHERE id = 'usr_dave'`))!.locked).toBe(true);
     const risk = await h.db.query(`SELECT * FROM risk_signals WHERE user_id = 'usr_dave' AND kind = 'failed_logins'`);
     expect(risk).toHaveLength(1);
   });
@@ -117,14 +121,14 @@ describe('admin workflows: connector → app → policy → access', () => {
     const g = await c.post('/api/connector-groups', { name: 'Branch Office', location: 'Paris' });
     expect(g.status).toBe(201);
     const t = await c.post(`/api/connector-groups/${g.body.id}/enrollment-token`);
-    expect(t.body.token).toMatch(/^ztenroll_/);
+    expect(t.body.token).toMatch(/^dnbenroll_/);
     expect(t.body.docker).toContain('docker run');
-    expect(t.body.kubernetes).toContain('kind: Deployment');
+    expect(t.body.kubernetes).toContain('kind: StatefulSet');
     expect(t.body.helm).toContain('helm upgrade --install');
     expect(t.body.networkRequirements.join(' ')).toMatch(/No inbound/);
     // Token is single-use.
-    const reg = await h.app.inject({ method: 'POST', url: '/connector/v1/register', payload: { token: t.body.token } });
-    expect(reg.statusCode).toBe(201);
+    // The token allows as many registrations as requested replicas (default 2), then stops working.
+    for (let i = 0; i < 2; i++) expect((await h.app.inject({ method: 'POST', url: '/connector/v1/register', payload: { token: t.body.token } })).statusCode).toBe(201);
     const again = await h.app.inject({ method: 'POST', url: '/connector/v1/register', payload: { token: t.body.token } });
     expect(again.statusCode).toBe(401);
   });
@@ -138,7 +142,7 @@ describe('admin workflows: connector → app → policy → access', () => {
   });
 
   it('rejects invalid connector credentials', async () => {
-    const r = await h.app.inject({ method: 'POST', url: '/connector/v1/heartbeat', payload: {}, headers: { authorization: 'Bearer ztcon_forged' } });
+    const r = await h.app.inject({ method: 'POST', url: '/connector/v1/heartbeat', payload: {}, headers: { authorization: 'Bearer dnbcon_forged' } });
     expect(r.statusCode).toBe(401);
   });
 
@@ -189,16 +193,21 @@ describe('admin workflows: connector → app → policy → access', () => {
     const apps = await c.get('/api/portal/apps');
     const jira = apps.body.items.find((a: any) => a.id === appId);
     expect(jira.status).toBe('available');
-    const acc = await c.post(`/api/portal/apps/${appId}/access`);
-    expect(acc.status).toBe(201);
-    expect(acc.body.launch.url).toBe('/a/jira/');
-    const page = await c.get('/a/jira/dashboard?x=1');
-    expect(page.status).toBe(200);
-    expect(page.text).toContain('hello from upstream');
+    const { launch, start, page } = await c.openApp(appId, '/dashboard?x=1');
+    expect(launch.status).toBe(201);
+    // Each app has its own origin; the launch URL carries a one-time code, never a session token.
+    expect(launch.body.launch.url).toMatch(/^http:\/\/jira\.apps\.localhost:8080\/__dnb\/start\?code=dnbl_/);
+    expect(String(start!.headers['set-cookie'])).toMatch(/dnb_app=.*HttpOnly/);
+    expect(String(start!.headers['set-cookie'])).not.toMatch(/Domain=/i);
+    expect(page!.status).toBe(200);
+    expect(page!.text).toContain('hello from upstream');
+    // The launch code is single-use.
+    const replay = await c.appReq('jira', 'GET', new URL(launch.body.launch.url).pathname + new URL(launch.body.launch.url).search);
+    expect(replay.headers.location).toMatch(/\/portal\?launch=jira/);
     const served = connector.served.find((s) => s.path === '/dashboard?x=1');
-    expect(served?.headers?.['x-zt-user-email']).toBe(`alice@${DEMO_DOMAIN}`);
-    expect(served?.headers?.['x-zt-signature']).toMatch(/^v1=[0-9a-f]{64}$/);
-    expect(served?.headers?.cookie ?? '').not.toContain('zt_session'); // platform cookies never leak upstream
+    expect(served?.headers?.['x-dnb-user-email']).toBe(`alice@${DEMO_DOMAIN}`);
+    expect(served?.headers?.['x-dnb-signature']).toMatch(/^v2=[0-9a-f]{64}$/);
+    expect(served?.headers?.cookie ?? '').not.toContain('dnb_session'); // platform cookies never leak upstream
   });
 
   it('denied user sees a plain-language reason and remediation', async () => {
@@ -218,28 +227,57 @@ describe('admin workflows: connector → app → policy → access', () => {
     expect(p.body.error.details.trace).toBeUndefined(); // internal trace never exposed to end users
   });
 
-  it('browser proxy re-verifies and shows an HTML denial page', async () => {
+  it('app origin re-verifies continuously and ends the session with an HTML explanation', async () => {
     const c = new Client(h.app);
-    await c.login('erin');
-    const r = await c.get('/a/gitlab/');
+    await c.login('alice');
+    await c.post('/api/portal/devices/dev_alice_mbp/use-demo');
+    const { page } = await c.openApp('app_grafana');
+    expect(page!.status).toBe(200);
+    // A high risk signal appears mid-session: the next request is denied and the session ends.
+    const admin = new Client(h.app); await admin.login('admin');
+    const sig = await admin.post('/api/risk-signals', { userId: 'usr_alice', kind: 'edr_alert', severity: 'critical', description: 'EDR detected malware' });
+    const r = await c.appReq('grafana', 'GET', '/');
     expect(r.status).toBe(403);
     expect(r.headers['content-type']).toContain('text/html');
-    expect(r.text).toContain('not a member of a group');
+    expect(r.text).toContain('Unusual activity');
+    const again = await c.appReq('grafana', 'GET', '/');
+    expect(again.status).toBe(302); // session is gone → relaunch through the portal
+    await admin.post(`/api/risk-signals/${sig.body.id}/resolve`, {});
   });
 
-  it('unauthenticated proxy request redirects to login', async () => {
-    const r = await new Client(h.app).get('/a/wiki/');
+  it('app origin without a session redirects to a portal launch; console never serves apps', async () => {
+    const r = await new Client(h.app).appReq('wiki', 'GET', '/docs?a=1');
     expect(r.status).toBe(302);
-    expect(r.headers.location).toMatch(/^\/login\?next=/);
+    expect(r.headers.location).toBe('http://localhost:5173/portal?launch=wiki&next=%2Fdocs%3Fa%3D1');
+    const legacy = await new Client(h.app).get('/a/wiki/runbooks');
+    expect(legacy.headers.location).toBe('/portal?launch=wiki&next=%2Frunbooks');
+    // The internal proxy route is unreachable on the console host.
+    expect((await new Client(h.app).get('/__dnb_app/wiki/')).status).toBe(404);
+  });
+
+  it('platform cookies are never reachable from the app origin', async () => {
+    const c = new Client(h.app);
+    await c.login('alice');
+    await c.post('/api/portal/devices/dev_alice_mbp/use-demo');
+    await c.openApp('app_grafana');
+    const served = connector.served.filter((s) => s.appId === 'app_grafana').at(-1)!;
+    expect(served.headers?.cookie ?? '').not.toMatch(/dnb_/);
   });
 
   it('contractor on unmanaged device gets browser isolation for the low-risk wiki', async () => {
     const c = new Client(h.app);
     await c.login('erin');
     await c.post('/api/portal/devices/dev_erin_pc/use-demo');
-    const r = await c.post('/api/portal/apps/app_wiki/access');
-    expect(r.status).toBe(201);
-    expect(r.body.decision.outcome).toBe('BROWSER_ISOLATION');
+    const { launch, page } = await c.openApp('app_wiki');
+    expect(launch.status).toBe(201);
+    expect(launch.body.decision.outcome).toBe('BROWSER_ISOLATION');
+    expect(page!.status).toBe(200);
+    expect(page!.headers['cache-control']).toBe('no-store');
+    // Isolated access is read-only, and a refused write does not end the session.
+    const w = await c.appReq('wiki', 'POST', '/edit', { x: 1 });
+    expect(w.status).toBe(403);
+    expect(w.text).toContain('read-only');
+    expect((await c.appReq('wiki', 'GET', '/')).status).toBe(200);
   });
 
   it('connector outage makes apps unavailable with a clear message', async () => {
@@ -263,7 +301,7 @@ describe('device trust', () => {
     const reg = await c.post('/api/portal/devices', { name: 'Test laptop', osType: 'macos', osVersion: '15.0', diskEncrypted: false, edrRunning: true, managed: true });
     expect(reg.status).toBe(201);
     expect(reg.body.posture.status).toBe('blocked');
-    expect(c.cookies.get('zt_device')).toBeTruthy();
+    expect(c.cookies.get('dnb_device')).toBeTruthy();
     const fixed = await c.post(`/api/portal/devices/${reg.body.id}/checkin`, { osType: 'macos', osVersion: '15.0', diskEncrypted: true, edrRunning: true });
     expect(fixed.body.status).toBe('healthy');
     const events = await h.db.query(`SELECT action FROM audit_events WHERE device_id = $1 ORDER BY seq`, [reg.body.id]);
@@ -334,9 +372,11 @@ describe('audit log', () => {
     expect(v.body.checked).toBeGreaterThan(10);
   });
   it('audit events are immutable at the database level', async () => {
-    await expect(h.db.query(`UPDATE audit_events SET action = 'x'`)).rejects.toThrow(/append-only/);
-    await expect(h.db.query(`DELETE FROM audit_events`)).rejects.toThrow(/append-only/);
-    await expect(h.db.query(`TRUNCATE audit_events`)).rejects.toThrow(/append-only/);
+    // The app role has no UPDATE/DELETE/TRUNCATE privilege at all (review 4, TO-1); the append-only
+    // triggers remain as a second layer for the owner role.
+    await expect(h.db.query(`UPDATE audit_events SET action = 'x'`)).rejects.toThrow(/append-only|permission denied/);
+    await expect(h.db.query(`DELETE FROM audit_events`)).rejects.toThrow(/append-only|permission denied/);
+    await expect(h.db.query(`TRUNCATE audit_events`)).rejects.toThrow(/append-only|permission denied/);
   });
   it('redacts secrets in audit payloads', async () => {
     const c = new Client(h.app);
@@ -368,5 +408,54 @@ describe('onboarding & overview', () => {
     const r = await c.get('/api/overview');
     expect(r.body.counts.users).toBeGreaterThan(3);
     expect(r.body.decisions.length).toBeGreaterThan(0);
+  });
+});
+
+describe('editing after creation', () => {
+  it('editing an app updates only the changed fields and validates them', async () => {
+    const c = new Client(h.app); await c.login('admin');
+    const r = await c.patch('/api/apps/app_grafana', { internalPort: 9203, description: 'Dashboards v2', publicAlias: 'dashboards' });
+    expect(r.status).toBe(200);
+    const d = (await c.get('/api/apps/app_grafana')).body;
+    expect(d).toMatchObject({ internal_port: 9203, description: 'Dashboards v2', public_alias: 'dashboards', name: 'Grafana', internal_host: '127.0.0.1' });
+    expect(d.launchUrl).toBe('http://dashboards.apps.localhost:8080/');
+    const bad = await c.patch('/api/apps/app_grafana', { internalHost: 'http://x/y' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.details.fields[0].path).toBe('internalHost');
+    await c.patch('/api/apps/app_grafana', { internalPort: 9103, publicAlias: 'grafana', description: 'Metrics dashboards' });
+    const ev = (await c.get('/api/audit?action=app.updated')).body.items[0];
+    expect(ev.details.changes.internalPort).toEqual({ from: 9203, to: 9103 });
+  });
+
+  it('changing IdP connection settings requires a new test login; renaming does not', async () => {
+    const c = new Client(h.app); await c.login('admin');
+    const created = await c.post('/api/identity-providers', { name: 'Corp SSO', kind: 'oidc', issuerUrl: 'https://login.example.com', clientId: 'abc', clientSecret: 's1' });
+    const id = created.body.id;
+    await h.db.query(`UPDATE identity_providers SET enabled = true, last_test_result = '{"ok":true}', last_test_at = now() WHERE id = $1`, [id]);
+    const rename = await c.patch(`/api/identity-providers/${id}`, { name: 'Corporate SSO', claimMappings: { email: 'upn' }, groupMappings: [{ claim: 'eng', groupId: 'grp_engineering' }] });
+    expect(rename.body).toMatchObject({ ok: true, retestRequired: false });
+    let row = (await c.get(`/api/identity-providers/${id}`)).body;
+    expect(row).toMatchObject({ name: 'Corporate SSO', enabled: true, claim_mappings: { email: 'upn', name: 'name' }, group_mappings: [{ claim: 'eng', groupId: 'grp_engineering' }] });
+    // Rotating only the secret keeps the provider enabled (an SSO-only tenant must not be locked out).
+    const rotate = await c.patch(`/api/identity-providers/${id}`, { clientSecret: 's2' });
+    expect(rotate.body).toMatchObject({ retestRequired: false, disabled: false });
+    expect(JSON.stringify((await c.get(`/api/identity-providers/${id}`)).body)).not.toContain('s2');
+    // Changing WHO the provider is (here: the client id) requires a new test login.
+    const repoint = await c.patch(`/api/identity-providers/${id}`, { clientId: 'other-client' });
+    expect(repoint.body).toMatchObject({ retestRequired: true, disabled: true });
+    row = (await c.get(`/api/identity-providers/${id}`)).body;
+    expect(row).toMatchObject({ enabled: false, last_test_result: null, has_client_secret: true });
+    const enable = await c.patch(`/api/identity-providers/${id}`, { enabled: true });
+    expect(enable.status).toBe(400);
+    expect(enable.body.error.message).toMatch(/test login/);
+  });
+
+  it('renaming a user is audited and shows everywhere', async () => {
+    const c = new Client(h.app); await c.login('admin');
+    expect((await c.patch('/api/users/usr_dave', { displayName: 'Dave Q. Auditor' })).status).toBe(200);
+    expect((await c.get('/api/users/usr_dave')).body.display_name).toBe('Dave Q. Auditor');
+    expect((await c.patch('/api/users/usr_dave', { displayName: '' })).status).toBe(400);
+    const ev = (await c.get('/api/audit?action=user.updated')).body.items[0];
+    expect(ev.details.displayName).toBe('Dave Q. Auditor');
   });
 });

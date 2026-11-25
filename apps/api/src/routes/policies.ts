@@ -1,23 +1,24 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { describePolicy, explain, parseNaturalPolicy, POLICY_TEMPLATES, type Policy } from '@zt/policy';
+import { describePolicy, explain, isValidCidr, parseNaturalPolicy, POLICY_TEMPLATES, type Policy } from '@dnb/policy';
 import type { Db } from '../db/index.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, can, requirePerm, route } from '../lib/http.ts';
+import { auditBase, can, requirePerm, route, safeName, safeText } from '../lib/http.ts';
 import { isGranted } from '../services/access.ts';
 import { loadPolicies, loadTargets, loadUserFacts, rowToPolicy, type AppFacts, type DeviceRow, type PolicyRow } from '../services/context.ts';
 
 const idList = z.array(z.string().max(64)).max(200).optional();
 export const policySchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  description: z.string().max(1000).default(''),
+  name: safeName(120),
+  description: safeText(1000).default(''),
   enabled: z.boolean().default(true),
   mode: z.enum(['enforce', 'monitor']).default('enforce'),
   effect: z.enum(['allow', 'deny']),
   priority: z.number().int().min(0).max(10000).default(100),
-  subjects: z.object({ everyone: z.boolean().optional(), users: idList, groups: idList, roles: z.array(z.string().max(40)).max(10).optional() })
-    .refine((s) => s.everyone || s.users?.length || s.groups?.length || s.roles?.length, 'Choose at least one group, user, role, or everyone'),
+  subjects: z.object({ everyone: z.boolean().optional(), users: idList, groups: idList, roles: z.array(z.string().max(40)).max(10).optional(), agents: idList, allAgents: z.boolean().optional() })
+    .refine((s) => s.everyone || s.users?.length || s.groups?.length || s.roles?.length || s.agents?.length || s.allAgents, 'Choose at least one group, user, role, agent, or everyone')
+    .refine((s) => !((s.agents?.length || s.allAgents) && (s.everyone || s.users?.length || s.groups?.length || s.roles?.length)), 'A policy applies either to people or to agents, not both'),
   targets: z.object({ all: z.boolean().optional(), applications: idList, sensitivities: z.array(z.enum(['low', 'medium', 'high', 'critical'])).optional() })
     .refine((t) => t.all || t.applications?.length || t.sensitivities?.length, 'Choose at least one application'),
   actions: z.array(z.enum(['connect', 'read', 'write', 'admin'])).max(4).optional(),
@@ -33,8 +34,15 @@ export const policySchema = z.object({
     maxRiskScore: z.number().int().min(0).max(100).optional(),
     maxSessionAgeMinutes: z.number().int().min(1).max(60 * 24 * 30).optional(),
     allowUnmanagedViaIsolation: z.boolean().optional(),
-  }).strict().default({}),
-  obligations: z.object({ readOnly: z.boolean().optional(), browserIsolation: z.boolean().optional() }).strict().default({}),
+    // Agent-only conditions
+    apiRules: z.object({
+      methods: z.array(z.enum(['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'])).max(7).optional(),
+      pathPrefixes: z.array(z.string().max(300).regex(/^\/[^\s?#\u0000-\u001f]*$/, 'Paths start with / and contain no spaces, ? or #')).max(50).optional(),
+    }).strict().optional(),
+    sourceIpRanges: z.array(z.string().max(64).refine(isValidCidr, 'Use CIDR notation, e.g. 10.0.0.0/8')).max(50).optional(),
+    delegatedOnly: z.boolean().optional(),
+  }).strict().prefault({}),
+  obligations: z.object({ readOnly: z.boolean().optional(), browserIsolation: z.boolean().optional(), requestsPerMinute: z.number().int().min(1).max(1_000_000).optional(), logRequests: z.enum(['all', 'writes']).optional() }).strict().prefault({}),
 });
 type PolicyInput = z.infer<typeof policySchema>;
 
@@ -44,14 +52,48 @@ async function refs(db: Db, tenantId: string) {
     db.query<{ id: string; name: string }>(`SELECT id, name FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`, [tenantId]),
     db.query<{ id: string; name: string }>(`SELECT id, display_name AS name FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, [tenantId]),
   ]);
-  return { groups, apps, users };
+  const agents = await db.query<{ id: string; name: string }>(`SELECT id, name FROM agents WHERE tenant_id = $1 AND deleted_at IS NULL`, [tenantId]);
+  return { groups, apps, users, agents };
+}
+
+/**
+ * Conditions must fit the principal type: people and agents are evaluated by different engines, and a
+ * condition the engine doesn't evaluate would be shown in the summary but silently ignored.
+ */
+export function conditionsFitPrincipal(p: PolicyInput): { path: string; message: string }[] {
+  const c = p.conditions ?? {}; const o = p.obligations ?? {};
+  const forAgents = !!(p.subjects.agents?.length || p.subjects.allAgents);
+  const out: { path: string; message: string }[] = [];
+  const bad = (path: string, cond: boolean) => { if (cond) out.push({ path, message: forAgents ? 'This condition applies to people, not agents.' : 'This condition applies to agents, not people.' }); };
+  if (forAgents) {
+    bad('conditions.minAuthStrength', !!c.minAuthStrength && c.minAuthStrength !== 'none');
+    bad('conditions.device', !!c.device && c.device !== 'any');
+    bad('conditions.requireManagedDevice', !!c.requireManagedDevice);
+    bad('conditions.allowedCountries', !!c.allowedCountries?.length);
+    bad('conditions.blockedCountries', !!c.blockedCountries?.length);
+    bad('conditions.maxRiskScore', c.maxRiskScore !== undefined);
+    bad('conditions.maxSessionAgeMinutes', c.maxSessionAgeMinutes !== undefined);
+    bad('conditions.allowUnmanagedViaIsolation', !!c.allowUnmanagedViaIsolation);
+    bad('obligations.browserIsolation', !!o.browserIsolation);
+  } else {
+    bad('conditions.apiRules', !!c.apiRules);
+    bad('conditions.sourceIpRanges', !!c.sourceIpRanges?.length);
+    bad('conditions.delegatedOnly', !!c.delegatedOnly);
+    bad('obligations.requestsPerMinute', o.requestsPerMinute !== undefined);
+    bad('obligations.logRequests', o.logRequests !== undefined);
+  }
+  // An empty method list would mean "any method" — never what someone unticking every box intends.
+  if (c.apiRules?.methods && c.apiRules.methods.length === 0) out.push({ path: 'conditions.apiRules.methods', message: 'Choose at least one HTTP method.' });
+  return out;
 }
 
 async function validateRefs(db: Db, tenantId: string, p: PolicyInput) {
+  const misfit = conditionsFitPrincipal(p);
+  if (misfit.length) throw new AppError('VALIDATION_FAILED', misfit[0]!.message, { fields: misfit });
   const r = await refs(db, tenantId);
   const bad = (ids: string[] | undefined, list: { id: string }[]) => (ids ?? []).filter((id) => !list.some((x) => x.id === id));
-  const missing = [...bad(p.subjects.groups, r.groups), ...bad(p.subjects.users, r.users), ...bad(p.targets.applications, r.apps)];
-  if (missing.length) throw new AppError('VALIDATION_FAILED', 'The policy references groups, users or applications that do not exist.', { missing });
+  const missing = [...bad(p.subjects.groups, r.groups), ...bad(p.subjects.users, r.users), ...bad(p.subjects.agents, r.agents), ...bad(p.targets.applications, r.apps)];
+  if (missing.length) throw new AppError('VALIDATION_FAILED', 'The policy references groups, users, agents or applications that do not exist.', { missing });
 }
 
 async function writeBindings(t: Db, tenantId: string, policyId: string, targets: PolicyInput['targets']) {
@@ -86,7 +128,7 @@ async function impact(d: FastifyInstance['deps'], tenantId: string, proposed: Po
 }
 
 export default async function policyRoutes(app: FastifyInstance) {
-  const { db, audit } = app.deps;
+  const { db, audit, config } = app.deps;
 
   const loadOne = async (tenantId: string, id: string) => {
     const r = await db.one<PolicyRow>(`SELECT * FROM policies WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [tenantId, id]);
@@ -120,7 +162,7 @@ export default async function policyRoutes(app: FastifyInstance) {
     return { ...p.policy, status: p.row.status, version: p.row.version, summary: describePolicy(p.policy, await refs(db, a.tenantId)) };
   });
 
-  route(app, { method: 'POST', url: '/api/policies/parse', summary: 'Translate a plain-English sentence into a structured policy draft', tag: 'Policies', permission: 'policies:read', body: z.object({ text: z.string().min(3).max(500) }) }, async (req, _r, { body }) => {
+  route(app, { method: 'POST', url: '/api/policies/parse', summary: 'Translate a plain-English sentence into a structured policy draft', tag: 'Policies', permission: 'policies:request', body: z.object({ text: z.string().min(3).max(500) }) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'policies:write', 'policies:request');
     const r = await refs(db, a.tenantId);
     const out = parseNaturalPolicy(body.text, r);
@@ -184,6 +226,10 @@ export default async function policyRoutes(app: FastifyInstance) {
     if (!user) throw notFound('User');
     const appRow = await db.one<AppFacts>(`SELECT * FROM applications WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, body.appId]);
     if (!appRow) throw notFound('Application');
+    // Application owners may simulate only their own apps (as in their audit view), and don't see
+    // other people's risk scores.
+    const ownerOnly = !can(a, 'policies:write');
+    if (ownerOnly && appRow.owner_user_id !== a.userId) throw new AppError('FORBIDDEN', 'You can simulate access only for applications you own.');
     const device = body.deviceId ? await db.one<DeviceRow>(`SELECT * FROM devices WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL`, [a.tenantId, body.deviceId, body.userId]) : null;
     let policies = await loadPolicies(db, a.tenantId);
     if (body.draft) {
@@ -195,18 +241,21 @@ export default async function policyRoutes(app: FastifyInstance) {
       ip: '0.0.0.0', country: body.country, action: body.action, policies, riskOverride: body.riskScore,
     });
     await audit.record({ ...auditBase(req), action: 'policy.simulated', result: 'info', target: { type: 'application', id: appRow.id, label: appRow.name }, details: { userId: user.id, outcome: decision.outcome, withDraft: !!body.draft } });
-    return { decision, explanation: explain(decision), riskScore, granted: isGranted(decision) };
+    return { decision: ownerOnly ? { ...decision, trace: [] } : decision, explanation: explain(decision), riskScore: ownerOnly ? undefined : riskScore, granted: isGranted(decision) };
   });
 
   route(app, {
     method: 'POST', url: '/api/policies/impact', summary: 'Dry-run impact analysis of a new or changed policy across all users and published apps', tag: 'Policies', permission: 'policies:read',
+    // Evaluates every user × app twice: bounded so it can't be used to load the database.
+    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute' },
     body: z.object({ draft: policySchema.optional(), replacePolicyId: z.string().max(64).optional(), deletePolicyId: z.string().max(64).optional() }),
   }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'policies:read');
     const current = await loadPolicies(db, a.tenantId);
     let proposed = current.filter((p) => p.id !== body.replacePolicyId && p.id !== body.deletePolicyId);
     if (body.draft) proposed = [...proposed, { ...body.draft, id: body.replacePolicyId ?? 'draft' } as Policy];
-    return impact(app.deps, a.tenantId, proposed, current);
+    // Application owners see the impact on their own apps only (not the tenant-wide access map).
+    return impact(app.deps, a.tenantId, proposed, current, can(a, 'policies:write') ? undefined : (ap) => ap.owner_user_id === a.userId);
   });
 
   // ---- Application-owner policy requests --------------------------------------------------------
@@ -233,6 +282,17 @@ export default async function policyRoutes(app: FastifyInstance) {
   for (const verdict of ['approve', 'reject'] as const) {
     route(app, { method: 'POST', url: `/api/policies/:id/${verdict}`, summary: `${verdict === 'approve' ? 'Approve' : 'Reject'} a requested policy`, tag: 'Policies', permission: 'policies:write' }, async (req) => {
       const a = requirePerm(req, 'policies:write');
+      if (verdict === 'approve') {
+        // Re-check at approval time: the requester must still own every app the request targets
+        // (ownership may have moved since the request was made).
+        const r = await db.one<{ created_by: string | null; total: number; owned: number; admin: boolean }>(
+          `SELECT p.created_by,
+                  (SELECT count(*)::int FROM policy_bindings b WHERE b.policy_id = p.id) AS total,
+                  (SELECT count(*)::int FROM policy_bindings b JOIN applications ap ON ap.id = b.target_value AND b.target_kind = 'application' AND ap.deleted_at IS NULL WHERE b.policy_id = p.id AND ap.owner_user_id = p.created_by) AS owned,
+                  EXISTS (SELECT 1 FROM role_assignments ra WHERE ra.user_id = p.created_by AND ra.role_key IN ('super_admin', 'security_admin')) AS admin
+             FROM policies p WHERE p.tenant_id = $1 AND p.id = $2 AND p.status = 'requested' AND p.deleted_at IS NULL`, [a.tenantId, req.params.id]);
+        if (r && !r.admin && r.owned !== r.total) throw new AppError('CONFLICT', 'The person who requested this policy no longer owns all of its applications. Reject it, or create the policy yourself.');
+      }
       const p = await db.one<{ name: string; created_by: string }>(`UPDATE policies SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = 'requested' AND deleted_at IS NULL RETURNING name, created_by`, [a.tenantId, req.params.id, verdict === 'approve' ? 'active' : 'rejected']);
       if (!p) throw notFound('Policy request');
       await audit.record({ ...auditBase(req), action: verdict === 'approve' ? 'policy.approved' : 'policy.rejected', result: 'success', target: { type: 'policy', id: req.params.id, label: p.name }, details: { requestedBy: p.created_by } });

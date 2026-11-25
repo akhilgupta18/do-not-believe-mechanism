@@ -1,0 +1,40 @@
+# Connector inside a private cluster/network. Generate the token in the admin console (Connectors → Deploy connector).
+apiVersion: v1
+kind: Namespace
+metadata: { name: dnb-connector, labels: { pod-security.kubernetes.io/enforce: restricted } }
+---
+apiVersion: apps/v1
+kind: StatefulSet   # per-replica persistent credential; the enrollment token must allow >= replicas registrations
+metadata: { name: dnb-connector, namespace: dnb-connector }
+spec:
+  serviceName: dnb-connector
+  replicas: 2   # each replica registers with its own credential; jobs are load-balanced across healthy connectors
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: dnb-connector } }
+  template:
+    metadata: { labels: { app: dnb-connector } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: connector
+          image: ghcr.io/your-org/dnb-connector:0.1.0
+          env:
+            - { name: DNB_CONTROL_PLANE_URL, value: "https://access.example.com" }
+            - { name: DNB_ENROLLMENT_TOKEN, valueFrom: { secretKeyRef: { name: dnb-connector-enrollment, key: DNB_ENROLLMENT_TOKEN } } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }
+          volumeMounts: [{ name: state, mountPath: /var/lib/dnb-connector }]
+  volumeClaimTemplates:
+    - metadata: { name: state }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 64Mi } } }
+---
+# Outbound-only: no Ingress at all. Egress to the control plane and to the private apps it publishes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dnb-connector, namespace: dnb-connector }
+spec:
+  podSelector: { matchLabels: { app: dnb-connector } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: [{}]   # tighten to your app CIDRs + control plane in production

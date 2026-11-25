@@ -1,0 +1,325 @@
+import { connect, isIP, type Socket } from 'node:net';
+import WebSocket from 'ws';
+import { forbiddenAddress, guardedLookup, targetDenied } from './target-guard.ts';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { hostname as osHostname } from 'node:os';
+import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+
+/**
+ * Private-network connector.
+ *
+ *  - Outbound only: registers, heartbeats and long-polls the control plane over HTTPS. It never
+ *    listens on a port, so private apps need no inbound exposure.
+ *  - Least privilege: it only serves jobs for applications the control plane assigned to its
+ *    connector group (refreshed on every heartbeat) and only to the exact host:port of that app.
+ *    A compromised or confused broker cannot use it to scan the private network.
+ *  - Credentials: the one-time enrollment token is exchanged for a connector secret stored in
+ *    the state directory with 0600 permissions. Production path: mTLS client certificate.
+ */
+
+export interface ConnectorOptions {
+  controlPlaneUrl: string;
+  enrollmentToken?: string;
+  stateDir: string;
+  name?: string;
+  version?: string;
+  log?: (level: 'info' | 'warn' | 'error', msg: string, extra?: Record<string, unknown>) => void;
+  fetchImpl?: typeof fetch;
+  pollWaitSeconds?: number;
+}
+
+interface State { connectorId: string; secret: string; connectorGroupId: string }
+interface AssignedApp { id: string; host: string; port: number; protocol: string }
+interface Job { id: string; kind: 'http' | 'probe'; appId: string; target: { host: string; port: number; protocol: string }; method?: string; path?: string; headers?: Record<string, string>; bodyB64?: string }
+
+export const VERSION = '0.1.0';
+const MAX_BODY = 10 * 1024 * 1024;
+/** Per-stream receive window (flow control v2, see apps/api/src/services/streams.ts). */
+const STREAM_WINDOW = 512 * 1024;
+
+export class Connector {
+  private state?: State;
+  private apps = new Map<string, AssignedApp>();
+  private running = false;
+  private hbTimer?: NodeJS.Timeout;
+  private hbInterval = 10;
+  private ws?: WebSocket;
+  private tcp = new Map<number, Socket>();
+  /** Flow control v2 state per stream (only when the broker negotiated it with `win`). */
+  private flow = new Map<number, { win: number; out: number; paused: boolean; inUnacked: number }>();
+  readonly stats = { served: 0, rejected: 0, errors: 0, startedAt: Date.now() };
+  private log: NonNullable<ConnectorOptions['log']>;
+  private f: typeof fetch;
+
+  constructor(private o: ConnectorOptions) {
+    this.log = o.log ?? ((level, msg, extra) => console.log(JSON.stringify({ time: new Date().toISOString(), level, msg, ...extra })));
+    this.f = o.fetchImpl ?? fetch;
+    const u = new URL(o.controlPlaneUrl);
+    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '::1'].includes(u.hostname)) {
+      throw new Error('Control plane URL must use https:// (plain http is only allowed for localhost development).');
+    }
+  }
+
+  get id() { return this.state?.connectorId; }
+  get assignedApps() { return [...this.apps.values()]; }
+
+  private url(p: string) { return this.o.controlPlaneUrl.replace(/\/$/, '') + p; }
+  private headers() { return { authorization: `Bearer ${this.state!.secret}`, 'content-type': 'application/json', 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` }; }
+  private statePath() { return join(this.o.stateDir, 'connector.json'); }
+
+  async ensureRegistered(): Promise<void> {
+    if (existsSync(this.statePath())) {
+      this.state = JSON.parse(readFileSync(this.statePath(), 'utf8')) as State;
+      return;
+    }
+    if (!this.o.enrollmentToken) throw new Error('No saved credential and no enrollment token. Generate one in the admin console (Connectors → Deploy connector).');
+    const r = await this.f(this.url('/connector/v1/register'), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: this.o.enrollmentToken, name: this.o.name, hostname: osHostname(), version: this.o.version ?? VERSION }),
+    });
+    const body = await r.json().catch(() => ({})) as { connectorId?: string; secret?: string; connectorGroupId?: string; heartbeatIntervalSeconds?: number; error?: { message: string } };
+    if (r.status !== 201 || !body.secret) throw new Error(`Registration failed: ${body.error?.message ?? `HTTP ${r.status}`}`);
+    this.state = { connectorId: body.connectorId!, secret: body.secret, connectorGroupId: body.connectorGroupId! };
+    mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(this.statePath(), JSON.stringify(this.state), { mode: 0o600 });
+    chmodSync(this.statePath(), 0o600);
+    this.log('info', 'registered with control plane', { connectorId: this.state.connectorId });
+  }
+
+  async heartbeat(): Promise<boolean> {
+    try {
+      const r = await this.f(this.url('/connector/v1/heartbeat'), {
+        method: 'POST', headers: this.headers(),
+        body: JSON.stringify({ version: this.o.version ?? VERSION, hostname: osHostname(), metrics: { served: this.stats.served, rejected: this.stats.rejected, errors: this.stats.errors, uptimeSeconds: Math.round((Date.now() - this.stats.startedAt) / 1000) } }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (r.status === 401) { this.log('error', 'credential rejected (connector revoked?) — stopping'); this.stop(); return false; }
+      if (!r.ok) { this.log('warn', 'heartbeat failed', { status: r.status }); return false; }
+      const body = await r.json() as { apps: AssignedApp[]; heartbeatIntervalSeconds: number };
+      this.apps = new Map(body.apps.map((a) => [a.id, a]));
+      this.hbInterval = body.heartbeatIntervalSeconds ?? 10;
+      return true;
+    } catch (e) {
+      this.log('warn', 'control plane unreachable', { error: (e as Error).message });
+      return false;
+    }
+  }
+
+  async start(): Promise<void> {
+    await this.ensureRegistered();
+    this.running = true;
+    await this.heartbeat();
+    const beat = async () => { if (!this.running) return; await this.heartbeat(); this.hbTimer = setTimeout(beat, this.hbInterval * 1000); };
+    this.hbTimer = setTimeout(beat, this.hbInterval * 1000);
+    void this.pollLoop();
+    this.connectStream();
+    this.log('info', 'connector running', { connectorId: this.id, apps: this.apps.size });
+  }
+
+  stop() {
+    this.running = false;
+    if (this.hbTimer) clearTimeout(this.hbTimer);
+    this.ws?.close();
+    for (const s of this.tcp.values()) s.destroy();
+    this.tcp.clear();
+  }
+
+  // ---- Streaming tunnel for native TCP apps (SSH, databases, Kubernetes) ------------------------
+  /** One persistent outbound WebSocket; many TCP streams multiplexed over it. Reconnects with backoff. */
+  private connectStream(attempt = 0) {
+    if (!this.running) return;
+    const url = this.url('/connector/v1/stream').replace(/^http/, 'ws');
+    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.state!.secret}`, 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` } });
+    this.ws = ws;
+    ws.on('open', () => { attempt = 0; this.log('info', 'stream channel connected'); });
+    ws.on('message', (data, isBinary) => void this.onStreamMessage(ws, data as Buffer, isBinary));
+    ws.on('close', (code) => {
+      for (const s of this.tcp.values()) s.destroy();
+      this.tcp.clear(); this.flow.clear();
+      if (!this.running) return;
+      if (code === 4401) { this.log('error', 'stream channel rejected the credential'); return; }
+      const wait = Math.min(30_000, 500 * 2 ** attempt);
+      this.log('warn', 'stream channel closed, reconnecting', { code, retryMs: wait });
+      setTimeout(() => this.connectStream(attempt + 1), wait);
+    });
+    ws.on('error', () => undefined); // 'close' follows and handles reconnection
+  }
+
+  private async onStreamMessage(ws: WebSocket, data: Buffer, isBinary: boolean) {
+    if (isBinary) {
+      if (data.length < 4) return;
+      const sid = data.readUInt32BE(0);
+      const sock = this.tcp.get(sid);
+      if (!sock) return;
+      const fm = this.flow.get(sid);
+      const payload = data.subarray(4);
+      if (fm) {
+        // v2: acknowledge once the bytes are handed to the app; the broker stops at our window, so a
+        // slow app only stalls its own stream, never the shared channel.
+        sock.write(payload, () => {
+          fm.inUnacked += payload.length;
+          if (fm.inUnacked >= STREAM_WINDOW / 4 && ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ t: 'ack', sid, n: fm.inUnacked })); fm.inUnacked = 0; }
+        });
+      } else if (!sock.write(payload)) ws.pause?.(); // legacy broker: channel-level backpressure
+      return;
+    }
+    let m: { t?: string; sid?: number; appId?: string; host?: string; port?: number; win?: number; n?: number };
+    try { m = JSON.parse(String(data)); } catch { return; }
+    if (typeof m.sid !== 'number') return;
+    const sid = m.sid;
+    const send = (o: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
+    if (m.t === 'close') { this.tcp.get(sid)?.destroy(); this.tcp.delete(sid); this.flow.delete(sid); return; }
+    if (m.t === 'ack') {
+      const fm = this.flow.get(sid);
+      if (fm && typeof m.n === 'number' && m.n > 0) {
+        fm.out = Math.max(0, fm.out - m.n);
+        if (fm.paused && fm.out < fm.win) { fm.paused = false; this.tcp.get(sid)?.resume(); }
+      }
+      return;
+    }
+    if (m.t !== 'open') return;
+    const job = { id: String(sid), kind: 'probe' as const, appId: String(m.appId), target: { host: String(m.host), port: Number(m.port), protocol: 'tcp' } };
+    let deny = this.authorize(job);
+    if (deny) { await this.heartbeat(); deny = this.authorize(job); } // app may have been assigned seconds ago
+    deny ??= await targetDenied(job.target.host);
+    if (deny) {
+      this.stats.rejected++;
+      this.log('warn', 'rejected stream', { sid, appId: m.appId, reason: deny });
+      return send({ t: 'error', sid, msg: `connector refused: ${deny}` });
+    }
+    const sock = connect({ host: job.target.host, port: job.target.port, lookup: guardedLookup });
+    sock.setNoDelay(true);
+    sock.setTimeout(10_000, () => { if (!this.tcp.has(sid)) { sock.destroy(); send({ t: 'error', sid, msg: 'connection timed out' }); } });
+    const peerWin = typeof m.win === 'number' && m.win > 0 ? Math.min(Math.max(m.win, 64 * 1024), 16 * 1024 * 1024) : 0;
+    const fm = peerWin ? { win: peerWin, out: 0, paused: false, inUnacked: 0 } : undefined;
+    sock.once('connect', () => {
+      sock.setTimeout(0); this.tcp.set(sid, sock); this.stats.served++;
+      if (fm) this.flow.set(sid, fm);
+      send(fm ? { t: 'opened', sid, win: STREAM_WINDOW } : { t: 'opened', sid });
+    });
+    sock.on('data', (chunk) => {
+      if (ws.readyState !== ws.OPEN) return;
+      const header = Buffer.alloc(4); header.writeUInt32BE(sid);
+      ws.send(Buffer.concat([header, chunk]));
+      if (fm) { fm.out += chunk.length; if (fm.out >= fm.win && !fm.paused) { fm.paused = true; sock.pause(); } }
+      // Channel-level cap as well (protects the shared socket's memory in every mode).
+      if (ws.bufferedAmount > 4 * 1024 * 1024) { sock.pause(); const t = setInterval(() => { if (ws.bufferedAmount < 1024 * 1024) { clearInterval(t); if (!fm?.paused) sock.resume(); } }, 20); }
+    });
+    sock.on('drain', () => ws.resume?.());
+    sock.on('error', (e: NodeJS.ErrnoException) => {
+      if (!this.tcp.has(sid)) send({ t: 'error', sid, msg: e.code === 'ECONNREFUSED' ? 'connection refused' : e.code === 'ENOTFOUND' ? 'hostname not found (DNS)' : e.message });
+    });
+    sock.on('close', () => { this.flow.delete(sid); if (this.tcp.delete(sid)) send({ t: 'close', sid }); });
+  }
+
+  private async pollLoop() {
+    let backoff = 500;
+    while (this.running) {
+      try {
+        const r = await this.f(this.url(`/connector/v1/poll?wait=${this.o.pollWaitSeconds ?? 25}`), { headers: this.headers(), signal: AbortSignal.timeout(((this.o.pollWaitSeconds ?? 25) + 10) * 1000) });
+        if (r.status === 401) { this.stop(); break; }
+        if (!r.ok) throw new Error(`poll HTTP ${r.status}`);
+        backoff = 500;
+        const { jobs } = await r.json() as { jobs: Job[] };
+        for (const j of jobs) void this.handle(j);
+      } catch (e) {
+        if (!this.running) break;
+        this.log('warn', 'poll failed, retrying', { error: (e as Error).message, retryMs: backoff });
+        await new Promise((res) => setTimeout(res, backoff));
+        backoff = Math.min(backoff * 2, 30_000);
+      }
+    }
+  }
+
+  /** Allowlist enforcement: job must reference an assigned app and its exact target. */
+  authorize(j: Job): string | null {
+    const a = this.apps.get(j.appId);
+    if (!a) return 'application is not assigned to this connector group';
+    if (a.host !== j.target.host || Number(a.port) !== Number(j.target.port)) return 'target does not match the assigned application address';
+    return null;
+  }
+
+  async handle(j: Job): Promise<void> {
+    const deny = this.authorize(j) ?? await targetDenied(j.target.host);
+    let result: Record<string, unknown>;
+    if (deny) {
+      this.stats.rejected++;
+      this.log('warn', 'rejected job', { jobId: j.id, appId: j.appId, reason: deny });
+      result = { ok: false, error: `connector refused: ${deny}` };
+    } else if (j.kind === 'probe') {
+      result = await probe(j.target.host, j.target.port);
+    } else {
+      result = await this.forward(j);
+    }
+    try {
+      let r = await this.f(this.url(`/connector/v1/respond/${encodeURIComponent(j.id)}`), { method: 'POST', headers: this.headers(), body: JSON.stringify(result), signal: AbortSignal.timeout(15_000) });
+      if (r.status === 413) {
+        // Tell the broker instead of leaving the user waiting for a timeout.
+        r = await this.f(this.url(`/connector/v1/respond/${encodeURIComponent(j.id)}`), { method: 'POST', headers: this.headers(), body: JSON.stringify({ ok: false, error: 'response too large for the tunnel' }), signal: AbortSignal.timeout(15_000) });
+      }
+      if (!r.ok) { this.stats.errors++; this.log('warn', 'control plane rejected job response', { jobId: j.id, status: r.status }); }
+    } catch (e) { this.stats.errors++; this.log('warn', 'failed to deliver response', { jobId: j.id, error: (e as Error).message }); }
+  }
+
+  private async forward(j: Job): Promise<Record<string, unknown>> {
+    const scheme = j.target.protocol === 'https' ? 'https' : 'http';
+    const started = Date.now();
+    try {
+      // Plain http(s) with the guarded lookup: the address actually dialled is re-checked (no DNS
+      // rebinding to metadata), and the body is capped while streaming (never buffered unbounded).
+      const body = j.bodyB64 && !['GET', 'HEAD'].includes(j.method ?? 'GET') ? Buffer.from(j.bodyB64, 'base64') : undefined;
+      const res = await upstreamRequest(scheme, j.target.host, Number(j.target.port), j.path ?? '/', j.method ?? 'GET', j.headers ?? {}, body, 15_000, MAX_BODY);
+      if (res === 'too_large') return { ok: false, error: 'response too large for the tunnel (10 MiB limit)' };
+      const headers: Record<string, string> = {}; const setCookies: string[] = [];
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (v === undefined) continue;
+        if (k === 'set-cookie') setCookies.push(...([] as string[]).concat(v)); // every cookie, not just the first
+        else headers[k] = Array.isArray(v) ? v.join(', ') : v;
+      }
+      this.stats.served++;
+      return { ok: true, status: res.status, headers, setCookies, bodyB64: res.body.toString('base64'), latencyMs: Date.now() - started };
+    } catch (e) {
+      this.stats.errors++;
+      return { ok: false, error: (e as Error).name === 'TimeoutError' ? 'upstream timed out' : `upstream unreachable (${(e as Error).message})` };
+    }
+  }
+}
+
+export function probe(host: string, port: number, timeoutMs = 5000): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    // net.connect skips `lookup` for IP literals, so check those explicitly.
+    const bare = host.replace(/^\[|\]$/g, '');
+    if (isIP(bare) && forbiddenAddress(bare)) return resolve({ ok: false, error: 'connector refused: link-local/metadata address' });
+    const s = connect({ host, port, lookup: guardedLookup });
+    const done = (r: { ok: boolean; latencyMs?: number; error?: string }) => { s.destroy(); resolve(r); };
+    s.setTimeout(timeoutMs, () => done({ ok: false, error: 'connection timed out' }));
+    s.once('connect', () => done({ ok: true, latencyMs: Date.now() - t0 }));
+    s.once('error', (e: NodeJS.ErrnoException) => done({ ok: false, error: e.code === 'ECONNREFUSED' ? 'connection refused' : e.code === 'ENOTFOUND' ? 'hostname not found (DNS)' : e.message }));
+  });
+}
+
+/** One upstream HTTP request through the guarded DNS lookup, with a streaming size cap. */
+function upstreamRequest(scheme: 'http' | 'https', host: string, port: number, path: string, method: string, headers: Record<string, string>, body: Buffer | undefined, timeoutMs: number, maxBytes: number):
+  Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer } | 'too_large'> {
+  // The path goes out EXACTLY as the broker signed and logged it: no URL parsing (which would turn
+  // `/a/%2e%2e/admin` into `/admin`).
+  const hostname = host.replace(/^\[|\]$/g, '');
+  return new Promise((resolve, reject) => {
+    const req = (scheme === 'https' ? httpsRequest : httpRequest)({ hostname, port, path, method, headers, lookup: guardedLookup, timeout: timeoutMs, ...(scheme === 'https' ? { servername: isIP(hostname) ? undefined : hostname } : {}) }, (res) => {
+      const chunks: Buffer[] = []; let n = 0;
+      res.on('data', (c: Buffer) => {
+        n += c.length;
+        if (n > maxBytes) { res.destroy(); req.destroy(); resolve('too_large'); return; }
+        chunks.push(c);
+      });
+      res.on('end', () => resolve({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('upstream timed out'), { name: 'TimeoutError' })));
+    req.on('error', reject);
+    req.end(body);
+  });
+}

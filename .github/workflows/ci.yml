@@ -1,0 +1,87 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  test:
+    name: Lint, unit, API, security and web tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npx tsc -p tsconfig.check.json --noEmit
+      - run: npx vitest run
+      - run: npm test -w @dnb/web
+      - run: npm run build -w @dnb/web
+      - name: API reference is up to date
+        run: npx tsx scripts/gen-api-docs.ts && git diff --exit-code docs/api.md
+
+  postgres:
+    name: Backend suite on real PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: dnb, POSTGRES_PASSWORD: dnb-ci-only, POSTGRES_DB: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U dnb" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npx vitest run
+        env: { DNB_TEST_PG_URL: "postgres://dnb:dnb-ci-only@127.0.0.1:5432/postgres" }
+
+  e2e:
+    name: Browser end-to-end (headless Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium   # CI runners have root; locally use `make e2e`
+      - run: npx playwright test
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: playwright-results, path: test-results/, retention-days: 7 }
+
+  supply-chain:
+    name: Dependency audit and image scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - name: npm audit (production dependencies, high and above)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Build images
+        run: |
+          docker build -f infra/docker/api.Dockerfile -t dnb-api:ci .
+          docker build -f infra/docker/connector.Dockerfile -t dnb-connector:ci .
+      - name: Scan images (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with: { image-ref: "dnb-api:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - uses: aquasecurity/trivy-action@0.28.0
+        with: { image-ref: "dnb-connector:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - name: YAML manifests and alert rules parse
+        run: |
+          python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in glob.glob('infra/kubernetes/*.yaml') + glob.glob('infra/observability/*.yaml') + ['docker-compose.yml']]"
+      - name: Prometheus rules are valid
+        run: docker run --rm -v "$PWD/infra/observability:/r:ro" --entrypoint promtool prom/prometheus:v2.55.1 check rules /r/prometheus-alerts.yaml
+      - name: Helm charts render
+        run: |
+          helm template dnb infra/helm/dnb-platform >/dev/null
+          helm template dnb-connector infra/helm/dnb-connector --set enrollmentToken=ci-placeholder >/dev/null

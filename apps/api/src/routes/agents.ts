@@ -1,0 +1,193 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { AUTH_STRENGTH_RANK } from '@dnb/shared';
+import { describePolicy, entitled, type AccessAction } from '@dnb/policy';
+import { newId, newToken, sha256 } from '../lib/crypto.ts';
+import { AppError, notFound } from '../lib/errors.ts';
+import { auditBase, requireAuth, requirePerm, route, safeName, safeText } from '../lib/http.ts';
+import { loadPolicies, loadUserFacts } from '../services/context.ts';
+
+/** Machine / AI-agent administration (security admins) and user delegations (portal). */
+export default async function agentRoutes(app: FastifyInstance) {
+  const { db, audit } = app.deps;
+  const guard = app.deps.agentGuard;
+
+  const newCredential = async (tenantId: string, agentId: string, by: string, t: Pick<typeof db, 'query'> = db) => {
+    const clientId = `zag_${newToken('x').slice(2, 26)}`;
+    const secret = newToken('zas');
+    const id = newId('acr');
+    await t.query(`INSERT INTO agent_credentials (id, tenant_id, agent_id, client_id, secret_hash, created_by) VALUES ($1,$2,$3,$4,$5,$6)`, [id, tenantId, agentId, clientId, sha256(secret), by]);
+    return { id, clientId, clientSecret: secret };
+  };
+  const revokeTokens = (agentId: string) => db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL`, [agentId]);
+  const load = (tenantId: string, id: string) => db.one<{ id: string; name: string; status: string; description: string; kind: string; owner_user_id: string | null; token_ttl_seconds: number; disabled_reason: string | null; last_used_at: string | null; created_at: string }>(
+    `SELECT id, name, status, description, kind, owner_user_id, token_ttl_seconds, disabled_reason, last_used_at, created_at FROM agents WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [tenantId, id]);
+
+  // ---- Admin ------------------------------------------------------------------------------------
+  route(app, { method: 'GET', url: '/api/agents', summary: 'Agents (service accounts and AI agents) and the kill-switch state', tag: 'Agents', permission: 'agents:read' }, async (req) => {
+    const a = requirePerm(req, 'agents:read');
+    const t = await db.one<{ suspended: boolean; reason: string | null }>(`SELECT COALESCE((settings->>'agentsSuspended')::boolean, false) AS suspended, settings->>'agentsSuspendedReason' AS reason FROM tenants WHERE id = $1`, [a.tenantId]);
+    const items = await db.query(`
+      SELECT a.id, a.name, a.description, a.kind, a.status, a.disabled_reason, a.token_ttl_seconds, a.last_used_at, a.created_at, u.email AS owner_email,
+             (SELECT count(*)::int FROM agent_tokens t WHERE t.agent_id = a.id AND t.revoked_at IS NULL AND t.expires_at > now()) AS active_tokens,
+             (SELECT count(*)::int FROM agent_delegations d WHERE d.agent_id = a.id AND d.revoked_at IS NULL AND d.expires_at > now()) AS active_delegations
+        FROM agents a LEFT JOIN users u ON u.id = a.owner_user_id WHERE a.tenant_id = $1 AND a.deleted_at IS NULL ORDER BY a.name`, [a.tenantId]);
+    return { killSwitch: { suspended: !!t?.suspended, reason: t?.reason ?? null }, items };
+  });
+
+  route(app, {
+    method: 'POST', url: '/api/agents', summary: 'Create an agent (returns its first client credential once)', tag: 'Agents', permission: 'agents:write',
+    body: z.object({ name: safeName(80), description: safeText(500).default(''), kind: z.enum(['ai_agent', 'service']).default('ai_agent'), ownerUserId: z.string().max(64).optional(), tokenTtlSeconds: z.number().int().min(60).max(86400).default(900) }),
+  }, async (req, reply, { body }) => {
+    const a = requirePerm(req, 'agents:write');
+    if (body.ownerUserId && !await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, body.ownerUserId])) throw notFound('Owner');
+    if (await db.one(`SELECT 1 FROM agents WHERE tenant_id = $1 AND lower(name) = lower($2) AND deleted_at IS NULL`, [a.tenantId, body.name])) throw new AppError('CONFLICT', 'An agent with this name already exists.', { fields: [{ path: 'name', message: 'Already in use' }] });
+    const id = newId('agt');
+    await db.query(`INSERT INTO agents (id, tenant_id, name, description, kind, owner_user_id, token_ttl_seconds, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id, a.tenantId, body.name, body.description, body.kind, body.ownerUserId ?? a.userId, body.tokenTtlSeconds, a.userId]);
+    const cred = await newCredential(a.tenantId, id, a.userId);
+    await audit.record({ ...auditBase(req), action: 'agent.created', result: 'success', target: { type: 'agent', id, label: body.name }, details: { kind: body.kind, clientId: cred.clientId } });
+    reply.status(201);
+    return { id, name: body.name, credential: cred, tokenEndpoint: '/oauth2/token', note: 'The client secret is shown once. Store it in your secret manager.' };
+  });
+
+  route(app, { method: 'GET', url: '/api/agents/:id', summary: 'Agent detail: credentials, delegations, policies, recent activity', tag: 'Agents', permission: 'agents:read' }, async (req) => {
+    const a = requirePerm(req, 'agents:read');
+    const ag = await load(a.tenantId, req.params.id!);
+    if (!ag) throw notFound('Agent');
+    const [credentials, delegations, activity, groups, apps, agents] = await Promise.all([
+      db.query(`SELECT id, client_id, created_at, last_used_at, expires_at, revoked_at FROM agent_credentials WHERE agent_id = $1 ORDER BY created_at DESC`, [ag.id]),
+      db.query(`SELECT d.id, d.applications, d.actions, d.note, d.created_at, d.expires_at, d.revoked_at, u.email AS user_email FROM agent_delegations d JOIN users u ON u.id = d.user_id WHERE d.agent_id = $1 ORDER BY d.created_at DESC LIMIT 100`, [ag.id]),
+      db.query(`SELECT occurred_at, action, result, reason, target_label, details FROM audit_events WHERE tenant_id = $1 AND (actor_id = $2 OR target_id = $2) ORDER BY seq DESC LIMIT 50`, [a.tenantId, ag.id]),
+      db.query<{ id: string; name: string }>(`SELECT id, name FROM groups WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]),
+      db.query<{ id: string; name: string }>(`SELECT id, name FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]),
+      db.query<{ id: string; name: string }>(`SELECT id, name FROM agents WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]),
+    ]);
+    const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.subjects.allAgents || p.subjects.agents?.includes(ag.id))
+      .map((p) => ({ id: p.id, name: p.name, effect: p.effect, enabled: p.enabled, description: describePolicy(p, { groups, apps, agents }) }));
+    return { ...ag, credentials, delegations, policies, activity };
+  });
+
+  route(app, {
+    method: 'PATCH', url: '/api/agents/:id', summary: 'Update an agent; disabling it revokes every token and closes its connections immediately', tag: 'Agents', permission: 'agents:write',
+    body: z.object({ name: safeName(80).optional(), description: safeText(500).optional(), status: z.enum(['active', 'disabled']).optional(), reason: safeName(300).optional(), tokenTtlSeconds: z.number().int().min(60).max(86400).optional() }),
+  }, async (req, _r, { body }) => {
+    const a = requirePerm(req, 'agents:write');
+    const ag = await load(a.tenantId, req.params.id!);
+    if (!ag) throw notFound('Agent');
+    await db.query(`UPDATE agents SET name = COALESCE($3, name), description = COALESCE($4, description), status = COALESCE($5, status), token_ttl_seconds = COALESCE($6, token_ttl_seconds),
+                      disabled_reason = CASE WHEN $5 = 'disabled' THEN $7 WHEN $5 = 'active' THEN NULL ELSE disabled_reason END, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+      [a.tenantId, ag.id, body.name ?? null, body.description ?? null, body.status ?? null, body.tokenTtlSeconds ?? null, body.reason ?? `Disabled by ${a.email}`]);
+    if (body.status === 'disabled') { await revokeTokens(ag.id); guard.closeAll([ag.id]); }
+    await audit.record({ ...auditBase(req), action: body.status === 'disabled' ? 'agent.disabled' : body.status === 'active' && ag.status === 'disabled' ? 'agent.enabled' : 'agent.updated', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name }, reason: body.reason });
+    return { ok: true };
+  });
+
+  route(app, { method: 'DELETE', url: '/api/agents/:id', summary: 'Delete an agent (credentials, tokens and delegations die with it)', tag: 'Agents', permission: 'agents:write' }, async (req) => {
+    const a = requirePerm(req, 'agents:write');
+    const ag = await load(a.tenantId, req.params.id!);
+    if (!ag) throw notFound('Agent');
+    await db.tx(async (t) => {
+      await t.query(`UPDATE agents SET deleted_at = now(), status = 'disabled' WHERE id = $1`, [ag.id]);
+      await t.query(`UPDATE agent_credentials SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id]);
+      await t.query(`UPDATE agent_tokens SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id]);
+      await t.query(`UPDATE agent_delegations SET revoked_at = now(), revoked_by = $2 WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id, a.userId]);
+    });
+    guard.closeAll([ag.id]);
+    await audit.record({ ...auditBase(req), action: 'agent.deleted', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name } });
+    return { ok: true };
+  });
+
+  route(app, { method: 'POST', url: '/api/agents/:id/credentials', summary: 'Add a client credential (rotation: add, deploy, then revoke the old one)', tag: 'Agents', permission: 'agents:write' }, async (req, reply) => {
+    const a = requirePerm(req, 'agents:write');
+    const ag = await load(a.tenantId, req.params.id!);
+    if (!ag) throw notFound('Agent');
+    // Lock the agent row: concurrent requests can't both pass the "at most two" check.
+    const cred = await db.tx(async (t) => {
+      await t.query(`SELECT id FROM agents WHERE id = $1 FOR UPDATE`, [ag.id]);
+      const live = await t.one<{ n: number }>(`SELECT count(*)::int AS n FROM agent_credentials WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id]);
+      if ((live?.n ?? 0) >= 2) throw new AppError('CONFLICT', 'An agent can have at most two active credentials. Revoke the old one first.');
+      return newCredential(a.tenantId, ag.id, a.userId, t);
+    });
+    await audit.record({ ...auditBase(req), action: 'agent.credential_created', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name }, details: { clientId: cred.clientId } });
+    reply.status(201);
+    return cred;
+  });
+
+  route(app, { method: 'DELETE', url: '/api/agents/:id/credentials/:cid', summary: 'Revoke a client credential and every token issued with it', tag: 'Agents', permission: 'agents:write' }, async (req) => {
+    const a = requirePerm(req, 'agents:write');
+    const c = await db.one<{ client_id: string; name: string }>(`UPDATE agent_credentials c SET revoked_at = now() FROM agents ag WHERE c.id = $2 AND c.agent_id = $3 AND ag.id = c.agent_id AND ag.tenant_id = $1 AND c.revoked_at IS NULL RETURNING c.client_id, ag.name`, [a.tenantId, req.params.cid, req.params.id]);
+    if (!c) throw notFound('Credential');
+    await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE credential_id = $1 AND revoked_at IS NULL`, [req.params.cid]);
+    await audit.record({ ...auditBase(req), action: 'agent.credential_revoked', result: 'success', target: { type: 'agent', id: req.params.id, label: c.name }, details: { clientId: c.client_id } });
+    return { ok: true };
+  });
+
+  route(app, {
+    method: 'POST', url: '/api/agents/kill-switch', summary: 'Organization-wide kill switch: suspend (or resume) ALL agent access immediately', tag: 'Agents', permission: 'agents:write',
+    body: z.object({ suspended: z.boolean(), reason: safeName(300).optional() }),
+  }, async (req, _r, { body }) => {
+    const a = requirePerm(req, 'agents:write');
+    await db.query(`UPDATE tenants SET settings = settings || jsonb_build_object('agentsSuspended', $2::boolean, 'agentsSuspendedReason', $3::text), updated_at = now() WHERE id = $1`, [a.tenantId, body.suspended, body.suspended ? (body.reason ?? `Suspended by ${a.email}`) : null]);
+    let revoked = 0;
+    if (body.suspended) {
+      revoked = (await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL RETURNING id`, [a.tenantId])).length;
+      guard.closeAll((await db.query<{ id: string }>(`SELECT id FROM agents WHERE tenant_id = $1`, [a.tenantId])).map((x) => x.id));
+    }
+    await audit.record({ ...auditBase(req), action: body.suspended ? 'agent.kill_switch_on' : 'agent.kill_switch_off', result: 'success', target: { type: 'tenant', id: a.tenantId }, reason: body.reason, details: { tokensRevoked: revoked } });
+    return { suspended: body.suspended, tokensRevoked: revoked };
+  });
+
+  route(app, { method: 'DELETE', url: '/api/agents/:id/delegations/:did', summary: 'Revoke a user delegation (admin)', tag: 'Agents', permission: 'agents:write' }, async (req) => {
+    const a = requirePerm(req, 'agents:write');
+    const d = await db.one(`UPDATE agent_delegations SET revoked_at = now(), revoked_by = $4 WHERE tenant_id = $1 AND id = $2 AND agent_id = $3 AND revoked_at IS NULL RETURNING id`, [a.tenantId, req.params.did, req.params.id, a.userId]);
+    if (!d) throw notFound('Delegation');
+    await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE delegation_id = $1 AND revoked_at IS NULL`, [req.params.did]);
+    await audit.record({ ...auditBase(req), action: 'agent.delegation_revoked', result: 'success', target: { type: 'agent', id: req.params.id }, details: { delegationId: req.params.did, by: 'admin' } });
+    return { ok: true };
+  });
+
+  // ---- Portal: users delegate (bounded) access to agents ------------------------------------------
+  route(app, { method: 'GET', url: '/api/portal/agents', summary: 'Agents I can delegate to, and my delegations', tag: 'Portal' }, async (req) => {
+    const a = requireAuth(req);
+    const [agents, mine] = await Promise.all([
+      db.query(`SELECT id, name, description, kind FROM agents WHERE tenant_id = $1 AND status = 'active' AND deleted_at IS NULL ORDER BY name`, [a.tenantId]),
+      db.query(`SELECT d.id, d.agent_id, ag.name AS agent_name, d.applications, d.actions, d.note, d.created_at, d.expires_at, d.revoked_at
+                  FROM agent_delegations d JOIN agents ag ON ag.id = d.agent_id WHERE d.user_id = $1 ORDER BY d.created_at DESC LIMIT 50`, [a.userId]),
+    ]);
+    return { agents, delegations: mine };
+  });
+
+  route(app, {
+    method: 'POST', url: '/api/portal/delegations', summary: 'Let an agent act on my behalf for specific apps and actions until an expiry (requires MFA)', tag: 'Portal',
+    body: z.object({ agentId: z.string().max(64), applications: z.array(z.string().max(64)).min(1).max(50), actions: z.array(z.enum(['read', 'write', 'connect'])).min(1).max(3), expiresInHours: z.number().int().min(1).max(720).default(8), note: safeText(300).default('') }),
+  }, async (req, reply, { body }) => {
+    const a = requireAuth(req);
+    // Granting an agent your access is sensitive: a password-only session cannot do it.
+    if (AUTH_STRENGTH_RANK[a.authStrength] < AUTH_STRENGTH_RANK.mfa) throw new AppError('REAUTH_REQUIRED', 'Delegating access to an agent requires signing in with MFA or a passkey.');
+    const ag = await db.one<{ id: string; name: string }>(`SELECT id, name FROM agents WHERE tenant_id = $1 AND id = $2 AND status = 'active' AND deleted_at IS NULL`, [a.tenantId, body.agentId]);
+    if (!ag) throw notFound('Agent');
+    const apps = await db.query<{ id: string; name: string; sensitivity: 'low' | 'medium' | 'high' | 'critical'; status: string; app_type: string }>(`SELECT id, name, sensitivity, status, app_type FROM applications WHERE tenant_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL`, [a.tenantId, body.applications]);
+    if (apps.length !== new Set(body.applications).size) throw notFound('Application');
+    const policies = await loadPolicies(db, a.tenantId);
+    const u = await loadUserFacts(db, a.tenantId, a.userId);
+    const userCtx = { id: a.userId, email: a.email, groups: u?.groups ?? [], roles: u?.roles ?? [] };
+    const missing = apps.flatMap((ap) => (body.actions as AccessAction[]).filter((act) => !entitled(policies, userCtx, { id: ap.id, name: ap.name, sensitivity: ap.sensitivity, published: ap.status === 'published', connectorHealthy: true, type: ap.app_type }, act)).map((act) => `${ap.name} (${act})`));
+    if (missing.length) throw new AppError('FORBIDDEN', `You can only delegate access you have yourself. Not entitled: ${missing.join(', ')}.`, { notEntitled: missing });
+    const id = newId('dlg');
+    await db.query(`INSERT INTO agent_delegations (id, tenant_id, agent_id, user_id, applications, actions, note, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7, now() + make_interval(hours => $8))`,
+      [id, a.tenantId, ag.id, a.userId, JSON.stringify([...new Set(body.applications)]), JSON.stringify([...new Set(body.actions)]), body.note, body.expiresInHours]);
+    await audit.record({ ...auditBase(req), action: 'agent.delegation_granted', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name }, details: { delegationId: id, applications: apps.map((x) => x.name), actions: body.actions, expiresInHours: body.expiresInHours } });
+    reply.status(201);
+    return { id, agent: ag.name, expiresInHours: body.expiresInHours, howToUse: `The agent requests tokens with grant_type=client_credentials&delegation_id=${id}` };
+  });
+
+  route(app, { method: 'DELETE', url: '/api/portal/delegations/:id', summary: 'Revoke one of my delegations (its tokens stop working immediately)', tag: 'Portal' }, async (req) => {
+    const a = requireAuth(req);
+    const d = await db.one<{ agent_id: string }>(`UPDATE agent_delegations SET revoked_at = now(), revoked_by = $3 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING agent_id`, [req.params.id, a.userId, a.userId]);
+    if (!d) throw notFound('Delegation');
+    await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE delegation_id = $1 AND revoked_at IS NULL`, [req.params.id]);
+    await audit.record({ ...auditBase(req), action: 'agent.delegation_revoked', result: 'success', target: { type: 'agent', id: d.agent_id }, details: { delegationId: req.params.id, by: 'user' } });
+    return { ok: true };
+  });
+}

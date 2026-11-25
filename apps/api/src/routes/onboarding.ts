@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/index.ts';
 import { AppError } from '../lib/errors.ts';
-import { auditBase, requirePerm, route } from '../lib/http.ts';
+import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
 
 /**
  * First-run checklist. Step completion is derived from real platform state wherever possible
@@ -76,7 +76,7 @@ export default async function onboardingRoutes(app: FastifyInstance) {
 
   route(app, {
     method: 'PUT', url: '/api/onboarding/organization', summary: 'Create or update the organization profile', tag: 'Onboarding', permission: 'onboarding:write',
-    body: z.object({ name: z.string().trim().min(2).max(120), domain: z.string().trim().toLowerCase().regex(/^([a-z0-9-]+\.)+[a-z]{2,}$/, 'Enter a domain like example.com').optional() }),
+    body: z.object({ name: safeName(120).refine((v) => v.length >= 2, 'Too short'), domain: z.string().trim().toLowerCase().regex(/^([a-z0-9-]+\.)+[a-z]{2,}$/, 'Enter a domain like example.com').optional() }),
   }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'onboarding:write');
     const org = await db.one<{ id: string }>(`SELECT id FROM organizations WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at LIMIT 1`, [a.tenantId]);

@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { agentAction, entitled, evaluate, evaluateAgent, ipInCidr, isValidCidr, type AgentContext, type Policy } from './index.ts';
+
+const app = { id: 'app_crm', name: 'CRM', sensitivity: 'medium' as const, published: true, connectorHealthy: true };
+const payroll = { id: 'app_pay', name: 'Payroll', sensitivity: 'critical' as const, published: true, connectorHealthy: true };
+const P = (o: Partial<Policy>): Policy => ({ id: 'p', name: 'p', enabled: true, mode: 'enforce', effect: 'allow', priority: 100, subjects: {}, targets: { applications: ['app_crm'] }, conditions: {}, ...o });
+const ctx = (o: Partial<AgentContext> = {}): AgentContext => ({ agent: { id: 'agt_1', name: 'Support bot' }, application: app, action: 'read', request: { method: 'GET', path: '/api/tickets/1' }, network: { ip: '10.1.2.3' }, ...o });
+
+describe('agent policy evaluation', () => {
+  it('agents match only agent policies; people policies never apply to them and vice versa', () => {
+    const everyone = P({ id: 'all', subjects: { everyone: true }, targets: { all: true } });
+    expect(evaluateAgent([everyone], ctx()).code).toBe('NOT_ENTITLED');
+    const agentPol = P({ subjects: { agents: ['agt_1'] } });
+    expect(evaluateAgent([agentPol], ctx()).outcome).toBe('ALLOW');
+    const person = { user: { id: 'usr_a', email: 'a@x', groups: [], roles: [] }, authStrength: 'mfa' as const, sessionStartedAt: new Date().toISOString(), device: null, network: { ip: '1.1.1.1' }, riskScore: 0, application: app, action: 'read' as const };
+    expect(evaluate([agentPol], person).code).toBe('NOT_ENTITLED');
+  });
+
+  it('per-API rules: methods and path prefixes (prefix boundaries respected)', () => {
+    const pol = P({ subjects: { agents: ['agt_1'] }, conditions: { apiRules: { methods: ['GET'], pathPrefixes: ['/api/tickets'] } } });
+    expect(evaluateAgent([pol], ctx()).outcome).toBe('ALLOW');
+    expect(evaluateAgent([pol], ctx({ request: { method: 'GET', path: '/api/tickets' } })).outcome).toBe('ALLOW');
+    expect(evaluateAgent([pol], ctx({ request: { method: 'GET', path: '/api/ticketsX/1' } })).code).toBe('API_NOT_ALLOWED');
+    expect(evaluateAgent([pol], ctx({ request: { method: 'GET', path: '/api/admin' } })).code).toBe('API_NOT_ALLOWED');
+    expect(evaluateAgent([pol], ctx({ action: 'write', request: { method: 'DELETE', path: '/api/tickets/1' } })).code).toBe('API_NOT_ALLOWED');
+  });
+
+  it('source IP ranges, read-only obligation, explicit deny wins', () => {
+    const pol = P({ subjects: { agents: ['agt_1'] }, conditions: { sourceIpRanges: ['10.0.0.0/8'] }, obligations: { readOnly: true } });
+    expect(evaluateAgent([pol], ctx()).outcome).toBe('ALLOW_READ_ONLY');
+    expect(evaluateAgent([pol], ctx({ network: { ip: '8.8.8.8' } })).code).toBe('IP_NOT_ALLOWED');
+    expect(evaluateAgent([pol], ctx({ action: 'write', request: { method: 'POST', path: '/x' } })).outcome).toBe('DENY');
+    const deny = P({ id: 'd', effect: 'deny', subjects: { allAgents: true }, targets: { all: true } });
+    expect(evaluateAgent([pol, deny], ctx()).code).toBe('EXPLICIT_DENY');
+  });
+
+  it('critical apps need a policy naming them explicitly', () => {
+    const broad = P({ subjects: { agents: ['agt_1'] }, targets: { all: true } });
+    expect(evaluateAgent([broad], ctx({ application: payroll })).code).toBe('SENSITIVITY_GUARDRAIL');
+    expect(evaluateAgent([P({ subjects: { agents: ['agt_1'] }, targets: { applications: ['app_pay'] } })], ctx({ application: payroll })).outcome).toBe('ALLOW');
+  });
+
+  it('delegation = agent policy ∩ delegation scope ∩ the user\'s own entitlement', () => {
+    const pol = P({ subjects: { agents: ['agt_1'] }, conditions: { delegatedOnly: true } });
+    const del = { userId: 'usr_a', userEmail: 'alice@x', userActive: true, userEntitled: true, applications: ['app_crm'], actions: ['read' as const] };
+    expect(evaluateAgent([pol], ctx()).code).toBe('DELEGATION_REQUIRED');
+    expect(evaluateAgent([pol], ctx({ delegation: del })).outcome).toBe('ALLOW');
+    expect(evaluateAgent([pol], ctx({ delegation: { ...del, actions: ['read'] }, action: 'write', request: { method: 'POST', path: '/' } })).code).toBe('DELEGATION_SCOPE');
+    expect(evaluateAgent([pol], ctx({ delegation: { ...del, applications: ['other'] } })).code).toBe('DELEGATION_SCOPE');
+    expect(evaluateAgent([pol], ctx({ delegation: { ...del, userEntitled: false } })).code).toBe('DELEGATOR_NOT_ENTITLED');
+    expect(evaluateAgent([pol], ctx({ delegation: { ...del, userActive: false } })).code).toBe('DELEGATOR_INACTIVE');
+    // The agent still needs its own policy: delegation alone grants nothing.
+    expect(evaluateAgent([], ctx({ delegation: del })).code).toBe('NOT_ENTITLED');
+  });
+
+  it('kill switches: disabled agent, tenant-wide suspension', () => {
+    const pol = P({ subjects: { agents: ['agt_1'] } });
+    expect(evaluateAgent([pol], ctx({ agent: { id: 'agt_1', name: 'x', disabled: true } })).code).toBe('AGENT_DISABLED');
+    expect(evaluateAgent([pol], ctx({ tenantAgentsSuspended: true })).code).toBe('AGENTS_SUSPENDED');
+  });
+
+  it('entitled(): allow by subject+target; unconditional denies win, context-only denies do not apply', () => {
+    const user = { id: 'usr_a', email: 'a', groups: ['g1'], roles: [] };
+    const allow = P({ subjects: { groups: ['g1'] }, conditions: { minAuthStrength: 'phishing_resistant', device: 'healthy' } });
+    expect(entitled([allow], user, app, 'read')).toBe(true);
+    expect(entitled([allow, P({ id: 'd', effect: 'deny', subjects: { users: ['usr_a'] } })], user, app, 'read')).toBe(false);
+    expect(entitled([allow, P({ id: 'g', effect: 'deny', subjects: { everyone: true }, targets: { all: true }, conditions: { blockedCountries: ['XX'] } })], user, app, 'read')).toBe(true);
+    expect(entitled([allow], { ...user, disabled: true }, app, 'read')).toBe(false);
+    expect(entitled([allow], { ...user, groups: [] }, app, 'read')).toBe(false);
+  });
+
+  it('HTTP methods map to actions', () => {
+    expect(agentAction('GET')).toBe('read'); expect(agentAction('HEAD')).toBe('read'); expect(agentAction('OPTIONS')).toBe('read');
+    expect(agentAction('post')).toBe('write'); expect(agentAction('DELETE')).toBe('write');
+  });
+});
+
+describe('CIDR', () => {
+  it('matches IPv4, IPv6 and IPv4-mapped IPv6; validates', () => {
+    expect(ipInCidr('10.1.2.3', '10.0.0.0/8')).toBe(true);
+    expect(ipInCidr('11.1.2.3', '10.0.0.0/8')).toBe(false);
+    expect(ipInCidr('::ffff:10.1.2.3', '10.0.0.0/8')).toBe(true);
+    expect(ipInCidr('2001:db8::1', '2001:db8::/32')).toBe(true);
+    expect(ipInCidr('2001:db9::1', '2001:db8::/32')).toBe(false);
+    expect(ipInCidr('192.168.1.1', '192.168.1.1')).toBe(true);
+    expect(isValidCidr('10.0.0.0/8')).toBe(true); expect(isValidCidr('10.0.0.0/33')).toBe(false); expect(isValidCidr('nope')).toBe(false); expect(isValidCidr('::/0')).toBe(true);
+  });
+});

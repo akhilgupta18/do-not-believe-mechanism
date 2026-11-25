@@ -1,0 +1,9 @@
+{
+  "name": "@dnb/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "dnb": "src/cli.ts" },
+  "scripts": { "start": "tsx src/cli.ts" },
+  "dependencies": { "ws": "^8.23.0" }
+}

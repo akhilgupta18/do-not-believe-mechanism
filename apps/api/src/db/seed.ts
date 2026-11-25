@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { Keyring, providerFromEnv } from '../services/keys.ts';
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { ROLE_PERMISSIONS, type RoleKey } from '@zt/shared';
+import { ROLE_PERMISSIONS, type RoleKey } from '@dnb/shared';
 import type { Config } from '../config.ts';
 import type { Db } from './index.ts';
 import { AuditLog } from '../lib/audit.ts';
-import { encrypt, hashPassword, newToken, newTotpSecret, sha256 } from '../lib/crypto.ts';
-import { evaluatePosture, DEFAULT_POSTURE_PROFILE } from '@zt/policy';
+import { hashPassword, newToken, newTotpSecret, sha256 } from '../lib/crypto.ts';
+import { evaluatePosture, DEFAULT_POSTURE_PROFILE } from '@dnb/policy';
 
 const ROLE_META: Record<RoleKey, [string, string]> = {
   super_admin: ['Super admin', 'Full control, including tenant settings and granting super admin.'],
@@ -25,9 +27,10 @@ export async function ensureRoles(db: Db) {
 
 /** Fixed, clearly-local demo credentials (documented in README / docs/demo-walkthrough.md). */
 export const DEMO_PASSWORD = 'demo-only-Passw0rd!';
-export const DEMO_DOMAIN = 'demo.zt.local';
+export const DEMO_DOMAIN = 'demo.dnb.local';
 
 export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: boolean } = {}) {
+  const keys = new Keyring(db, providerFromEnv(config.encryptionKey), config.encryptionKey);
   await ensureRoles(db);
   const existing = await db.one(`SELECT 1 FROM tenants WHERE slug = 'demo'`);
   if (existing) return { created: false, summary: {} };
@@ -35,6 +38,8 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
   const T = 'tnt_demo0000000000000000000000000';
   const sys = { tenantId: T, actor: { type: 'system' as const, label: 'demo-seed' } };
   await db.query(`INSERT INTO tenants (id, name, slug) VALUES ($1, 'Acme Corp (demo)', 'demo')`, [T]);
+  // Users with the demo email domain are routed to this tenant at sign-in (multi-tenant routing).
+  await db.query(`INSERT INTO tenant_domains (tenant_id, domain, verification_token, verified_at, verified_by) VALUES ($1, $2, 'seeded', now(), 'seed') ON CONFLICT DO NOTHING`, [T, DEMO_DOMAIN]);
   await db.query(`INSERT INTO organizations (id, tenant_id, name, domain) VALUES ('org_demo', $1, 'Acme Corp (demo)', $2)`, [T, DEMO_DOMAIN]);
 
   const pw = await hashPassword(DEMO_PASSWORD);
@@ -55,7 +60,7 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
   for (const u of users) {
     await db.query(`INSERT INTO users (id, tenant_id, organization_id, email, display_name, status, password_hash, mfa_secret_enc, mfa_enrolled, last_login_at)
                     VALUES ($1,$2,'org_demo',$3,$4,'active',$5,$6,$7, now() - interval '2 hours')`,
-      [u.id, T, u.email, u.name, pw, u.mfa ? encrypt(newTotpSecret(), config.encryptionKey) : null, u.mfa]);
+      [u.id, T, u.email, u.name, pw, u.mfa ? await keys.encrypt(T, 'user.mfa_secret', newTotpSecret()) : null, u.mfa]);
     for (const r of new Set<RoleKey>(['user', ...u.roles])) await db.query(`INSERT INTO role_assignments (tenant_id, user_id, role_key, granted_by) VALUES ($1,$2,$3,'seed')`, [T, u.id, r]);
     for (const g of u.groups) await db.query(`INSERT INTO group_memberships (tenant_id, group_id, user_id) VALUES ($1,$2,$3)`, [T, g, u.id]);
   }
@@ -72,14 +77,14 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
     const res = evaluatePosture({ id: d.id, managed: d.managed, osType: d.os as 'macos', osVersion: d.ver, diskEncrypted: d.disk, edrRunning: d.edr, lastCheckinAt: new Date().toISOString() }, DEFAULT_POSTURE_PROFILE);
     await db.query(`INSERT INTO devices (id, tenant_id, user_id, name, ownership, managed, os_type, os_version, disk_encrypted, edr_running, posture_status, failed_checks, cert_fingerprint, last_checkin_at)
                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now() - interval '5 minutes')`,
-      [d.id, T, d.user, d.name, d.own, d.managed, d.os, d.ver, d.disk, d.edr, res.status, JSON.stringify(res.failed), `placeholder:${sha256(d.id).slice(0, 40)}`]);
+      [d.id, T, d.user, d.name, d.own, d.managed, d.os, d.ver, d.disk, d.edr, res.status, JSON.stringify(res.failed), null]);
     await db.query(`INSERT INTO device_posture_checks (id, tenant_id, device_id, status, checks) VALUES ($1,$2,$3,$4,$5)`, [`pchk_${d.id}`, T, d.id, res.status, JSON.stringify(res.checks)]);
     await audit.record({ ...sys, actor: { type: 'user', id: d.user, label: users.find((u) => u.id === d.user)?.email }, action: 'device.registered', result: 'success', target: { type: 'device', id: d.id, label: d.name }, deviceId: d.id, details: { posture: res.status } });
   }
 
   // Connector group with a fresh, random enrollment token for the local connector simulator.
-  const enroll = newToken('ztenroll');
-  await db.query(`INSERT INTO connector_groups (id, tenant_id, name, description, location, enroll_token_hash, enroll_token_expires_at) VALUES ('cg_hq', $1, 'HQ Datacenter', 'Primary on-prem datacenter', 'Frankfurt, DE', $2, now() + interval '7 days')`, [T, sha256(enroll)]);
+  const enroll = newToken('dnbenroll');
+  await db.query(`INSERT INTO connector_groups (id, tenant_id, name, description, location, enroll_token_hash, enroll_token_expires_at, enroll_token_uses_left) VALUES ('cg_hq', $1, 'HQ Datacenter', 'Primary on-prem datacenter', 'Frankfurt, DE', $2, now() + interval '7 days', 3)`, [T, sha256(enroll)]);
   await db.query(`INSERT INTO connector_groups (id, tenant_id, name, description, location) VALUES ('cg_aws', $1, 'AWS eu-west-1', 'Production VPC (deploy a connector to bring it online)', 'Ireland')`, [T]);
 
   const apps = [
@@ -89,12 +94,13 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
     { id: 'app_payroll', name: 'Payroll', desc: 'Payroll and compensation (critical)', type: 'web', host: '127.0.0.1', port: 9104, alias: 'payroll', sens: 'critical', owner: 'usr_admin', cg: 'cg_hq', icon: '💶', status: 'published' },
     { id: 'app_pgprod', name: 'Prod Postgres', desc: 'Primary production database', type: 'database', host: 'db.prod.internal', port: 5432, alias: 'pg-prod', sens: 'critical', owner: 'usr_carol', cg: 'cg_aws', icon: '🐘', status: 'published' },
     { id: 'app_bastion', name: 'SSH Bastion', desc: 'Jump host for production servers', type: 'ssh', host: 'bastion.corp.internal', port: 22, alias: 'bastion', sens: 'high', owner: 'usr_carol', cg: 'cg_hq', icon: '🖥️', status: 'published' },
+    { id: 'app_echo', name: 'Lab echo service', desc: 'Demo TCP service: try `dnb connect` (native TCP tunnelling)', type: 'tcp', host: '127.0.0.1', port: 9122, alias: 'echo', sens: 'low', owner: 'usr_carol', cg: 'cg_hq', icon: '🧪', status: 'published' },
     { id: 'app_k8s', name: 'Kubernetes API', desc: 'Staging cluster API server', type: 'kubernetes', host: 'k8s-api.staging.internal', port: 6443, alias: 'k8s-staging', sens: 'high', owner: 'usr_carol', cg: 'cg_aws', icon: '☸️', status: 'draft' },
   ];
   for (const a of apps) {
     await db.query(`INSERT INTO applications (id, tenant_id, name, description, app_type, owner_user_id, environment, protocol, internal_host, internal_port, public_alias, sensitivity, connector_group_id, status, icon, signing_secret_enc)
                     VALUES ($1,$2,$3,$4,$5,$6,'production',$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-      [a.id, T, a.name, a.desc, a.type, a.owner, a.type === 'web' ? 'http' : a.type === 'database' ? 'postgres' : a.type === 'ssh' ? 'ssh' : 'https', a.host, a.port, a.alias, a.sens, a.cg, a.status, a.icon, encrypt(randomBytes(32).toString('base64url'), config.encryptionKey)]);
+      [a.id, T, a.name, a.desc, a.type, a.owner, a.type === 'web' ? 'http' : a.type === 'database' ? 'postgres' : a.type === 'ssh' ? 'ssh' : a.type === 'tcp' ? 'tcp' : 'https', a.host, a.port, a.alias, a.sens, a.cg, a.status, a.icon, await keys.encrypt(T, 'app.signing_secret', randomBytes(32).toString('base64url'))]);
     await audit.record({ ...sys, actor: { type: 'user', id: a.owner, label: users.find((u) => u.id === a.owner)?.email }, action: 'app.created', result: 'success', target: { type: 'application', id: a.id, label: a.name } });
   }
 
@@ -103,6 +109,7 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
     { id: 'pol_wiki', name: 'Staff & contractors → Team Wiki', effect: 'allow', prio: 120, subjects: { groups: [groups.all, groups.con] }, apps: ['app_wiki'], cond: { minAuthStrength: 'mfa', device: 'healthy', allowUnmanagedViaIsolation: true }, desc: 'Everyone can read the wiki; unmanaged or unhealthy devices get an isolated browser session.' },
     { id: 'pol_payroll', name: 'Finance → Payroll', effect: 'allow', prio: 50, subjects: { groups: [groups.fin] }, apps: ['app_payroll'], cond: { minAuthStrength: 'phishing_resistant', device: 'healthy', requireManagedDevice: true, maxRiskScore: 40, timeWindow: { days: [1, 2, 3, 4, 5], startHour: 6, endHour: 22, timezone: 'Europe/Berlin' } }, desc: 'Payroll requires a security key, a healthy managed device and business hours.' },
     { id: 'pol_sre_prod', name: 'SRE → production infrastructure', effect: 'allow', prio: 50, subjects: { groups: [groups.sre] }, apps: ['app_pgprod', 'app_bastion', 'app_k8s'], cond: { minAuthStrength: 'phishing_resistant', device: 'healthy', requireManagedDevice: true, maxRiskScore: 40, maxSessionAgeMinutes: 240 }, desc: 'Privileged access template.' },
+    { id: 'pol_echo', name: 'All staff → Lab echo service', effect: 'allow', prio: 130, subjects: { groups: [groups.all, groups.con] }, apps: ['app_echo'], cond: { minAuthStrength: 'mfa', device: 'registered' }, desc: 'Lets everyone try native TCP tunnelling with the dnb client.' },
     { id: 'pol_geo', name: 'Block embargoed locations', effect: 'deny', prio: 10, subjects: { everyone: true }, all: true, cond: { blockedCountries: ['KP', 'IR', 'SY', 'CU'] }, desc: 'Tenant-wide guardrail.' },
     { id: 'pol_mon_gitlab', name: 'Pilot: security keys for GitLab', effect: 'allow', prio: 90, mode: 'monitor', subjects: { groups: [groups.eng] }, apps: ['app_gitlab'], cond: { minAuthStrength: 'phishing_resistant', device: 'healthy' }, desc: 'Monitor-only pilot: shows who would be challenged if GitLab required security keys.' },
   ] as const;
@@ -119,8 +126,9 @@ export async function seedDemo(db: Db, config: Config, opts: { writeFiles?: bool
   await audit.record({ ...sys, actor: { type: 'user', id: 'usr_admin', label: `admin@${DEMO_DOMAIN}` }, action: 'auth.login', result: 'success', target: { type: 'user', id: 'usr_admin', label: `admin@${DEMO_DOMAIN}` }, details: { method: 'password+totp' } });
 
   if (opts.writeFiles !== false && config.env !== 'test') {
-    mkdirSync('.data', { recursive: true });
-    writeFileSync('.data/demo-enrollment.token', enroll, { mode: 0o600 });
+    const tokenFile = process.env.DNB_DEMO_TOKEN_FILE ?? '.data/demo-enrollment.token';
+    mkdirSync(dirname(tokenFile), { recursive: true });
+    writeFileSync(tokenFile, enroll, { mode: 0o600 });
   }
   return { created: true, enrollmentToken: enroll, summary: { users: users.length, apps: apps.length, policies: policies.length, devices: devices.length } };
 }

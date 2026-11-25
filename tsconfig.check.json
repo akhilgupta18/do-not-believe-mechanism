@@ -1,5 +1,16 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true },
-  "include": ["packages/*/src", "apps/api/src", "apps/connector/src", "tests"]
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": [
+    "packages/*/src",
+    "apps/api/src",
+    "apps/connector/src",
+    "tests",
+    "apps/cli/src",
+    "apps/agent/src",
+    "tools"
+  ]
 }

@@ -1,0 +1,59 @@
+# Do Not Believe Access Platform — developer entrypoints.
+# Node >= 22.12 is required. If it is not on PATH, set NODE_BIN, e.g. NODE_BIN=$HOME/.local/node/bin
+NODE_BIN ?= $(HOME)/.local/node/bin
+export PATH := $(NODE_BIN):$(PATH)
+
+.PHONY: help install dev api web connector test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps
+
+help: ## Show targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+
+install: ## Install dependencies
+	npm install --no-fund
+
+dev: install ## Run API (:8080) + web console (:5173) + connector simulator with demo data (Ctrl-C stops all)
+	node scripts/dev.mjs
+
+api: ## Run only the API
+	npm run dev:api
+web: ## Run only the web console
+	npm run dev:web
+connector: ## Run only the connector simulator (+ demo private apps)
+	npm run dev:connector
+
+test: ## Run every test suite (unit, API, integration, security, connector, web)
+	npx vitest run
+	npm test -w @dnb/web --if-present
+
+test-pg: ## Run the backend suite against a real PostgreSQL (set DNB_TEST_PG_URL=postgres://user@host:port/postgres)
+	@[ -n "$$DNB_TEST_PG_URL" ] || (echo 'Set DNB_TEST_PG_URL (a role allowed to CREATE DATABASE)'; exit 1)
+	npx vitest run
+
+e2e-setup: ## Download headless Chromium + its libraries into ~/.local (no root needed)
+	./scripts/setup-e2e.sh
+
+e2e: ## Browser end-to-end tests against the full stack (stop `make dev` first; uses ports 8080/5173/9101-9104)
+	@[ -f $(HOME)/.local/pwlibs/env.sh ] || ./scripts/setup-e2e.sh
+	. $(HOME)/.local/pwlibs/env.sh && npx playwright test
+
+lint: ## Type-check everything
+	npx tsc -p tsconfig.check.json --noEmit
+	npm run build -w @dnb/web --if-present
+
+build: ## Production build of the web console
+	npm run build -w @dnb/web
+
+seed: ## Apply migrations and seed demo data into the local database
+	npm run seed -w @dnb/api
+
+reset: ## Delete local dev data (embedded database, dev key, connector credential)
+	rm -rf .data apps/api/.data apps/connector/.data
+
+docker-up: ## Full stack in containers (Postgres + API + web + connector simulator)
+	docker compose up --build
+
+docker-down:
+	docker compose down -v
+
+audit-deps: ## Dependency vulnerability scan
+	npm audit --omit=dev

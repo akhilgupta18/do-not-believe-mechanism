@@ -1,0 +1,6 @@
+image: { repository: ghcr.io/your-org/dnb-connector, tag: "0.1.0" }
+controlPlaneUrl: https://access.example.com
+enrollmentToken: ""        # from the admin console; generate it for the same number of replicas
+replicas: 2                # must not exceed the token's allowed registrations
+stateStorage: 64Mi         # holds the connector credential (0600)
+resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }

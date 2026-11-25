@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd daemon (macOS). Install to /Library/LaunchDaemons/, enroll once with
+     sudo DNB_AGENT_STATE_DIR="/Library/Application Support/dnb-agent" dnb-agent enroll --url ... --code ...
+     then: sudo launchctl bootstrap system /Library/LaunchDaemons/com.donotbelieve.agent.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.donotbelieve.agent</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/dnb-agent</string><string>run</string><string>--interval</string><string>300</string></array>
+  <key>EnvironmentVariables</key><dict><key>DNB_AGENT_STATE_DIR</key><string>/Library/Application Support/dnb-agent</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/dnb-agent.log</string>
+  <key>StandardOutPath</key><string>/Library/Logs/dnb-agent.log</string>
+</dict>
+</plist>

@@ -1,11 +1,14 @@
 import type { FastifyInstance } from 'fastify';
+import { asSystem } from '../db/scope.ts';
+import { assertQuota } from '../services/tenant.ts';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { APP_TYPES, SENSITIVITIES, type AppType } from '@zt/shared';
-import { describePolicy } from '@zt/policy';
+import { APP_TYPES, SENSITIVITIES, type AppType } from '@dnb/shared';
+import { describePolicy } from '@dnb/policy';
 import { encrypt, newId } from '../lib/crypto.ts';
+import { appOrigin } from '../config.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, can, requirePerm, route, type AuthContext } from '../lib/http.ts';
+import { auditBase, can, requirePerm, route, type AuthContext, likeParam, safeName, safeText } from '../lib/http.ts';
 import { loadPolicies, loadUserFacts, connectorGroupHealthy, type AppFacts } from '../services/context.ts';
 import { TunnelTimeoutError } from '../services/tunnel.ts';
 
@@ -17,8 +20,8 @@ const hostRe = /^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(\.[a
 const aliasRe = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/;
 
 const appBody = z.object({
-  name: z.string().trim().min(1).max(80),
-  description: z.string().max(500).default(''),
+  name: safeName(80),
+  description: safeText(500).default(''),
   appType: z.enum(APP_TYPES as [AppType, ...AppType[]]),
   environment: z.enum(['production', 'staging', 'development']).default('production'),
   protocol: z.string().max(20).optional(),
@@ -34,6 +37,43 @@ const appBody = z.object({
 const APP_COLS = `a.id, a.name, a.description, a.app_type, a.environment, a.protocol, a.internal_host, a.internal_port, a.public_alias, a.sensitivity,
   a.connector_group_id, a.status, a.health_status, a.last_health_check_at, a.icon, a.owner_user_id, a.secret_version, a.created_at, a.updated_at,
   o.display_name AS owner_name, o.email AS owner_email, cg.name AS connector_group_name`;
+
+/**
+ * App targets are reached by connectors inside private networks. Never allow link-local / cloud
+ * metadata / unspecified targets (credential theft via the connector), and allow loopback (the
+ * connector host's own services) only for security admins — not for application owners.
+ */
+const METADATA_HOSTS = new Set(['metadata', 'metadata.google.internal', 'instance-data', 'instance-data.ec2.internal', 'metadata.azure.com', 'metadata.packet.net']);
+export function targetProblem(host: string, isAdmin: boolean): string | null {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (METADATA_HOSTS.has(h)) return 'Cloud metadata endpoints cannot be published as applications.';
+  // Only canonical IPv4 is accepted: resolvers also read "127.1", "2130706433", "0x7f000001" or
+  // "0177.0.0.1" as addresses, which would slip past the checks below.
+  const labels = h.split('.');
+  if (labels.every((l) => /^(0x[0-9a-f]*|\d+)$/.test(l)) && !/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(h)) return 'Enter the IPv4 address in its usual form (four numbers, e.g. 10.0.4.12), or a hostname.';
+  // IPv6 literals (bracketed or not): loopback, unspecified, link-local and IPv4-mapped forms.
+  const v6 = h.replace(/^\[|\]$/g, '');
+  if (v6.includes(':')) {
+    if (/^(::1|0*:0*:0*:0*:0*:0*:0*:0*1|::)$/.test(v6) || /^::ffff:/.test(v6)) {
+      if (!isAdmin || /^::ffff:/.test(v6) || v6 === '::') return 'This IPv6 address cannot be published (loopback, unspecified or IPv4-mapped). Use the IPv4 address or a hostname.';
+    }
+    if (/^fe[89ab]/.test(v6)) return 'Link-local addresses cannot be published.';
+    if (/^ff/.test(v6)) return 'Multicast addresses cannot be published.';
+  }
+  if (!isAdmin && (h === 'localhost' || h.endsWith('.localhost') || h === 'localhost.localdomain' || h === 'ip6-localhost' || h === 'ip6-loopback')) {
+    return 'Only security admins can publish services on the connector host itself (loopback).';
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if ([m[1], m[2], m[3], m[4]].some((x) => Number(x) > 255)) return 'Enter a valid IPv4 address.';
+    if (a === 169 && b === 254) return 'Link-local addresses (including cloud metadata 169.254.169.254) cannot be published.';
+    if (a === 0 || a >= 224) return 'This address range cannot be published.';
+    if (a === 127 && !isAdmin) return 'Only security admins can publish services on the connector host itself (loopback).';
+  }
+  if (h === 'localhost' && !isAdmin) return 'Only security admins can publish services on the connector host itself (loopback).';
+  return null;
+}
 
 export function canWriteApp(a: AuthContext, app: { owner_user_id: string | null }): boolean {
   return can(a, 'apps:write') || (can(a, 'apps:write:owned') && app.owner_user_id === a.userId);
@@ -61,7 +101,7 @@ export default async function appRoutes(app: FastifyInstance) {
           AND ($3::text IS NULL OR a.app_type = $3) AND ($4::text IS NULL OR a.sensitivity = $4) AND ($5::text IS NULL OR a.status = $5)
           AND ($6::text IS NULL OR a.owner_user_id = $6)
         ORDER BY a.name`,
-      [a.tenantId, query.q ? `%${query.q.toLowerCase()}%` : null, query.type ?? null, query.sensitivity ?? null, query.status ?? null, ownedOnly ? a.userId : null]);
+      [a.tenantId, likeParam(query.q), query.type ?? null, query.sensitivity ?? null, query.status ?? null, ownedOnly ? a.userId : null]);
     return { items: rows };
   });
 
@@ -82,7 +122,7 @@ export default async function appRoutes(app: FastifyInstance) {
       policies: policies.map((p) => ({ id: p.id, name: p.name, effect: p.effect, mode: p.mode, enabled: p.enabled, summary: describePolicy(p, { groups, apps, users }) })),
       pendingPolicyRequests: pending,
       canEdit: canWriteApp(a, row),
-      launchUrl: row.app_type === 'web' ? `${config.publicUrl}/a/${row.public_alias}/` : null,
+      launchUrl: row.app_type === 'web' ? `${appOrigin(config, row.public_alias)}/` : null,
     };
   });
 
@@ -106,22 +146,28 @@ export default async function appRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'apps:write', 'apps:write:owned');
     const owner = body.ownerUserId ?? a.userId;
     if (!can(a, 'apps:write') && owner !== a.userId) throw new AppError('FORBIDDEN', 'Application owners can only register apps they own.');
-    if (await db.one(`SELECT 1 FROM applications WHERE tenant_id = $1 AND lower(public_alias) = $2 AND deleted_at IS NULL`, [a.tenantId, body.publicAlias])) {
+    await assertQuota(db, a.tenantId, 'apps');
+    // Aliases are hostnames: globally unique across tenants (deliberate cross-tenant check).
+    if (await asSystem(() => db.one(`SELECT 1 FROM applications WHERE lower(public_alias) = $1 AND deleted_at IS NULL`, [body.publicAlias]))) {
       throw new AppError('CONFLICT', `The alias "${body.publicAlias}" is already used by another application.`, { fields: [{ path: 'publicAlias', message: 'Already in use' }] });
     }
     if (body.connectorGroupId && !await db.one(`SELECT 1 FROM connector_groups WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, body.connectorGroupId])) {
       throw new AppError('VALIDATION_FAILED', 'Selected connector group does not exist.');
     }
+    if (!await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, owner])) throw new AppError('VALIDATION_FAILED', 'Selected owner does not exist.');
+    const tp = targetProblem(body.internalHost, can(a, 'apps:write'));
+    if (tp) throw new AppError('VALIDATION_FAILED', tp, { fields: [{ path: 'internalHost', message: tp }] });
     const id = newId('app');
     const signing = randomBytes(32).toString('base64url');
     await db.query(
       `INSERT INTO applications (id, tenant_id, name, description, app_type, owner_user_id, environment, protocol, internal_host, internal_port, public_alias, sensitivity, connector_group_id, icon, signing_secret_enc)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
       [id, a.tenantId, body.name, body.description, body.appType, owner, body.environment, body.protocol ?? DEFAULT_PROTOCOL[body.appType], body.internalHost,
-       body.internalPort ?? DEFAULT_PORT[body.appType], body.publicAlias, body.sensitivity, body.connectorGroupId ?? null, body.icon, encrypt(signing, config.encryptionKey)]);
+       body.internalPort ?? DEFAULT_PORT[body.appType], body.publicAlias, body.sensitivity, body.connectorGroupId ?? null, body.icon, await app.deps.keys.encrypt(a.tenantId, 'app.signing_secret', signing)]);
     await audit.record({ ...auditBase(req), action: 'app.created', result: 'success', target: { type: 'application', id, label: body.name }, details: { ...body } });
     reply.status(201);
-    return { id };
+    // The identity-header signing secret is shown ONCE, here, so the app can verify X-DNB-Signature.
+    return { id, signingSecret: signing, note: 'Configure your app to verify the X-DNB-Signature header with this secret. It will not be shown again (you can rotate it).' };
   });
 
   route(app, { method: 'PATCH', url: '/api/apps/:id', summary: 'Update an application', tag: 'Applications', permission: 'apps:write', body: appBody.partial() }, async (req, _r, { body }) => {
@@ -130,8 +176,30 @@ export default async function appRoutes(app: FastifyInstance) {
     if (!row) throw notFound('Application');
     if (!canWriteApp(a, row)) throw new AppError('FORBIDDEN', 'Only the application owner or a security admin can change this app.');
     if (body.ownerUserId !== undefined && !can(a, 'apps:write')) throw new AppError('FORBIDDEN', 'Only security admins can transfer ownership.');
-    if (body.publicAlias && await db.one(`SELECT 1 FROM applications WHERE tenant_id = $1 AND lower(public_alias) = $2 AND id <> $3 AND deleted_at IS NULL`, [a.tenantId, body.publicAlias, row.id])) {
+    // Security-relevant fields of a live app (published, or already covered by an approved policy) are
+    // admin-only: otherwise an owner could retarget an approved app (e.g. to an HR database) or drop the
+    // sensitivity guardrails after the fact.
+    const SENSITIVE = ['internalHost', 'internalPort', 'connectorGroupId', 'appType', 'sensitivity', 'protocol'] as const;
+    const touched = SENSITIVE.filter((k) => body[k] !== undefined && body[k] !== (row as Record<string, unknown>)[{ internalHost: 'internal_host', internalPort: 'internal_port', connectorGroupId: 'connector_group_id', appType: 'app_type', sensitivity: 'sensitivity', protocol: 'protocol' }[k]]);
+    if (touched.length && !can(a, 'apps:write')) {
+      // Drafts aren't reachable; a draft only becomes locked once a policy names it explicitly (approved for access).
+      const covered = (await loadPolicies(db, a.tenantId)).some((p) => p.targets.applications?.includes(row.id));
+      if (row.status === 'published' || covered) {
+        throw new AppError('FORBIDDEN', 'This app is live. Changing its address, connector group, type or sensitivity requires a security admin.', { fields: touched.map((k) => ({ path: k, message: 'Requires a security admin' })) });
+      }
+    }
+    if (body.publicAlias && await asSystem(() => db.one(`SELECT 1 FROM applications WHERE lower(public_alias) = $1 AND id <> $2 AND deleted_at IS NULL`, [body.publicAlias, row.id]))) {
       throw new AppError('CONFLICT', `The alias "${body.publicAlias}" is already in use.`);
+    }
+    if (body.internalHost !== undefined) {
+      const tp = targetProblem(body.internalHost, can(a, 'apps:write'));
+      if (tp) throw new AppError('VALIDATION_FAILED', tp, { fields: [{ path: 'internalHost', message: tp }] });
+    }
+    if (body.connectorGroupId && !await db.one(`SELECT 1 FROM connector_groups WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, body.connectorGroupId])) {
+      throw new AppError('VALIDATION_FAILED', 'Selected connector group does not exist.');
+    }
+    if (body.ownerUserId && !await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, body.ownerUserId])) {
+      throw new AppError('VALIDATION_FAILED', 'Selected owner does not exist.');
     }
     const map: Record<string, string> = { name: 'name', description: 'description', appType: 'app_type', environment: 'environment', protocol: 'protocol', internalHost: 'internal_host', internalPort: 'internal_port', publicAlias: 'public_alias', sensitivity: 'sensitivity', ownerUserId: 'owner_user_id', connectorGroupId: 'connector_group_id', icon: 'icon' };
     const sets: string[] = []; const vals: unknown[] = [a.tenantId, row.id];
@@ -159,7 +227,7 @@ export default async function appRoutes(app: FastifyInstance) {
     }
   };
 
-  route(app, { method: 'POST', url: '/api/apps/:id/test-connectivity', summary: 'Ask a connector to probe the internal address', tag: 'Applications', permission: 'apps:write' }, async (req) => {
+  route(app, { method: 'POST', url: '/api/apps/:id/test-connectivity', summary: 'Ask a connector to probe the internal address', tag: 'Applications', permission: 'apps:write', rateLimit: { max: app.deps.config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' } }, async (req) => {
     const a = requirePerm(req, 'apps:write', 'apps:write:owned');
     const row = await load(a.tenantId, req.params.id!);
     if (!row) throw notFound('Application');
@@ -187,9 +255,9 @@ export default async function appRoutes(app: FastifyInstance) {
     if (!row) throw notFound('Application');
     if (!canWriteApp(a, row)) throw new AppError('FORBIDDEN', 'Only the application owner or a security admin can rotate secrets.');
     const secret = randomBytes(32).toString('base64url');
-    const v = await db.one<{ secret_version: number }>(`UPDATE applications SET signing_secret_enc = $2, secret_version = secret_version + 1, updated_at = now() WHERE id = $1 RETURNING secret_version`, [row.id, encrypt(secret, config.encryptionKey)]);
+    const v = await db.one<{ secret_version: number }>(`UPDATE applications SET signing_secret_enc = $2, secret_version = secret_version + 1, updated_at = now() WHERE id = $1 RETURNING secret_version`, [row.id, await app.deps.keys.encrypt(a.tenantId, 'app.signing_secret', secret)]);
     await audit.record({ ...auditBase(req), action: 'app.secret_rotated', result: 'success', target: { type: 'application', id: row.id, label: row.name }, details: { version: v?.secret_version } });
-    return { version: v?.secret_version, signingSecret: secret, note: 'Configure your app to verify the X-ZT-Signature header with this secret. It will not be shown again.' };
+    return { version: v?.secret_version, signingSecret: secret, note: 'Configure your app to verify the X-DNB-Signature header with this secret. It will not be shown again.' };
   });
 
   route(app, {

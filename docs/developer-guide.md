@@ -1,0 +1,73 @@
+# Developer guide
+
+## Prerequisites
+- Node.js **≥ 22.12**. The Makefile adds `$HOME/.local/node/bin` to `PATH`; override with `NODE_BIN=…`.
+- Nothing else. The API uses embedded PostgreSQL (PGlite) when `DATABASE_URL` is unset. Docker is optional (`make docker-up` for real Postgres).
+
+## Commands
+```bash
+make install     # npm install
+make dev         # API :8080 + console :5173 + connector simulator + demo data
+make test        # all tests (policy, API, integration, security, connector, web)
+make lint        # tsc type-check (API/packages/connector) + web build
+make e2e         # browser end-to-end tests (headless Chromium, full stack)
+make reset       # wipe .data/ (embedded DB, dev key, connector credential)
+```
+
+## Repository layout
+```
+apps/api          Control plane, broker, auth, audit (Fastify)
+  src/routes/     One file per resource; each route declares summary/permission/zod schema
+  src/services/   access (PDP glue + audit), tunnel hub, OIDC, posture, jobs, context
+  src/db/         migrations/*.sql, migrate runner, seed, bootstrap
+  src/lib/        http helpers (route(), requirePerm, parse), audit, crypto, metrics, ssrf
+apps/web          React console + portal (Vite, Tailwind)
+apps/connector    Outbound-only connector + demo private apps
+packages/policy   Policy engine, posture engine, NL translator, templates (pure TS)
+packages/shared   Domain types, RBAC matrix, error codes
+tests/            api/, security/, helpers/harness.ts (in-memory DB + cookie client + fake connector)
+infra/            docker/, kubernetes/, helm/, terraform/ (placeholder), observability/
+docs/             You are here
+```
+
+## Conventions (enforced in review)
+- **Every route** goes through `route(app, { method, url, summary, tag, permission, body, query }, handler)`. That gives zod validation, OpenAPI docs (`/api/docs`) and a consistent error envelope.
+- **Authorisation first line:** `const a = requirePerm(req, 'apps:write')`. Then scope **every** query by `a.tenantId`, and by `a.userId` for portal resources. Return 404 (not 403) for resources in another tenant.
+- **SQL:** parameters only (`$1…`). Never interpolate user input. Use `likeParam()` for search. Dynamic column lists may only come from hard-coded maps (see `routes/apps.ts`).
+- **Inside `db.tx(async (t) => …)`** use `t`, never the outer `db`. With PGlite that would deadlock.
+- **Audit** every security-relevant change with `audit.record({...auditBase(req), action, result, target, details})`. When there is a transaction, pass `t` so the audit write commits atomically with the change. Use dotted actions: `resource.verb`.
+- **Errors:** throw `AppError(code, plainLanguageMessage, details?)`. Messages are shown to users, so explain what to do.
+- **Secrets:** never log them, never return them after creation (show once), and store them hashed (bearer tokens) or encrypted (`encrypt()`).
+- **Policy semantics** live only in `packages/policy`. The API builds the context; the UI uses `describePolicy()` for previews.
+
+## Adding a feature (checklist)
+1. Migration (additive) in `apps/api/src/db/migrations/00N_*.sql`.
+2. Route(s) with permission and zod schemas; audit events.
+3. Tests in `tests/api` (happy path plus RBAC) and `tests/security` if it adds an entry point.
+4. UI page with empty, loading and error states.
+5. Docs: update architecture.md if the design changed, api.md, and the task tracker.
+
+## Testing
+- `tests/helpers/harness.ts` gives you `createHarness()` (fresh in-memory Postgres + seeded demo tenant), `Client` (cookie jar + CSRF + `login('alice')` including TOTP via the demo helper) and `FakeConnector` (registers, heartbeats and serves tunnel jobs in-process).
+- Connector tests start the API on a real port and run the real connector against it.
+- Web tests live in `apps/web/src/**/*.test.tsx` (vitest + Testing Library, jsdom).
+- **Real PostgreSQL:** `DNB_TEST_PG_URL=postgres://user@host:port/postgres make test-pg` runs the whole backend suite on the production `pg` driver, with a fresh database per test file (dropped afterwards). CI does this against a Postgres service container.
+- **Browser E2E:** `make e2e` runs Playwright (headless Chromium) in `tests/e2e/` against the real stack: API with fresh demo data in `.data-e2e/`, the connector simulator, and the Vite console. Stop `make dev` first, because it uses the same ports. The first run calls `scripts/setup-e2e.sh`, which downloads Chromium and unpacks its shared libraries into `~/.local/pwlibs` without root. Screenshots are written to `test-results/screens/`.
+
+## Continuous integration
+`.github/workflows/ci.yml` runs on every push and pull request:
+- **test:** type-check, vitest (policy, API, security, connector), web tests and build, and a check that `docs/api.md` is regenerated
+- **e2e:** Playwright against the full stack
+- **supply-chain:** `npm audit --omit=dev --audit-level=high`, Docker builds with Trivy scans (high and critical fail the build), and Helm template rendering
+
+Dependabot (`.github/dependabot.yml`) proposes weekly dependency, Action and base-image updates.
+
+## Demo mode
+On unless `NODE_ENV=production` or `DNB_DEMO_MODE=false`. It enables:
+- seed data
+- `GET /api/dev/mfa-code` (TOTP codes for `*@demo.dnb.local` users)
+- device self-attestation of "managed" in the device simulator
+- `use-demo` device binding
+- simulated location and simulated security-key step-up
+
+**None of these routes exist in production builds.** A test verifies this.

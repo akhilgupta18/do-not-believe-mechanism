@@ -1,0 +1,32 @@
+{{- if not .Values.enrollmentToken }}{{ fail "enrollmentToken is required (generate one in the admin console)" }}{{ end }}
+apiVersion: v1
+kind: Secret
+metadata: { name: {{ .Release.Name }}-enrollment }
+stringData: { DNB_ENROLLMENT_TOKEN: {{ .Values.enrollmentToken | quote }} }
+---
+# StatefulSet: each replica registers once (the token allows `replicas` registrations within 1 hour)
+# and keeps its own connector credential on a persistent volume, so restarts never need re-enrollment.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: {{ .Release.Name }} }
+spec:
+  serviceName: {{ .Release.Name }}
+  replicas: {{ .Values.replicas }}
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: dnb-connector, app.kubernetes.io/instance: {{ .Release.Name }} } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: connector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          env: [{ name: DNB_CONTROL_PLANE_URL, value: {{ .Values.controlPlaneUrl | quote }} }]
+          envFrom: [{ secretRef: { name: {{ .Release.Name }}-enrollment } }]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: state, mountPath: /var/lib/dnb-connector }]
+  volumeClaimTemplates:
+    - metadata: { name: state }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: {{ .Values.stateStorage }} } } }

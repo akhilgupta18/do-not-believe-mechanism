@@ -1,6 +1,10 @@
-import type { AccessAction, AccessContext, Policy } from '@zt/policy';
-import type { AuthStrength, PostureStatus, Sensitivity } from '@zt/shared';
+import type { AccessAction, AccessContext, Policy } from '@dnb/policy';
+import type { AuthStrength, PostureStatus, Sensitivity } from '@dnb/shared';
 import type { Db } from '../db/index.ts';
+import { evaluatePosture } from '@dnb/policy';
+import { mtlsFlag, rowToFacts } from './posture.ts';
+import { getSettings } from './tenant.ts';
+import { authCache } from './authCache.ts';
 
 export interface PolicyRow {
   id: string; name: string; description: string; enabled: boolean; mode: 'enforce' | 'monitor'; effect: 'allow' | 'deny';
@@ -31,6 +35,9 @@ export async function loadTargets(db: Db, tenantId: string): Promise<Map<string,
 
 /** Active (approved, not deleted) policies for a tenant. */
 export async function loadPolicies(db: Db, tenantId: string): Promise<Policy[]> {
+  return authCache(db).get(`pol:${tenantId}`, () => loadPoliciesFresh(db, tenantId), () => tenantId);
+}
+async function loadPoliciesFresh(db: Db, tenantId: string): Promise<Policy[]> {
   const rows = await db.query<PolicyRow>(`SELECT * FROM policies WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active'`, [tenantId]);
   const targets = await loadTargets(db, tenantId);
   return rows.map((r) => rowToPolicy(r, targets.get(r.id) ?? {}));
@@ -40,6 +47,9 @@ const SEVERITY_WEIGHT: Record<string, number> = { low: 10, medium: 25, high: 50,
 
 /** Risk score 0-100 from open risk signals for the user and their device. */
 export async function riskScore(db: Db, tenantId: string, userId: string, deviceId?: string | null): Promise<{ score: number; signals: { kind: string; severity: string }[] }> {
+  return authCache(db).get(`risk:${tenantId}:${userId}:${deviceId ?? ''}`, () => riskScoreFresh(db, tenantId, userId, deviceId), () => tenantId);
+}
+async function riskScoreFresh(db: Db, tenantId: string, userId: string, deviceId?: string | null): Promise<{ score: number; signals: { kind: string; severity: string }[] }> {
   const rows = await db.query<{ kind: string; severity: string }>(
     `SELECT kind, severity FROM risk_signals WHERE tenant_id = $1 AND status = 'open' AND (user_id = $2 OR ($3::text IS NOT NULL AND device_id = $3))`,
     [tenantId, userId, deviceId ?? null]);
@@ -50,6 +60,9 @@ export async function riskScore(db: Db, tenantId: string, userId: string, device
 export interface UserFacts { id: string; email: string; display_name: string; status: string; groups: string[]; groupNames: Record<string, string>; roles: string[] }
 
 export async function loadUserFacts(db: Db, tenantId: string, userId: string): Promise<UserFacts | undefined> {
+  return authCache(db).get(`uf:${tenantId}:${userId}`, () => loadUserFactsFresh(db, tenantId, userId), () => tenantId);
+}
+async function loadUserFactsFresh(db: Db, tenantId: string, userId: string): Promise<UserFacts | undefined> {
   const u = await db.one<{ id: string; email: string; display_name: string; status: string }>(
     'SELECT id, email, display_name, status FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL', [tenantId, userId]);
   if (!u) return undefined;
@@ -64,7 +77,16 @@ export interface AppFacts {
   internal_port: number; protocol: string; connector_group_id: string | null; owner_user_id: string | null; health_status: string;
 }
 
+/** Cached; a connector status change (trigger on connectors) invalidates the tenant's entries. */
 export async function connectorGroupHealthy(db: Db, groupId: string | null): Promise<boolean> {
+  if (!groupId) return false;
+  const r = await authCache(db).get(`cgh:${groupId}`, async () => {
+    const g = await db.one<{ tenant_id: string; n: number }>(`SELECT g.tenant_id, (SELECT count(*)::int FROM connectors c WHERE c.connector_group_id = g.id AND c.status = 'healthy' AND c.deleted_at IS NULL) AS n FROM connector_groups g WHERE g.id = $1`, [groupId]);
+    return g ? { tenant: g.tenant_id, ok: g.n > 0 } : undefined;
+  }, (v) => v.tenant);
+  return !!r?.ok;
+}
+async function connectorGroupHealthyFresh(db: Db, groupId: string | null): Promise<boolean> {
   if (!groupId) return false;
   const r = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM connectors WHERE connector_group_id = $1 AND status = 'healthy' AND deleted_at IS NULL`, [groupId]);
   return (r?.n ?? 0) > 0;
@@ -73,6 +95,17 @@ export async function connectorGroupHealthy(db: Db, groupId: string | null): Pro
 export interface DeviceRow {
   id: string; user_id: string; name: string; managed: boolean; os_type: string; os_version: string; disk_encrypted: boolean;
   edr_running: boolean; firewall_enabled: boolean; posture_status: PostureStatus; failed_checks: string[]; last_checkin_at: string | null; ownership: string;
+  cert_fingerprint?: string | null; cert_not_after?: string | Date | null; cert_last_seen_at?: string | Date | null; mdm_compliant?: boolean | null;
+}
+
+/**
+ * Posture is re-evaluated at decision time against the *current* profile and clock, so stale
+ * check-ins (checkin_fresh) and tightened profiles take effect immediately, not at next check-in.
+ */
+async function livePosture(db: Db, tenantId: string, d: DeviceRow) {
+  const settings = await getSettings(db, tenantId);
+  const res = evaluatePosture(rowToFacts(d, { mtlsEnforced: mtlsFlag.value, maxCheckinAgeMinutes: settings.posture.maxCheckinAgeMinutes }), settings.posture);
+  return { id: d.id, registered: true, managed: d.managed, posture: res.status, failedChecks: res.failed };
 }
 
 export async function buildAccessContext(db: Db, p: {
@@ -84,10 +117,10 @@ export async function buildAccessContext(db: Db, p: {
     user: { id: p.user.id, email: p.user.email, displayName: p.user.display_name, groups: p.user.groups, groupNames: p.user.groupNames, roles: p.user.roles, disabled: p.user.status !== 'active' },
     authStrength: p.authStrength,
     sessionStartedAt: p.sessionStartedAt,
-    device: p.device ? { id: p.device.id, registered: true, managed: p.device.managed, posture: p.device.posture_status, failedChecks: p.device.failed_checks } : null,
+    device: p.device ? await livePosture(db, p.tenantId, p.device) : null,
     network: { ip: p.ip, country: p.country },
     riskScore: risk.score,
-    application: { id: p.app.id, name: p.app.name, sensitivity: p.app.sensitivity, published: p.app.status === 'published', connectorHealthy: await connectorGroupHealthy(db, p.app.connector_group_id) },
+    application: { id: p.app.id, name: p.app.name, sensitivity: p.app.sensitivity, published: p.app.status === 'published', connectorHealthy: await connectorGroupHealthy(db, p.app.connector_group_id), type: p.app.app_type },
     action: p.action ?? 'connect',
   };
   return { ctx, risk };

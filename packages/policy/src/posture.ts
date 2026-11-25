@@ -1,4 +1,4 @@
-import type { PostureStatus } from '@zt/shared';
+import type { PostureStatus } from '@dnb/shared';
 
 /** Device facts reported by the device agent / MDM integration. */
 export interface DeviceFacts {
@@ -11,6 +11,10 @@ export interface DeviceFacts {
   firewallEnabled?: boolean;
   lastCheckinAt: string | null; // ISO timestamp
   certificateFingerprint?: string | null;
+  /** A valid platform-issued device certificate is bound to this device (and, with mTLS, recently presented). */
+  certificateValid?: boolean;
+  /** MDM verdict: true/false when an MDM integration reported, undefined/null when no MDM opinion. */
+  mdmCompliant?: boolean | null;
 }
 
 /** Tenant-level posture profile. Defaults are deliberately strict. */
@@ -21,6 +25,13 @@ export interface PostureProfile {
   requireFirewall: boolean;
   minOsVersions: Partial<Record<DeviceFacts['osType'], string>>;
   maxCheckinAgeMinutes: number;
+  /** Require a platform-issued device certificate (cryptographic device identity). */
+  requireDeviceCertificate?: boolean;
+  /**
+   * Browsers must present the device certificate (mutual TLS at the ingress) on app origins, matching
+   * the device bound to the session: a copied cookie or claim link on another machine is refused.
+   */
+  requireBrowserCertificate?: boolean;
 }
 
 export const DEFAULT_POSTURE_PROFILE: PostureProfile = {
@@ -32,7 +43,7 @@ export const DEFAULT_POSTURE_PROFILE: PostureProfile = {
   maxCheckinAgeMinutes: 24 * 60,
 };
 
-export type PostureCheckId = 'managed' | 'disk_encryption' | 'edr' | 'firewall' | 'os_version' | 'checkin_fresh' | 'known_os';
+export type PostureCheckId = 'managed' | 'disk_encryption' | 'edr' | 'firewall' | 'os_version' | 'checkin_fresh' | 'known_os' | 'device_certificate' | 'mdm_compliant';
 
 export interface PostureCheckResult {
   id: PostureCheckId;
@@ -112,10 +123,24 @@ export function evaluatePosture(
     });
   }
 
+  if (device.mdmCompliant === false) add({
+    id: 'mdm_compliant', passed: false, severity: 'blocking',
+    message: 'Your device management (MDM) reports this device as non-compliant',
+    remediation: 'Open your company portal / device management app and resolve the compliance issues it lists, then re-check.',
+  });
+  else if (device.mdmCompliant === true) add({ id: 'mdm_compliant', passed: true, severity: 'blocking', message: 'Device management (MDM) reports this device as compliant' });
+
+  if (profile.requireDeviceCertificate) add({
+    id: 'device_certificate', passed: !!device.certificateValid, severity: 'blocking',
+    message: device.certificateValid ? 'Device identity is proven by a valid device certificate' : 'This device has no valid device certificate',
+    remediation: 'Open the device agent so it can (re)enroll its device certificate. Contact IT if this keeps failing.',
+  });
+
   const ageMin = device.lastCheckinAt ? (now.getTime() - new Date(device.lastCheckinAt).getTime()) / 60000 : Infinity;
   const fresh = ageMin <= profile.maxCheckinAgeMinutes;
   add({
-    id: 'checkin_fresh', passed: fresh, severity: 'advisory',
+    // Blocking (as documented): a stopped or removed agent must not keep its last-known facts forever.
+    id: 'checkin_fresh', passed: fresh, severity: 'blocking',
     message: fresh ? 'Device checked in recently' : 'Device has not checked in recently',
     remediation: 'Open the device agent and click "Re-check posture".',
   });

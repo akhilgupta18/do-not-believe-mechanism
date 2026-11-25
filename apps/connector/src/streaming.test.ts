@@ -1,0 +1,201 @@
+/**
+ * Streaming web data path + flow control v2, end to end with a REAL connector:
+ * browser → broker (HTTP/1.1 over a tunnel stream) → connector (TCP relay) → private app.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer, request, type Server } from 'node:http';
+import { createServer as createHttps } from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer as createTcp, type Server as TcpServer } from 'node:net';
+import { createHash } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Connector } from './connector.ts';
+import WebSocket from 'ws';
+import { Client, createHarness, type Harness } from '../../../tests/helpers/harness.ts';
+
+let h: Harness; let c: Connector; let port = 0;
+let web: Server; let echo: TcpServer; let blackhole: TcpServer;
+const big = Buffer.alloc(40 * 1024 * 1024);
+for (let i = 0; i < big.length; i += 4) big.writeUInt32BE(i, i); // non-repeating content
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+let lastSeen: { method?: string; bytes: number; contentSha?: string; sha?: string } = { bytes: 0 };
+
+beforeAll(async () => {
+  h = await createHarness();
+  await h.app.listen({ port: 0, host: '127.0.0.1' });
+  port = (h.app.server.address() as { port: number }).port;
+  web = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x');
+    if (u.pathname === '/bytes') { const n = Number(u.searchParams.get('n')); res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': n }); return res.end(big.subarray(0, n)); }
+    if (u.pathname === '/upload') {
+      const hash = createHash('sha256'); let n = 0;
+      req.on('data', (d: Buffer) => { n += d.length; hash.update(d); });
+      return req.on('end', () => { lastSeen = { method: req.method, bytes: n, contentSha: String(req.headers['x-dnb-content-sha256']), sha: hash.digest('hex') }; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ n })); });
+    }
+    if (u.pathname === '/who') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(`${req.headers['x-dnb-user-email']}|${req.socket.remotePort}`); }
+    res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok');
+  });
+  echo = createTcp((s) => s.pipe(s));
+  blackhole = createTcp((s) => s.pause()); // accepts, never reads: a stalled upstream
+  for (const s of [web, echo, blackhole]) await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));
+  const p = (s: Server | TcpServer) => (s.address() as { port: number }).port;
+  await h.db.query(`UPDATE applications SET internal_host = '127.0.0.1', internal_port = $1 WHERE id = 'app_wiki'`, [p(web)]);
+  await h.db.query(`UPDATE applications SET internal_host = '127.0.0.1', internal_port = $1 WHERE id = 'app_echo'`, [p(echo)]);
+  await h.db.query(`UPDATE applications SET internal_host = '127.0.0.1', internal_port = $1, app_type = 'tcp' WHERE id = 'app_bastion'`, [p(blackhole)]);
+  c = new Connector({ controlPlaneUrl: `http://127.0.0.1:${port}`, enrollmentToken: h.enrollmentToken, stateDir: mkdtempSync(join(tmpdir(), 'dnbs-')), log: () => undefined, pollWaitSeconds: 1 });
+  await c.start();
+  for (let i = 0; i < 50 && !h.app.deps.streams.connected('cg_hq').length; i++) await new Promise((r) => setTimeout(r, 50));
+});
+afterAll(async () => { c?.stop(); for (const s of [web, echo, blackhole]) s?.close(); await h?.close(); });
+
+/** Real-socket request on the app origin; returns status, body hash and size. */
+function appReq(method: string, path: string, cookie: string, body?: Buffer, chunked = false) {
+  return new Promise<{ status: number; bytes: number; sha: string; headers: Record<string, unknown>; text: string }>((resolve, reject) => {
+    const r = request({ host: '127.0.0.1', port, method, path, headers: { host: `wiki.apps.localhost:${port}`, cookie, ...(body && !chunked ? { 'content-length': String(body.length) } : {}) } }, (res) => {
+      const hash = createHash('sha256'); let n = 0; const head: Buffer[] = [];
+      res.on('data', (d: Buffer) => { n += d.length; hash.update(d); if (n <= 4096) head.push(d); });
+      res.on('end', () => resolve({ status: res.statusCode!, bytes: n, sha: hash.digest('hex'), headers: res.headers, text: Buffer.concat(head).toString() }));
+    });
+    r.on('error', reject);
+    if (body && chunked) { for (let i = 0; i < body.length; i += 1 << 20) r.write(body.subarray(i, i + (1 << 20))); r.end(); }
+    else r.end(body);
+  });
+}
+
+async function appCookie(user = 'alice', device = 'dev_alice_mbp'): Promise<string> {
+  const u = new Client(h.app); await u.login(user); await u.post(`/api/portal/devices/${device}/use-demo`);
+  const acc = await u.post('/api/portal/apps/app_wiki/access');
+  const l = new URL(acc.body.launch.url);
+  const start = await appReq('GET', l.pathname + l.search, '');
+  const nonce = String((start.headers['set-cookie'] as string[])[0]).split(';')[0]!;
+  const conf = new URL(String(start.headers.location));
+  const fin = new URL(String((await u.get(conf.pathname + conf.search)).headers.location));
+  const finish = await appReq('GET', fin.pathname + fin.search, nonce);
+  return ([] as string[]).concat(finish.headers['set-cookie'] as string[]).find((x) => x.startsWith('dnb_app='))!.split(';')[0]!;
+}
+
+describe('streaming web data path', () => {
+  let cookie = '';
+  beforeAll(async () => { cookie = await appCookie(); });
+
+  it('downloads far beyond the old 10 MiB tunnel cap, byte-exact', async () => {
+    const r = await appReq('GET', `/bytes?n=${32 * 1024 * 1024}`, cookie);
+    expect(r.status).toBe(200);
+    expect(r.bytes).toBe(32 * 1024 * 1024);
+    expect(r.sha).toBe(sha(big.subarray(0, 32 * 1024 * 1024)));
+  });
+
+  it('streams uploads: small bodies are signed by hash, large ones marked UNSIGNED-PAYLOAD', async () => {
+    const small = big.subarray(0, 300 * 1024);
+    const sr = await appReq('POST', '/upload', cookie, small);
+    expect(sr.status).toBe(200);
+    expect(lastSeen).toMatchObject({ bytes: small.length, sha: sha(small), contentSha: sha(small) });
+    const large = big.subarray(0, 24 * 1024 * 1024);
+    const lr = await appReq('POST', '/upload', cookie, large, true);
+    expect(lr.status).toBe(200);
+    expect(lastSeen).toMatchObject({ bytes: large.length, sha: sha(large), contentSha: 'UNSIGNED-PAYLOAD' });
+  });
+
+  it('refuses uploads above DNB_MAX_UPLOAD_MB from Content-Length before contacting the app', async () => {
+    const r = await new Promise<number>((resolve) => {
+      const q = request({ host: '127.0.0.1', port, method: 'POST', path: '/upload', headers: { host: `wiki.apps.localhost:${port}`, cookie, 'content-length': String(5 * 1024 ** 3) } }, (res) => { res.resume(); resolve(res.statusCode!); });
+      q.on('error', () => resolve(0)); q.write('x');
+    });
+    expect(r).toBe(413);
+  });
+
+  it('never shares an upstream connection between different users (connection-level auth such as NTLM)', async () => {
+    const carol = await appCookie('carol', 'dev_carol_mbp');
+    const a1 = (await appReq('GET', '/who', cookie)).text; const a2 = (await appReq('GET', '/who', cookie)).text;
+    const c1 = (await appReq('GET', '/who', carol)).text;
+    expect(a1.split('|')[0]).toBe('alice@demo.dnb.local');
+    expect(a2.split('|')[1]).toBe(a1.split('|')[1]);           // the same user reuses its pooled connection…
+    expect(c1.split('|')[0]).toBe('carol@demo.dnb.local');
+    expect(c1.split('|')[1]).not.toBe(a1.split('|')[1]);       // …another user never gets it
+  });
+
+  it('serves many concurrent requests over pooled keep-alive streams', async () => {
+    const rs = await Promise.all(Array.from({ length: 40 }, () => appReq('GET', '/hello', cookie)));
+    expect(rs.every((r) => r.status === 200 && r.text === 'ok')).toBe(true);
+  });
+});
+
+describe('https apps: TLS from the broker, end to end through the tunnel', () => {
+  it('performs the TLS handshake itself (connector relays ciphertext) and verifies the certificate', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dnbt-'));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', join(dir, 'k.pem'), '-out', join(dir, 'c.pem'), '-days', '1', '-subj', '/CN=127.0.0.1'], { stdio: 'ignore' });
+    let handshakes = 0;
+    const tlsApp = createHttps({ key: readFileSync(join(dir, 'k.pem')), cert: readFileSync(join(dir, 'c.pem')) }, (_q, r) => { r.end('secret'); });
+    tlsApp.on('secureConnection', () => handshakes++);
+    tlsApp.on('tlsClientError', () => handshakes++); // the client aborted during the handshake
+    await new Promise<void>((r) => tlsApp.listen(0, '127.0.0.1', () => r()));
+    await h.db.query(`UPDATE applications SET internal_port = $1, protocol = 'https' WHERE id = 'app_wiki'`, [(tlsApp.address() as { port: number }).port]);
+    try {
+      const cookie = await appCookie();
+      const r = await appReq('GET', '/', cookie);
+      expect(r.status).toBe(502);
+      expect(r.text).toMatch(/could not reach the application/); // details (TLS error) are logged, not shown
+      expect(r.text).not.toContain('secret');
+      for (let i = 0; i < 20 && !handshakes; i++) await new Promise((res) => setTimeout(res, 50)); // server logs the aborted handshake async
+      expect(handshakes).toBeGreaterThan(0); // a TLS ClientHello from the broker reached the app
+    } finally {
+      tlsApp.close();
+      await h.db.query(`UPDATE applications SET internal_port = $1, protocol = 'http' WHERE id = 'app_wiki'`, [(web.address() as { port: number }).port]);
+    }
+  });
+});
+
+describe('flow control v2 (per-stream windows)', () => {
+  it('a stalled app stalls only its own stream: no head-of-line blocking of the shared channel', async () => {
+    const hub = h.app.deps.streams;
+    const stalled = await hub.open('cg_hq', 'app_bastion', '127.0.0.1', (blackhole.address() as { port: number }).port);
+    const chunk = Buffer.alloc(64 * 1024, 1);
+    let sent = 0;
+    while (stalled.write(chunk)) sent += chunk.length; // stops at the connector's window, not after 100s of MB
+    expect(sent).toBeLessThan(2 * 1024 * 1024);
+    // Another stream on the same channel still flows.
+    const ok = await hub.open('cg_hq', 'app_echo', '127.0.0.1', (echo.address() as { port: number }).port);
+    const got = await new Promise<string>((resolve, reject) => { const t = setTimeout(() => reject(new Error('head-of-line blocked')), 3000); ok.on('data', (d: Buffer) => { clearTimeout(t); resolve(d.toString()); }); ok.write(Buffer.from('ping')); });
+    expect(got).toBe('ping');
+    stalled.end(); ok.end();
+  });
+
+  it('a paused consumer bounds broker memory: the connector stops at the window', async () => {
+    const hub = h.app.deps.streams;
+    const s = await hub.open('cg_hq', 'app_echo', '127.0.0.1', (echo.address() as { port: number }).port);
+    s.pause();
+    const chunk = Buffer.alloc(64 * 1024, 2);
+    for (let i = 0; i < 64; i++) if (!s.write(chunk)) await new Promise((r) => s.once('drain', r)); // 4 MiB echoed back at us
+    await new Promise((r) => setTimeout(r, 300));
+    expect(s.bytesIn).toBeLessThanOrEqual(1024 * 1024); // window (512 KiB) + one in-flight read
+    let received = 0;
+    const all = new Promise<void>((resolve) => s.on('data', (d: Buffer) => { received += d.length; if (received >= 64 * chunk.length) resolve(); }));
+    s.resume();
+    await all; // everything arrives once resumed
+    expect(received).toBe(64 * chunk.length);
+    s.end();
+  });
+});
+
+describe('AI agents over native TCP tunnels', () => {
+  it('an agent reaches a TCP app with its OAuth token; disabling it closes the live tunnel immediately', async () => {
+    const admin = new Client(h.app); await admin.login('admin');
+    const ag = await admin.post('/api/agents', { name: 'DB agent' });
+    expect((await admin.post('/api/policies', { name: 'DB agent → echo', effect: 'allow', subjects: { agents: [ag.body.id] }, targets: { applications: ['app_echo'] }, actions: ['connect'] })).status).toBe(201);
+    const tk = await h.app.inject({ method: 'POST', url: '/oauth2/token', payload: { grant_type: 'client_credentials', client_id: ag.body.credential.clientId, client_secret: ag.body.credential.clientSecret } });
+    const token = tk.json().access_token;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/tunnel/connect?app=echo`, { headers: { authorization: `Bearer ${token}` } });
+    const closed = new Promise<number>((r) => ws.once('close', (code) => r(code)));
+    await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+    const echoed = await new Promise<string>((r) => { ws.once('message', (d: Buffer) => r(d.toString())); ws.send(Buffer.from('SELECT 1')); });
+    expect(echoed).toBe('SELECT 1');
+    await admin.patch(`/api/agents/${ag.body.id}`, { status: 'disabled', reason: 'test' });
+    expect(await Promise.race([closed, new Promise<number>((r) => setTimeout(() => r(-1), 2000))])).toBe(4403);
+    // A web app cannot be tunnelled, and an unknown alias is refused.
+    const ws2 = new WebSocket(`ws://127.0.0.1:${port}/api/tunnel/connect?app=wiki`, { headers: { authorization: `Bearer ${token}` } });
+    expect(await new Promise<number>((r) => ws2.once('close', (c) => r(c)))).toBe(4401); // token was revoked by the disable
+  });
+});

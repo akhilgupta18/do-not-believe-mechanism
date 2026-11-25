@@ -1,5 +1,9 @@
-import { DEFAULT_GUARDRAILS, DEFAULT_POSTURE_PROFILE, type PostureProfile, type SensitivityGuardrails } from '@zt/policy';
+import { DEFAULT_GUARDRAILS, DEFAULT_POSTURE_PROFILE, type PostureProfile, type SensitivityGuardrails } from '@dnb/policy';
 import type { Db } from '../db/index.ts';
+import { AuditLog } from '../lib/audit.ts';
+import { authCache } from './authCache.ts';
+import { newId, newToken, sha256 } from '../lib/crypto.ts';
+import { AppError } from '../lib/errors.ts';
 
 export interface TenantSettings {
   guardrails: SensitivityGuardrails;
@@ -18,6 +22,9 @@ export const DEFAULT_SETTINGS: TenantSettings = {
 };
 
 export async function getSettings(db: Db, tenantId: string): Promise<TenantSettings> {
+  return authCache(db).get(`set:${tenantId}`, () => getSettingsFresh(db, tenantId), () => tenantId);
+}
+async function getSettingsFresh(db: Db, tenantId: string): Promise<TenantSettings> {
   const t = await db.one<{ settings: Partial<TenantSettings> }>('SELECT settings FROM tenants WHERE id = $1', [tenantId]);
   const s = t?.settings ?? {};
   return {
@@ -29,4 +36,91 @@ export async function getSettings(db: Db, tenantId: string): Promise<TenantSetti
 
 export async function defaultTenantId(db: Db): Promise<string | undefined> {
   return (await db.one<{ id: string }>('SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1'))?.id;
+}
+
+// ---- Multi-tenancy ------------------------------------------------------------------------------
+
+export interface Quotas { maxUsers?: number; maxApps?: number; maxConnectors?: number; maxDevices?: number; requestsPerMinute?: number }
+export interface TenantRef { id: string; name: string; slug: string; status: 'active' | 'suspended' }
+
+/** Organization slugs: also used in sign-in links (`/login?org=<slug>`). */
+export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
+export const RESERVED_SLUGS = new Set(['admin', 'api', 'app', 'apps', 'auth', 'console', 'internal', 'login', 'platform', 'portal', 'root', 'support', 'system', 'www']);
+/** Email/DNS domain (at least one dot, no IP literals, LDH labels). */
+export const DOMAIN_RE = /^(?=.{4,253}$)(?!\d+\.\d+\.\d+\.\d+$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Which tenant does a sign-in belong to?
+ *  1. an explicit organization slug (`/login?org=acme`, or typed by the user)
+ *  2. the most specific VERIFIED email domain (alice@eu.acme.com → eu.acme.com, then acme.com)
+ *  3. single-tenant deployments: the only tenant
+ * Otherwise undefined: the user must name their organization (no cross-tenant user enumeration).
+ */
+export async function resolveLoginTenant(db: Db, hint: { slug?: string | null; email?: string | null }): Promise<TenantRef | undefined> {
+  if (hint.slug) return db.one<TenantRef>(`SELECT id, name, slug, status FROM tenants WHERE slug = $1`, [hint.slug.trim().toLowerCase()]);
+  const domain = hint.email?.split('@')[1]?.trim().toLowerCase();
+  if (domain) {
+    const labels = domain.split('.');
+    const candidates = labels.slice(0, -1).map((_, i) => labels.slice(i).join('.'));
+    const hit = await db.one<TenantRef>(
+      `SELECT t.id, t.name, t.slug, t.status FROM tenant_domains d JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.domain = ANY($1::text[]) AND d.verified_at IS NOT NULL ORDER BY length(d.domain) DESC LIMIT 1`, [candidates]);
+    if (hit) return hit;
+  }
+  const all = await db.query<TenantRef>(`SELECT id, name, slug, status FROM tenants ORDER BY created_at LIMIT 2`);
+  return all.length === 1 ? all[0] : undefined;
+}
+
+const QUOTA_KEY = { users: 'maxUsers', apps: 'maxApps', connectors: 'maxConnectors', devices: 'maxDevices' } as const;
+const QUOTA_LABEL = { users: 'users', apps: 'applications', connectors: 'connectors', devices: 'devices' } as const;
+const QUOTA_COUNT = {
+  users: `SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`,
+  apps: `SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`,
+  connectors: `SELECT count(*)::int AS n FROM connectors WHERE tenant_id = $1 AND deleted_at IS NULL`,
+  devices: `SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1 AND deleted_at IS NULL`,
+} as const;
+export type QuotaKind = keyof typeof QUOTA_KEY;
+
+/** Throws QUOTA_EXCEEDED when adding `adding` more would exceed the tenant's plan limit. */
+export async function assertQuota(db: Db, tenantId: string, kind: QuotaKind, adding = 1): Promise<void> {
+  const t = await db.one<{ quotas: Quotas }>(`SELECT quotas FROM tenants WHERE id = $1`, [tenantId]);
+  const max = t?.quotas?.[QUOTA_KEY[kind]];
+  if (typeof max !== 'number') return;
+  const n = (await db.one<{ n: number }>(QUOTA_COUNT[kind], [tenantId]))?.n ?? 0;
+  if (n + adding > max) {
+    throw new AppError('QUOTA_EXCEEDED', `Your plan allows ${max} ${QUOTA_LABEL[kind]} and you have ${n}. Remove unused ones or ask your provider to raise the limit.`, { quota: QUOTA_KEY[kind], limit: max, current: n });
+  }
+}
+
+/** Create a tenant with a super-admin invitation (no password ever exists until the invite is accepted). */
+export async function createTenant(db: Db, p: { name: string; slug: string; adminEmail: string; plan?: string; quotas?: Quotas; actor: string }) {
+  const tenantId = newId('tnt'); const userId = newId('usr'); const token = newToken('inv');
+  await db.tx(async (t) => {
+    await t.query(`INSERT INTO tenants (id, name, slug, plan, quotas) VALUES ($1,$2,$3,$4,$5)`, [tenantId, p.name, p.slug, p.plan ?? 'standard', JSON.stringify(p.quotas ?? {})]);
+    await t.query(`INSERT INTO users (id, tenant_id, email, display_name, status, invite_token_hash, invite_expires_at) VALUES ($1,$2,$3,$3,'invited',$4, now() + interval '72 hours')`, [userId, tenantId, p.adminEmail.toLowerCase(), sha256(token)]);
+    for (const r of ['user', 'super_admin']) await t.query(`INSERT INTO role_assignments (tenant_id, user_id, role_key, granted_by) VALUES ($1,$2,$3,$4)`, [tenantId, userId, r, p.actor]);
+    await new AuditLog(t).record({ tenantId, actor: { type: 'system', label: p.actor }, action: 'tenant.created', result: 'success', target: { type: 'user', id: userId, label: p.adminEmail }, details: { slug: p.slug, plan: p.plan ?? 'standard' } }, t);
+  });
+  return { tenantId, userId, inviteToken: token };
+}
+
+/**
+ * Per-tenant request budget (plan quota `requestsPerMinute`), counted cluster-wide
+ * (services/rateLimit.ts), so one noisy tenant cannot starve the others. Quotas are cached for 30 s; suspension is enforced elsewhere
+ * immediately (sessions are resolved with a join on tenants.status).
+ */
+export class TenantLimiter {
+  private quotas = new Map<string, { at: number; rpm?: number }>();
+  constructor(private db: Db, private shared: { take(key: string, limit: number): boolean }) {}
+  async check(tenantId: string): Promise<void> {
+    let q = this.quotas.get(tenantId);
+    if (!q || Date.now() - q.at > 30_000) {
+      const r = await this.db.one<{ quotas: Quotas }>(`SELECT quotas FROM tenants WHERE id = $1`, [tenantId]);
+      q = { at: Date.now(), rpm: r?.quotas?.requestsPerMinute };
+      this.quotas.set(tenantId, q);
+    }
+    if (typeof q.rpm !== 'number' || q.rpm <= 0) return;
+    if (!this.shared.take(`t:${tenantId}`, q.rpm)) throw new AppError('RATE_LIMITED', 'Your organization has reached its request limit. Try again in a moment.');
+  }
+  forget(tenantId: string) { this.quotas.delete(tenantId); }
 }

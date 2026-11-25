@@ -1,0 +1,72 @@
+import type { Db } from '../db/index.ts';
+import { asSystem } from '../db/scope.ts';
+
+/**
+ * Cluster-wide request budgets (tenant plan budgets, per-session and per-agent limits).
+ *
+ * Fixed one-minute windows. Each replica counts locally and, once per second, adds its deltas to
+ * `rate_counters` with ONE batched upsert, learning the cluster-wide totals in the same round trip.
+ * A decision uses (last known cluster total + local unflushed count), so the cluster as a whole stays
+ * within the limit up to about one flush interval of traffic, with no per-request database write.
+ */
+export class SharedRateLimiter {
+  private local = new Map<string, number>();   // `${window}|${key}` → unflushed increments
+  private global = new Map<string, number>();  // `${window}|${key}` → last known cluster total
+  private timer?: NodeJS.Timeout;
+  private flushing?: Promise<void>;
+  private sweeps = 0;
+  constructor(private db: Db, private flushMs = 1000) {}
+
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.flush().catch(() => undefined), this.flushMs);
+    this.timer.unref?.();
+  }
+  async stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined; await this.flush().catch(() => undefined); }
+
+  private window(now = Date.now()) { return Math.floor(now / 60_000) * 60_000; }
+
+  /** Count one request against `key`; false when the cluster-wide budget for this minute is used up. */
+  take(key: string, limitPerMinute: number): boolean {
+    if (!(limitPerMinute > 0)) return true;
+    const k = `${this.window()}|${key}`;
+    const used = (this.global.get(k) ?? 0) + (this.local.get(k) ?? 0);
+    if (used >= limitPerMinute) return false;
+    this.local.set(k, (this.local.get(k) ?? 0) + 1);
+    return true;
+  }
+
+  async flush(): Promise<void> {
+    if (this.flushing) return this.flushing;
+    this.flushing = (async () => {
+      const cur = this.window();
+      for (const k of this.global.keys()) if (Number(k.split('|')[0]) < cur) this.global.delete(k);
+      if (!this.local.size) {
+        // Nothing to send: still refresh the cluster totals of keys this replica is tracking.
+        const tracked = [...this.global.keys()].map((k) => k.slice(k.indexOf('|') + 1));
+        if (!tracked.length) return;
+        const rows = await asSystem(() => this.db.query<{ key: string; count: number }>(`SELECT key, count FROM rate_counters WHERE window_start = $1 AND key = ANY($2::text[])`, [new Date(cur).toISOString(), tracked])).catch(() => []);
+        for (const r of rows) this.global.set(`${cur}|${r.key}`, r.count);
+        return;
+      }
+      const entries = [...this.local]; this.local.clear();
+      const windows = entries.map(([k]) => new Date(Number(k.split('|')[0])).toISOString());
+      const keys = entries.map(([k]) => k.slice(k.indexOf('|') + 1));
+      const counts = entries.map(([, c]) => c);
+      try {
+        const rows = await asSystem(() => this.db.query<{ key: string; window_start: Date; count: number }>(
+          `INSERT INTO rate_counters (key, window_start, count) SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::int[])
+           ON CONFLICT (key, window_start) DO UPDATE SET count = rate_counters.count + EXCLUDED.count RETURNING key, window_start, count`, [keys, windows, counts]));
+        for (const r of rows) {
+          const w = new Date(r.window_start).getTime();
+          if (w >= cur) this.global.set(`${w}|${r.key}`, r.count);
+        }
+      } catch {
+        // DB unavailable: keep counting locally (fail open on the shared part only).
+        for (const [k, c] of entries) this.local.set(k, (this.local.get(k) ?? 0) + c);
+      }
+      if (++this.sweeps % 60 === 0) await asSystem(() => this.db.query(`DELETE FROM rate_counters WHERE window_start < now() - interval '10 minutes'`)).catch(() => undefined);
+    })().finally(() => { this.flushing = undefined; });
+    return this.flushing;
+  }
+}

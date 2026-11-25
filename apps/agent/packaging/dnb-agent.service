@@ -1,0 +1,28 @@
+# systemd unit (Linux). Install: copy to /etc/systemd/system/, then
+#   sudo dnb-agent enroll --url https://access.example.com --code <code from the portal>
+#   sudo systemctl enable --now dnb-agent
+# Runs as root so it can read firewall rules and DMI serials; it only READS system state.
+[Unit]
+Description=Do Not Believe device agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=DNB_AGENT_STATE_DIR=/var/lib/dnb-agent
+ExecStart=/usr/bin/env dnb-agent run --interval 300
+Restart=on-failure
+RestartSec=30
+# Hardening: read-only system, private state directory, no new privileges.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+StateDirectory=dnb-agent
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

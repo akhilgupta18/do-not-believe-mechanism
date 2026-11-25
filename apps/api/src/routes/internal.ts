@@ -1,0 +1,74 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { WebSocket } from 'ws';
+import { verifyInternal } from '../services/cluster.ts';
+import { waitForSocket } from '../services/streams.ts';
+import { EventEmitter } from 'node:events';
+import { TunnelTimeoutError, type TunnelJob } from '../services/tunnel.ts';
+
+/**
+ * Replica-to-replica endpoints (multi-replica mode). HMAC-authenticated, never routed by the
+ * ingress (see infra/kubernetes/control-plane.yaml), and they only ever act on THIS replica's
+ * locally attached connectors (localOnly), so forwarding cannot loop.
+ */
+export default async function internalRoutes(app: FastifyInstance) {
+  const { hub, streams, cluster } = app.deps;
+  // Single use: a captured internal call can't be replayed inside its 60 s window (e.g. to repeat a
+  // signed upstream write).
+  const seen = new Map<string, number>();
+  const deny = (req: FastifyRequest, body: string) => {
+    if (!verifyInternal(cluster.key, req.method, req.url, body, req.headers as Record<string, unknown>)) return true;
+    // Keyed on the signed per-call nonce (two legitimate identical calls in one second differ by nonce).
+    const nonce = String(req.headers['x-dnb-internal-nonce']); const now = Date.now();
+    if (now >= nextSweep) { for (const [k, exp] of seen) if (exp < now) seen.delete(k); nextSweep = now + 10_000; }
+    if (seen.has(nonce)) return true;
+    seen.set(nonce, now + 2 * 60_000);
+    return false;
+  };
+  let nextSweep = 0;
+
+  await app.register(async (internal) => {
+    // Cheap check BEFORE the (large) body is read: no fresh signed timestamp, no parsing.
+    internal.addHook('onRequest', async (req, reply) => {
+      // Replica-to-replica calls go pod to pod. Anything that came through the ingress (which always
+      // adds X-Forwarded-For) is refused, even if the ingress's own block for /internal/ is missing.
+      if (req.headers['x-forwarded-for'] !== undefined) return reply.status(404).send({ error: 'not found' });
+      const ts = String(req.headers['x-dnb-internal-ts'] ?? '');
+      if (!/^\d{9,11}$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > 60 || typeof req.headers['x-dnb-internal-sig'] !== 'string') return reply.status(401).send({ error: 'unauthorized' });
+    });
+    internal.addContentTypeParser('application/json', { parseAs: 'string', bodyLimit: 16 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+
+    internal.post('/internal/v1/dispatch', async (req, reply) => {
+      const raw = typeof req.body === 'string' ? req.body : '';
+      if (deny(req, raw)) return reply.status(401).send({ error: 'unauthorized' });
+      const { groupId, job, timeoutMs } = JSON.parse(raw) as { groupId: string; job: Omit<TunnelJob, 'id'>; timeoutMs: number };
+      try { return await hub.dispatch(groupId, job as never, Math.min(30_000, timeoutMs), { localOnly: true }); }
+      catch (e) { return reply.status(e instanceof TunnelTimeoutError ? 504 : 502).send({ error: (e as Error).message }); }
+    });
+
+    internal.get('/internal/v1/stream', { websocket: true }, async (socket: WebSocket, req) => {
+      if (deny(req, '')) { socket.close(4401, 'unauthorized'); return; }
+      const early: Buffer[] = [];
+      socket.on('message', (d: Buffer) => early.push(d));
+      const q = req.query as Record<string, string>;
+      let stream;
+      try { stream = await streams.open(q.group!, q.app!, q.host!, Number(q.port), { localOnly: true }); }
+      catch (e) { socket.close(4503, (e as Error).message.slice(0, 120)); return; }
+      // Wire synchronously (no await between open and listeners): see routes/tunnel.ts.
+      socket.removeAllListeners('message');
+      for (const d of early) stream.write(d);
+      // Backpressure both ways: a slow connector stream pauses this relay socket; a slow peer replica
+      // pauses the connector stream (bounded memory on both replicas).
+      socket.on('message', (d: Buffer) => { if (!stream.write(d)) { socket.pause(); stream.once('drain', () => socket.resume()); } });
+      const relayDrain = new EventEmitter();
+      relayDrain.on('drain', () => stream.resume());
+      stream.on('data', (d: Buffer) => {
+        if (socket.readyState !== socket.OPEN) return;
+        socket.send(d);
+        if (socket.bufferedAmount >= 4 * 1024 * 1024) { stream.pause(); waitForSocket(socket, relayDrain); }
+      });
+      stream.on('close', (why?: string) => { if (socket.readyState === socket.OPEN) socket.close(1000, (why ?? 'closed').slice(0, 120)); });
+      socket.on('close', () => stream.end());
+      socket.send('opened');
+    });
+  });
+}

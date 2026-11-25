@@ -1,4 +1,4 @@
-import type { Sensitivity } from '@zt/shared';
+import type { Sensitivity } from '@dnb/shared';
 import type { Policy, PolicyConditions } from './types.ts';
 
 /**
@@ -27,15 +27,20 @@ export interface ParseResult {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-function resolve(names: string[], refs: NamedRef[]): { found: NamedRef[]; missing: string[] } {
-  const found: NamedRef[] = []; const missing: string[] = [];
+function resolve(names: string[], refs: NamedRef[]): { found: NamedRef[]; missing: string[]; partial: string[] } {
+  const found: NamedRef[] = []; const missing: string[] = []; const partial: string[] = [];
   for (const raw of names) {
     const n = norm(raw).replace(/^the /, '').replace(/ (group|team|app|application)s?$/, '');
     if (!n) continue;
-    const hit = refs.find((r) => norm(r.name) === n) ?? refs.find((r) => norm(r.name).startsWith(n) || n.startsWith(norm(r.name)));
+    // Exact name, or an UNAMBIGUOUS abbreviation of one ("Payr" → Payroll). Never a longer phrase that
+    // merely starts with a known name ("Engineering Contractors" is not "Engineering").
+    const exact = refs.find((r) => norm(r.name) === n);
+    const prefix = exact ? [] : refs.filter((r) => norm(r.name).startsWith(n));
+    const hit = exact ?? (prefix.length === 1 ? prefix[0] : undefined);
+    if (hit && !exact) partial.push(`"${raw.trim()}" → ${hit.name}`);
     if (hit) { if (!found.includes(hit)) found.push(hit); } else missing.push(raw.trim());
   }
-  return { found, missing };
+  return { found, missing, partial };
 }
 
 const splitList = (s: string) => s.split(/\s*(?:,|\band\b|&)\s*/i).map((x) => x.trim()).filter(Boolean);
@@ -64,8 +69,9 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
     const parts = splitList(subjText);
     const g = resolve(parts, refs.groups);
     const leftover = g.missing;
-    const u = refs.users ? resolve(leftover, refs.users) : { found: [], missing: leftover };
+    const u = refs.users ? resolve(leftover, refs.users) : { found: [], missing: leftover, partial: [] };
     if (g.found.length) { subjects.groups = g.found.map((x) => x.id); understood.push(`Who: ${g.found.map((x) => x.name).join(', ')}`); }
+    for (const x of g.partial) understood.push(`Matched ${x} (check this is the group you meant)`);
     if (u.found.length) { subjects.users = u.found.map((x) => x.id); understood.push(`Users: ${u.found.map((x) => x.name).join(', ')}`); }
     for (const x of u.missing) warnings.push(`Unknown group or user "${x}".`);
   }
@@ -80,6 +86,7 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
     const a = resolve(splitList(appTxt), refs.apps);
     if (a.found.length) { targets.applications = a.found.map((x) => x.id); understood.push(`Apps: ${a.found.map((x) => x.name).join(', ')}`); }
     for (const x of a.missing) warnings.push(`Unknown application "${x}".`);
+    for (const x of a.partial) understood.push(`Matched ${x} (check this is the app you meant)`);
   }
 
   // Conditions
@@ -90,8 +97,14 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
   else if (/registered/.test(qualifiers)) { conditions.device = 'registered'; understood.push('Device: registered'); }
   if (/phishing[- ]resistant|security key|passkey|webauthn|fido/.test(qualifiers)) { conditions.minAuthStrength = 'phishing_resistant'; understood.push('Sign-in: phishing-resistant MFA'); }
   else if (/\bmfa\b|multi[- ]factor|2fa/.test(qualifiers)) { conditions.minAuthStrength = 'mfa'; understood.push('Sign-in: MFA'); }
-  const cc = /from\s+((?:[A-Z]{2})(?:\s*(?:,|and)\s*[A-Z]{2})*)\b(?!\w)/.exec(rest);
-  if (cc) { conditions.allowedCountries = splitList(cc[1]!).map((x) => x.toUpperCase()); understood.push(`Location: ${conditions.allowedCountries.join(', ')}`); }
+  const cc = /(except\s+)?from\s+((?:[A-Z]{2})(?:\s*(?:,|and)\s*[A-Z]{2})*)\b(?!\w)/.exec(rest);
+  if (cc) {
+    const list = splitList(cc[2]!).map((x) => x.toUpperCase());
+    // "Allow … from DE" = only from DE. "Allow … except from KP" and "Block … from KP" = never from KP
+    // (a deny's conditions are requirements, so the requirement is "not from KP").
+    if (cc[1] || effect === 'deny') { conditions.blockedCountries = list; understood.push(`Location: not from ${list.join(', ')}`); }
+    else { conditions.allowedCountries = list; understood.push(`Location: only from ${list.join(', ')}`); }
+  }
   if (/business hours|working hours|office hours/.test(qualifiers)) {
     conditions.timeWindow = { days: [1, 2, 3, 4, 5], startHour: 8, endHour: 18, timezone: 'UTC' };
     understood.push('Time: weekdays 08:00–18:00 UTC');
@@ -101,6 +114,13 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
   if (/browser isolation|isolated browser/.test(qualifiers)) { obligations.browserIsolation = true; understood.push('Access: isolated browser'); }
   const mode = /monitor mode|log[- ]only|dry[- ]run/.test(qualifiers) ? 'monitor' : 'enforce';
   if (mode === 'monitor') understood.push('Mode: monitor (log only)');
+  // Anything left over was NOT understood: say so instead of silently dropping it ("on weekdays only").
+  const leftover = qualifiers
+    .replace(/(except\s+)?from\s+[a-z]{2}(\s*(,|and)\s*[a-z]{2})*\b/g, ' ')
+    .replace(/phishing[- ]resistant|security keys?|passkeys?|webauthn|fido|\bmfa\b|multi[- ]factor|2fa|business hours|working hours|office hours|read[- ]only|browser isolation|isolated browser|monitor mode|log[- ]only|dry[- ]run|managed|healthy|compliant|registered/g, ' ')
+    .replace(/\b(from|with|during|using|on|and|or|the|a|an|in|devices?|posture|sign[- ]in|mode|access|only|their|its|via)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+  if (leftover) warnings.push(`Not understood: "${leftover}". Remove it or set it in the form below.`);
 
   const hasSubject = !!(subjects.everyone || subjects.groups?.length || subjects.users?.length);
   const hasTarget = !!(targets.all || targets.applications?.length || targets.sensitivities?.length);
@@ -114,9 +134,10 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
 }
 
 /** Structured → plain English. Used for policy cards and explanation previews. */
-export function describePolicy(p: Pick<Policy, 'effect' | 'subjects' | 'targets' | 'conditions' | 'obligations' | 'mode'>, refs: { groups: NamedRef[]; apps: NamedRef[]; users?: NamedRef[] }): string {
+export function describePolicy(p: Pick<Policy, 'effect' | 'subjects' | 'targets' | 'conditions' | 'obligations' | 'mode'>, refs: { groups: NamedRef[]; apps: NamedRef[]; users?: NamedRef[]; agents?: NamedRef[] }): string {
   const nm = (ids: string[] | undefined, list: NamedRef[] = []) => (ids ?? []).map((id) => list.find((x) => x.id === id)?.name ?? 'unknown').join(', ');
-  const who = p.subjects.everyone ? 'everyone' : [nm(p.subjects.groups, refs.groups), nm(p.subjects.users, refs.users)].filter(Boolean).join(', ') || p.subjects.roles?.join(', ') || 'nobody';
+  const agentWho = p.subjects.allAgents ? 'all agents' : p.subjects.agents?.length ? `agent${p.subjects.agents.length > 1 ? 's' : ''} ${nm(p.subjects.agents, refs.agents)}` : '';
+  const who = agentWho || (p.subjects.everyone ? 'everyone' : [nm(p.subjects.groups, refs.groups), nm(p.subjects.users, refs.users)].filter(Boolean).join(', ') || p.subjects.roles?.join(', ') || 'nobody');
   const what = p.targets.all ? 'all applications' : p.targets.sensitivities?.length ? `all ${p.targets.sensitivities.join('/')} sensitivity apps` : nm(p.targets.applications, refs.apps) || 'no applications';
   const c = p.conditions; const q: string[] = [];
   if (c.requireManagedDevice) q.push('from managed devices');
@@ -129,8 +150,20 @@ export function describePolicy(p: Pick<Policy, 'effect' | 'subjects' | 'targets'
   if (c.blockedCountries?.length) q.push(`except from ${c.blockedCountries.join(', ')}`);
   if (c.timeWindow) q.push(`between ${c.timeWindow.startHour}:00 and ${c.timeWindow.endHour}:00 ${c.timeWindow.timezone}`);
   if (c.maxRiskScore !== undefined) q.push(`when risk score ≤ ${c.maxRiskScore}`);
+  if (c.apiRules?.methods?.length) q.push(`using ${c.apiRules.methods.join('/')}`);
+  if (c.apiRules?.pathPrefixes?.length) q.push(`on ${c.apiRules.pathPrefixes.join(', ')}`);
+  if (c.sourceIpRanges?.length) q.push(`from ${c.sourceIpRanges.join(', ')}`);
+  if (c.delegatedOnly) q.push('only on behalf of a user who delegated access');
+  if (p.obligations?.requestsPerMinute) q.push(`(≤ ${p.obligations.requestsPerMinute} requests/min)`);
   if (p.obligations?.readOnly) q.push('(read-only)');
   if (p.obligations?.browserIsolation) q.push('(isolated browser)');
+  if (p.effect === 'deny' && agentWho) {
+    // Agent denies: API rules are the deny's scope; everything else is a requirement ("deny unless").
+    const scope = [c.apiRules?.methods?.length ? `using ${c.apiRules.methods.join('/')}` : '', c.apiRules?.pathPrefixes?.length ? `on ${c.apiRules.pathPrefixes.join(', ')}` : ''].filter(Boolean);
+    const reqs = q.filter((x) => !scope.includes(x));
+    const s = `Deny ${who} → ${what}${scope.length ? ` for calls ${scope.join(' ')}` : ''}${reqs.length ? `, unless all requirements are met: ${reqs.join(' ')}` : ''}.`;
+    return p.mode === 'monitor' ? `[Monitor only] ${s}` : s;
+  }
   const verb = p.effect === 'allow' ? 'Allow' : q.length ? 'Deny, unless all requirements are met:' : 'Deny';
   const s = p.effect === 'allow' ? `${verb} ${who} to access ${what}${q.length ? ' ' + q.join(' ') : ''}.`
     : `${verb} ${who} → ${what}${q.length ? ' ' + q.join(' ') : ''}.`;

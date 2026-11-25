@@ -1,13 +1,24 @@
 import type { AppDeps } from '../app.ts';
+import { anchorChains, auditStreamSweep } from './auditStream.ts';
+import { ensureAuditPartitions } from '../db/auditRetention.ts';
 
 /**
  * Background worker loop (single-process). In a multi-replica deployment, run exactly one
  * worker via leader election or a dedicated `worker` deployment (see docs/deployment.md).
  */
 export function startJobs(d: AppDeps): () => void {
+  // Audit partitions: at startup too (pods that restart more often than every 6 h must still create
+  // upcoming months), then every 6 hours. Leased so only one replica does it.
+  const partitions = () => d.cluster.lease('audit-partitions', 3000).then((mine) => (mine ? ensureAuditPartitions(d.db) : undefined)).catch((e) => console.error('audit partition maintenance failed', e));
+  void partitions();
   const timers = [
     setInterval(() => void connectorHealthSweep(d).catch((e) => console.error('connector sweep failed', e)), 10_000),
+    setInterval(() => void kickRevokedStreams(d).catch((e) => console.error('stream revalidation failed', e)), 10_000),
     setInterval(() => void sessionSweep(d).catch((e) => console.error('session sweep failed', e)), 30_000),
+    setInterval(() => void auditStreamSweep(d).catch((e) => console.error('audit stream failed', e)), 5_000),
+    setInterval(() => void partitions(), 6 * 3600_000),
+    setInterval(() => void d.cluster.lease('key-sweep', 240).then((mine) => (mine ? d.keys.sweepRetired() : undefined)).catch((e) => console.error('key sweep failed', e)), 5 * 60_000),
+    setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.max(1, d.config.anchorMinutes) * 60_000),
   ];
   void connectorHealthSweep(d).catch(() => undefined);
   return () => timers.forEach(clearInterval);
@@ -38,4 +49,14 @@ export async function sessionSweep(d: AppDeps): Promise<void> {
                      WHERE terminated_at IS NULL AND expires_at < now()`);
   const r = await d.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM access_sessions WHERE terminated_at IS NULL`);
   d.metrics.activeSessions.set(r?.n ?? 0);
+}
+
+/** Revocation may happen on another replica: drop local stream channels of revoked connectors. */
+export async function kickRevokedStreams(d: AppDeps): Promise<number> {
+  const local = d.streams.local();
+  if (!local.length) return 0;
+  const live = new Set((await d.db.query<{ id: string }>(`SELECT id FROM connectors WHERE id = ANY($1::text[]) AND deleted_at IS NULL AND secret_hash IS NOT NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [local.map((c) => c.connectorId)])).map((r) => r.id));
+  let n = 0;
+  for (const c of local) if (!live.has(c.connectorId) && d.streams.kick(c.connectorId)) n++;
+  return n;
 }

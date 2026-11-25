@@ -1,0 +1,122 @@
+import type { FastifyInstance } from 'fastify';
+import formbody from '@fastify/formbody';
+import { z } from 'zod';
+import { hasPermission } from '@dnb/shared';
+import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
+import { AppError, notFound } from '../lib/errors.ts';
+import { requirePerm, route } from '../lib/http.ts';
+import { resolveFederatedUser, ssoErrorCode } from '../services/federation.ts';
+import { acsUrl, attr, DbCacheProvider, parseIdpMetadata, samlAuthStrength, samlFor, spEntityId, type SamlIdpRow } from '../services/saml.ts';
+import { createUserSession } from './auth.ts';
+
+/** Redirect targets for federated sign-in land on the console origin. */
+export const toConsole = (webOrigin: string, path: string) => (path.startsWith('/') ? `${webOrigin.replace(/\/$/, '')}${path}` : path);
+
+export default async function samlRoutes(app: FastifyInstance) {
+  const { db, audit, config, metrics } = app.deps;
+  const load = (id: string) => db.one<SamlIdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND kind = 'saml' AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [id]);
+
+  // ---- SP metadata (give this URL or file to the IdP) -----------------------------------------
+  route(app, { method: 'GET', url: '/api/auth/saml/:id/metadata', summary: 'SAML service provider metadata for this IdP connection', tag: 'Auth', auth: 'none' }, async (req, reply) => {
+    const idp = await load(req.params.id!);
+    if (!idp) throw notFound('SAML identity provider');
+    const xml = `<?xml version="1.0"?>
+<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="${spEntityId(config, idp.id)}">
+  <SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol" AuthnRequestsSigned="false" WantAssertionsSigned="true">
+    <NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified</NameIDFormat>
+    <AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="${acsUrl(config)}" index="1"/>
+  </SPSSODescriptor>
+</EntityDescriptor>`;
+    return reply.type('application/samlmetadata+xml').send(xml);
+  });
+
+  // ---- Wizard helper: parse IdP metadata ------------------------------------------------------
+  route(app, { method: 'POST', url: '/api/identity-providers/saml/parse-metadata', summary: 'Extract SSO URL, entity ID and certificate from IdP metadata XML', tag: 'Identity', permission: 'idp:write', body: z.object({ xml: z.string().min(50).max(200_000) }) }, async (req, _r, { body }) => {
+    requirePerm(req, 'idp:write');
+    const m = parseIdpMetadata(body.xml);
+    return { ssoUrl: m.ssoUrl, entityId: m.entityId, cert: m.certs.map((c) => `-----BEGIN CERTIFICATE-----\n${c.match(/.{1,64}/g)!.join('\n')}\n-----END CERTIFICATE-----`).join('\n') };
+  });
+
+  // ---- Start (SP-initiated) ---------------------------------------------------------------------
+  route(app, { method: 'GET', url: '/api/auth/saml/:id/start', summary: 'Begin SAML sign-in (redirects to the IdP)', tag: 'Auth', auth: 'none' }, async (req, reply) => {
+    const idp = await load(req.params.id!);
+    if (!idp) throw notFound('SAML identity provider');
+    const test = (req.query as Record<string, string>).test === '1';
+    if (test && !(req.auth?.state === 'active' && hasPermission(req.auth.roles, 'idp:write') && req.auth.tenantId === idp.tenant_id)) throw new AppError('FORBIDDEN', 'Only identity administrators can run a test login.');
+    if (!idp.enabled && !test) throw new AppError('NOT_FOUND', 'This sign-in option is not enabled.');
+    const cache = new DbCacheProvider(db);
+    cache.pendingMeta = { idpId: idp.id, test };
+    const url = await samlFor(db, config, idp, cache).getAuthorizeUrlAsync(idp.id, undefined, {});
+    return reply.redirect(url);
+  });
+
+  // ---- Assertion consumer service ----------------------------------------------------------------
+  await app.register(async (acs) => {
+    await acs.register(formbody, { bodyLimit: 512 * 1024 });
+    route(acs, {
+      method: 'POST', url: '/api/auth/saml/acs', summary: 'SAML assertion consumer service (HTTP-POST binding)', tag: 'Auth', auth: 'none',
+      rateLimit: { max: config.env === 'test' ? 1000 : 30, timeWindow: '1 minute' },
+      body: z.object({ SAMLResponse: z.string().min(20).max(400_000), RelayState: z.string().max(80).optional() }),
+    }, async (req, reply, { body }) => {
+      const fail = (msg: string) => reply.redirect(toConsole(config.webOrigin, `/login?error=${ssoErrorCode(msg)}`));
+      const idpId = body.RelayState ?? '';
+      const idp = /^idp_[0-9a-f]{32}$/.test(idpId) ? await load(idpId) : undefined;
+      if (!idp) return fail('Unknown sign-in request. Start again from the sign-in page.');
+      const cache = new DbCacheProvider(db);
+      let profile;
+      try {
+        ({ profile } = await samlFor(db, config, idp, cache).validatePostResponseAsync({ SAMLResponse: body.SAMLResponse }));
+      } catch (e) {
+        const msg = (e as Error).message;
+        metrics.failedLogins.inc({ reason: 'saml' });
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: cache.consumedMeta?.test ? 'idp.test_login' : 'auth.login', result: 'failure', reason: `SAML response rejected: ${msg}`, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+        if (cache.consumedMeta?.test) {
+          await db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify({ ok: false, error: msg })]);
+          return reply.redirect(toConsole(config.webOrigin, `/admin/identity-providers/${idp.id}?test=failed`));
+        }
+        return fail('Your identity provider\'s response could not be verified. Contact your administrator.');
+      }
+      const meta = cache.consumedMeta ?? {};
+      if (!profile || meta.idpId !== idp.id) return fail('Sign-in request mismatch. Start again from the sign-in page.');
+      if (!cache.consumed) {
+        // A concurrent request answered the same AuthnRequest first: this one is a replay.
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: 'auth.login', result: 'failure', reason: 'SAML response replayed concurrently (InResponseTo already consumed)', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+        return fail('Sign-in request expired. Start again from the sign-in page.');
+      }
+      const m = idp.claim_mappings ?? {};
+      const emailRaw = attr(profile, m.email === 'email' ? 'email' : m.email) ?? profile.email ?? profile.mail ?? profile.nameID;
+      const email = String(Array.isArray(emailRaw) ? emailRaw[0] : emailRaw ?? '').trim().toLowerCase();
+      const nameRaw = attr(profile, m.name === 'name' ? 'displayName' : m.name) ?? (profile as Record<string, unknown>).displayName;
+      const name = String(Array.isArray(nameRaw) ? nameRaw[0] : nameRaw ?? email);
+      const groupsRaw = attr(profile, m.groups ?? 'groups');
+      const extGroups = (Array.isArray(groupsRaw) ? groupsRaw : groupsRaw ? [groupsRaw] : []).map(String);
+      const strength = samlAuthStrength(profile, m.mfa === 'amr' ? undefined : m.mfa);
+      const mapped = idp.group_mappings.filter((g) => extGroups.includes(g.claim)).map((g) => g.groupId);
+      if (!profile.nameID) return fail('The SAML assertion has no NameID.');
+      if (meta.test) {
+        const result = { ok: !!email.includes('@'), nameID: profile.nameID, email, name, groups: extGroups, mappedGroups: mapped, authStrength: strength, ...(email.includes('@') ? {} : { error: `No email found — map the email attribute (currently "${m.email ?? 'email'}").` }) };
+        await db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify(result)]);
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'idp-test' }, action: 'idp.test_login', result: result.ok ? 'success' : 'failure', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id, details: result });
+        return reply.redirect(toConsole(config.webOrigin, `/admin/identity-providers/${idp.id}?test=${result.ok ? 'success' : 'failed'}`));
+      }
+      if (!idp.enabled) return fail('This sign-in option is not enabled.');
+      if (!email.includes('@')) return fail('Your identity provider did not send an email address.');
+      let user;
+      try {
+        user = await resolveFederatedUser(app.deps, { idp, subject: String(profile.nameID), email, name, emailVerified: idp.trust_email_for_linking, mappedGroups: mapped, allowNewUnverified: true });
+      } catch (e) {
+        const msg = e instanceof AppError ? e.message : 'Sign-in failed.';
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: 'auth.login', result: 'failure', reason: msg, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id, details: { email } });
+        return fail(msg);
+      }
+      if (user.status !== 'active') return fail('Your account is disabled.');
+      const s = await createUserSession(db, { tenantId: idp.tenant_id, userId: user.id, authStrength: strength, state: 'active', ip: req.clientIp, ua: req.headers['user-agent'], ttlMinutes: config.sessionTtlMinutes });
+      reply.setCookie(SESSION_COOKIE, s.token, sessionCookieOpts(config, config.sessionTtlMinutes * 60));
+      setCsrfCookie(reply, config);
+      await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
+      metrics.logins.inc({ method: 'saml' });
+      await audit.record({ tenantId: idp.tenant_id, actor: { type: 'user', id: user.id, label: email }, action: 'auth.login', result: 'success', target: { type: 'user', id: user.id, label: email }, sourceIp: req.clientIp, requestId: req.id, details: { method: 'saml', idp: idp.name, authStrength: strength, groups: mapped } });
+      return reply.redirect(toConsole(config.webOrigin, '/'));
+    });
+  });
+}

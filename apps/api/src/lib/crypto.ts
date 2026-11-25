@@ -7,8 +7,8 @@ const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 /** Random identifier with a type prefix, e.g. usr_3f9a... (128 bits). */
 export const newId = (prefix: string) => `${prefix}_${randomBytes(16).toString('hex')}`;
 /** Opaque bearer token (256 bits), URL safe. */
-export const newToken = (prefix = 'zt') => `${prefix}_${randomBytes(32).toString('base64url')}`;
-export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+export const newToken = (prefix = 'dnb') => `${prefix}_${randomBytes(32).toString('base64url')}`;
+export const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 
 export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a), bb = Buffer.from(b);
@@ -74,7 +74,12 @@ export function totp(secret: string, at = Date.now(), step = 30): string {
   const code = ((h.readUInt32BE(off) & 0x7fffffff) % 1_000_000).toString().padStart(6, '0');
   return code;
 }
-export function verifyTotp(secret: string, code: string, at = Date.now()): boolean {
-  if (!/^\d{6}$/.test(code)) return false;
-  return [-1, 0, 1].some((w) => safeEqual(totp(secret, at + w * 30_000), code));
+/** Returns the matched 30s time step (for replay protection), or null. Accepts ±1 step of drift. */
+export function verifyTotp(secret: string, code: string, at = Date.now()): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
+  for (const w of [-1, 0, 1]) {
+    const t = at + w * 30_000;
+    if (safeEqual(totp(secret, t), code)) return Math.floor(t / 30_000);
+  }
+  return null;
 }

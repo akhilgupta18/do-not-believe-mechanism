@@ -5,7 +5,7 @@ export type AuditResult = 'success' | 'failure' | 'denied' | 'info';
 
 export interface AuditInput {
   tenantId: string;
-  actor: { type: 'user' | 'connector' | 'system' | 'device'; id?: string | null; label?: string | null };
+  actor: { type: 'user' | 'connector' | 'system' | 'device' | 'agent'; id?: string | null; label?: string | null };
   action: string;                // dotted verb: auth.login, access.denied, policy.updated, ...
   target?: { type: string; id?: string | null; label?: string | null };
   result: AuditResult;
@@ -42,7 +42,7 @@ export function canonical(v: unknown): string {
   return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as any)[k])}`).join(',')}}`;
 }
 
-function hashOf(prev: string, e: Omit<AuditRow, 'seq' | 'hash' | 'prev_hash'>): string {
+export function hashOf(prev: string, e: Omit<AuditRow, 'seq' | 'hash' | 'prev_hash'>): string {
   const iso = new Date(e.occurred_at).toISOString();
   return sha256(prev + canonical({ ...e, occurred_at: iso }));
 }
@@ -65,7 +65,9 @@ export class AuditLog {
     await db.tx(async (t) => {
       // Serialise writers per tenant so the hash chain is linear.
       await t.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`audit:${e.tenantId}`]);
-      const last = await t.one<{ hash: string }>('SELECT hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [e.tenantId]);
+      // After retention archived older months, the chain continues from the checkpoint hash.
+      const last = await t.one<{ hash: string }>('SELECT hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [e.tenantId])
+        ?? await t.one<{ hash: string }>('SELECT hash FROM audit_checkpoints WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [e.tenantId]);
       const prev = last?.hash ?? GENESIS;
       const row = {
         id, tenant_id: e.tenantId, occurred_at: new Date().toISOString(), actor_type: e.actor.type, actor_id: e.actor.id ?? null,
@@ -87,15 +89,26 @@ export class AuditLog {
     return id;
   }
 
-  /** Walk the chain and report the first broken link, if any. */
-  async verify(tenantId: string): Promise<{ ok: boolean; checked: number; brokenAt?: string }> {
-    const rows = await this.db.query<AuditRow>('SELECT * FROM audit_events WHERE tenant_id = $1 ORDER BY seq ASC', [tenantId]);
-    let prev = GENESIS;
-    for (const r of rows) {
-      const { seq: _s, hash, prev_hash, ...rest } = r;
-      if (prev_hash !== prev || hashOf(prev, rest) !== hash) return { ok: false, checked: rows.length, brokenAt: r.id };
-      prev = hash;
+  /**
+   * Walk the chain (in batches: constant memory for any history size) from genesis, or from the latest
+   * retention checkpoint when older months were archived; report the first broken link, if any.
+   */
+  async verify(tenantId: string, batch = 5000): Promise<{ ok: boolean; checked: number; brokenAt?: string; from?: 'genesis' | 'checkpoint' }> {
+    const cp = await this.db.one<{ seq: string; hash: string }>('SELECT seq, hash FROM audit_checkpoints WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId]);
+    let prev = cp?.hash ?? GENESIS;
+    let after = cp ? String(cp.seq) : '0';
+    let checked = 0;
+    for (;;) {
+      const rows = await this.db.query<AuditRow>('SELECT * FROM audit_events WHERE tenant_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3', [tenantId, after, batch]);
+      for (const r of rows) {
+        const { seq: _s, hash, prev_hash, ...rest } = r;
+        checked++;
+        if (prev_hash !== prev || hashOf(prev, rest) !== hash) return { ok: false, checked, brokenAt: r.id, from: cp ? 'checkpoint' : 'genesis' };
+        prev = hash;
+      }
+      if (rows.length < batch) break;
+      after = String(rows.at(-1)!.seq);
     }
-    return { ok: true, checked: rows.length };
+    return { ok: true, checked, from: cp ? 'checkpoint' : 'genesis' };
   }
 }

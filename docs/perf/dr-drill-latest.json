@@ -1,0 +1,30 @@
+{
+  "date": "2026-11-24T22:49:53.426Z",
+  "before": {
+    "tenants": 2,
+    "users": 7,
+    "groups": 5,
+    "applications": 8,
+    "policies": 7,
+    "devices": 5,
+    "access_sessions": 0,
+    "audit_events": 38,
+    "data_keys": 2,
+    "agents": 1
+  },
+  "backup": {
+    "seconds": 0.08,
+    "bytes": 189602
+  },
+  "restore": {
+    "seconds": 0.15
+  },
+  "verified": {
+    "rowCounts": true,
+    "auditChains": 2,
+    "signInWithMfa": true,
+    "secretsDecrypt": true,
+    "backupAloneUseless": true
+  },
+  "kekProvider": "local"
+}

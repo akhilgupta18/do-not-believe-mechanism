@@ -1,0 +1,103 @@
+# Plain manifests for the control plane (the Helm chart in infra/helm/dnb-platform renders the same objects).
+# Secrets are referenced, never inlined: create `dnb-control-plane` from your secret manager (External Secrets / Vault / SOPS).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: do-not-believe
+  labels: { pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dnb-api, namespace: do-not-believe }
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dnb-api, namespace: do-not-believe, labels: { app: dnb-api } }
+spec:
+  # Multi-replica: replicas forward connector work to each other (docs/architecture.md §Scaling).
+  replicas: 2
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector: { matchLabels: { app: dnb-api } }
+  template:
+    metadata:
+      labels: { app: dnb-api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: /metrics }
+    spec:
+      serviceAccountName: dnb-api
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: ghcr.io/your-org/dnb-api:0.1.0
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PUBLIC_URL, value: "https://access.example.com" }
+            - { name: WEB_ORIGIN, value: "https://access.example.com" }
+            - { name: DNB_APPS_DOMAIN, value: "apps.example.com" }     # wildcard DNS + TLS: *.apps.example.com
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: DNB_INTERNAL_URL, value: "http://$(POD_IP):8080" } # how other replicas reach this one
+            - { name: TRUST_PROXY, value: "true" }
+            # - { name: DNB_GEO_HEADER, value: "cf-ipcountry" }       # only if your edge sets AND overwrites it
+            - { name: LOG_LEVEL, value: info }
+          envFrom: [{ secretRef: { name: dnb-control-plane } }]   # DATABASE_URL, DNB_ENCRYPTION_KEY, DNB_BOOTSTRAP_ADMIN_EMAIL
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }, { name: data, mountPath: /app/.data }]
+      volumes: [{ name: tmp, emptyDir: {} }, { name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  selector: { app: dnb-api }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dnb-api
+  namespace: do-not-believe
+  annotations:
+    # Long-polls from connectors need a generous read timeout.
+    # Long-lived WebSockets: connector stream channels and dnb TCP tunnels.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # /metrics is for in-cluster scraping only.
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location = /metrics { deny all; return 404; }
+      location ^~ /internal/ { deny all; return 404; }   # replica-to-replica only (also HMAC-authenticated)
+spec:
+  ingressClassName: nginx
+  tls: [{ hosts: [access.example.com, "*.apps.example.com"], secretName: dnb-tls }]
+  rules:
+    - host: access.example.com
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: dnb-api, port: { name: http } } } }] }
+    # Every published web app is served from its own origin, isolated from the console.
+    - host: "*.apps.example.com"
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: dnb-api, port: { name: http } } } }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  podSelector: { matchLabels: { app: dnb-api } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } } }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } } }]
+      ports: [{ port: 8080 }]
+    - from: [{ podSelector: { matchLabels: { app: dnb-api } } }]   # replica-to-replica forwarding
+      ports: [{ port: 8080 }]
+  egress:
+    - to: [{ namespaceSelector: {} }]                 # Postgres / DNS inside the cluster
+      ports: [{ port: 5432 }, { port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ podSelector: { matchLabels: { app: dnb-api } } }]     # replica-to-replica forwarding
+      ports: [{ port: 8080 }]
+    - ports: [{ port: 443 }]                           # OIDC discovery/JWKS/token endpoints
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec: { minAvailable: 1, selector: { matchLabels: { app: dnb-api } } }

@@ -1,0 +1,84 @@
+import { useState, type FormEvent } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { http } from '../lib/api';
+import { useApiQuery } from '../lib/hooks';
+import { timeAgo } from '../lib/format';
+import { Badge, Button, Card, CardBody, CardHeader, CodeBlock, ConfirmDialog, Field, Input, Modal, SecretField, Select, Skeleton, useToast } from './ui';
+import { ErrorBanner, Notice } from './common';
+
+interface Integration { id: string; name: string; kind: 'mdm' | 'edr' | 'generic'; enabled: boolean; last_event_at: string | null; events_total: number; webhookUrl: string }
+const KIND: Record<Integration['kind'], string> = { mdm: 'MDM (compliance)', edr: 'EDR (alerts & status)', generic: 'Generic' };
+
+const SAMPLE = `# Sign: X-DNB-Signature = v1=HMAC_SHA256(secret, "<unix-ts>.<raw body>")
+BODY='{"events":[{"type":"device.compliance","device":{"serialNumber":"C02XYZ123"},"compliant":true,"managed":true}]}'
+TS=$(date +%s)
+SIG="v1=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')"
+curl -X POST "$WEBHOOK_URL" -H 'content-type: application/json' \\
+  -H "x-dnb-timestamp: $TS" -H "x-dnb-signature: $SIG" -d "$BODY"`;
+
+/** Devices → MDM / EDR signal integrations. */
+export function IntegrationsCard({ canWrite }: { canWrite: boolean }) {
+  const toast = useToast();
+  const q = useApiQuery<{ items: Integration[] }>('/api/integrations');
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ name: '', kind: 'mdm' as Integration['kind'] });
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<{ webhookUrl: string; secret: string; allowedEvents: string[] } | null>(null);
+  const [removing, setRemoving] = useState<Integration | null>(null);
+
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    setBusy(true);
+    try { setCreated(await http.post('/api/integrations', { name: form.name.trim(), kind: form.kind })); setAdding(false); setForm({ name: '', kind: 'mdm' }); await q.reload(); }
+    catch (err) { toast.error(err); } finally { setBusy(false); }
+  };
+
+  return (
+    <Card>
+      <CardHeader title="MDM & EDR integrations"
+        description="Let Intune, Jamf, CrowdStrike, Defender and others push device compliance and threat alerts. MDM verdicts are the authoritative 'managed' attestation; EDR alerts become risk signals that immediately restrict access."
+        actions={canWrite && <Button size="sm" variant="secondary" onClick={() => setAdding(true)} icon={<Plus className="h-4 w-4" aria-hidden />}>Add integration</Button>} />
+      <CardBody>
+        {q.error ? <ErrorBanner error={q.error} onRetry={q.reload} /> : !q.data ? <Skeleton className="h-16" /> : q.data.items.length === 0 ? (
+          <p className="text-sm text-slate-500">No integrations yet. Without one, device facts come only from the device agent.</p>
+        ) : (
+          <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+            {q.data.items.map((i) => (
+              <li key={i.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{i.name} <Badge>{KIND[i.kind]}</Badge> {i.last_event_at ? <Badge tone="success" dot>Receiving</Badge> : <Badge dot>No events yet</Badge>}</p>
+                  <p className="truncate font-mono text-xs text-slate-500">{i.webhookUrl}</p>
+                  <p className="text-xs text-slate-500">{i.events_total} event(s) applied{i.last_event_at ? ` · last ${timeAgo(i.last_event_at)}` : ''}</p>
+                </div>
+                {canWrite && <Button variant="ghost" size="sm" onClick={() => setRemoving(i)} icon={<Trash2 className="h-4 w-4" aria-hidden />}>Delete</Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardBody>
+
+      <Modal open={adding} onClose={() => setAdding(false)} size="sm" title="Add an integration" description="Each integration gets its own webhook URL and signing secret."
+        footer={<><Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button><Button type="submit" form="add-intg" loading={busy} disabled={!form.name.trim()}>Create</Button></>}>
+        <form id="add-intg" onSubmit={add} className="space-y-4">
+          <Field label="Name" required><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Intune" maxLength={80} autoFocus /></Field>
+          <Field label="Type" hint="Limits which events the integration may send."><Select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as Integration['kind'] })} options={Object.entries(KIND).map(([value, label]) => ({ value, label }))} /></Field>
+        </form>
+      </Modal>
+
+      <Modal open={!!created} onClose={() => setCreated(null)} size="lg" title="Integration created: copy the secret now" description="The secret is shown only once. Configure your MDM/EDR (or a small relay such as a Logic App or Lambda) to POST signed events."
+        footer={<Button onClick={() => setCreated(null)}>I've copied it</Button>}>
+        {created && <div className="space-y-4">
+          <div><p className="mb-1 text-sm font-medium text-slate-500">Webhook URL</p><SecretField value={created.webhookUrl} label="Webhook URL" /></div>
+          <div><p className="mb-1 text-sm font-medium text-slate-500">Signing secret</p><SecretField value={created.secret} label="Signing secret" /></div>
+          <Notice title="Allowed events">{created.allowedEvents.join(', ')}. Requests older than 5 minutes are rejected.</Notice>
+          <CodeBlock code={SAMPLE} label="Example (bash)" />
+        </div>}
+      </Modal>
+
+      <ConfirmDialog open={!!removing} onClose={() => setRemoving(null)} title={`Delete "${removing?.name}"?`} confirmLabel="Delete integration"
+        description="Its webhook stops working immediately. Device verdicts and risk signals it already sent are kept."
+        onConfirm={async () => { try { await http.del(`/api/integrations/${removing!.id}`); toast.success('Integration deleted'); await q.reload(); } catch (e) { toast.error(e); throw e; } }} />
+    </Card>
+  );
+}

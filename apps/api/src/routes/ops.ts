@@ -1,9 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { buildOpenApi, auditBase, requirePerm, route, can } from '../lib/http.ts';
+import { randomBytes } from 'node:crypto';
+import { safeEqual } from '../lib/crypto.ts';
+import { isInternalSource } from '../lib/ssrf.ts';
+import { buildOpenApi, auditBase, requirePerm, route, can, likeParam, safeName, safeText } from '../lib/http.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { getSettings } from '../services/tenant.ts';
+import { recomputeAllPostures } from '../services/posture.ts';
 
 /** Sessions, audit, risk signals, settings, overview dashboard, health/metrics/docs. */
 export default async function opsRoutes(app: FastifyInstance) {
@@ -20,18 +24,25 @@ export default async function opsRoutes(app: FastifyInstance) {
       return reply.status(503).send({ status: 'not_ready' });
     }
   });
-  route(app, { method: 'GET', url: '/metrics', summary: 'Prometheus metrics', tag: 'Health', auth: 'none' }, async (req, reply) => {
-    // Scrape from inside the cluster; block at the ingress in production (see docs/operations.md).
+  route(app, { method: 'GET', url: '/metrics', summary: 'Prometheus metrics (bearer DNB_METRICS_TOKEN, or private-network sources only)', tag: 'Health', auth: 'none' }, async (req, reply) => {
+    // Metrics reveal routes, denial reasons and volumes. Require the scrape token when configured;
+    // otherwise only answer private/loopback sources (in-cluster Prometheus), never the internet.
+    const token = process.env.DNB_METRICS_TOKEN;
+    const auth = req.headers.authorization ?? '';
+    const allowed = token ? safeEqual(auth, `Bearer ${token}`) : isInternalSource(req.ip);
+    if (!allowed) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
     reply.type(metrics.registry.contentType);
     return metrics.registry.metrics();
   });
   route(app, { method: 'GET', url: '/api/openapi.json', summary: 'OpenAPI 3 document', tag: 'Health', auth: 'none' }, async () => buildOpenApi(config.publicUrl));
   route(app, { method: 'GET', url: '/api/docs', summary: 'Interactive API documentation', tag: 'Health', auth: 'none' }, async (_req, reply) => {
-    reply.type('text/html').header('content-security-policy', "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data: https://cdn.jsdelivr.net");
-    return `<!doctype html><html><head><meta charset="utf-8"><title>Zero Trust Platform API</title><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css"></head><body><div id="ui"></div>
-<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
-<script>SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#ui', withCredentials: true });</script></body></html>`;
+    // CDN assets are pinned with SRI; the one inline script is allowed by a per-response nonce (no 'unsafe-inline').
+    const nonce = randomBytes(16).toString('base64');
+    reply.type('text/html').header('content-security-policy', `default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'nonce-${nonce}'; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data: https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Do Not Believe Platform API</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css" integrity="sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn" crossorigin="anonymous"></head><body><div id="ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js" integrity="sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep" crossorigin="anonymous"></script>
+<script nonce="${nonce}">SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#ui', withCredentials: true });</script></body></html>`;
   });
 
   // ---- Access sessions (admin) ------------------------------------------------------------------
@@ -78,8 +89,8 @@ export default async function opsRoutes(app: FastifyInstance) {
           AND ($7::timestamptz IS NULL OR occurred_at >= $7) AND ($8::timestamptz IS NULL OR occurred_at <= $8) AND ($9::bigint IS NULL OR seq < $9)
           AND ($10::text[] IS NULL OR target_id = ANY($10))
         ORDER BY seq DESC LIMIT $11`,
-      [a.tenantId, query.action ? `${query.action.replace(/[%_]/g, '')}%` : null, query.result ?? null, query.actorId ?? null, query.targetId ?? null,
-       query.q ? `%${query.q.toLowerCase().replace(/[%_]/g, '')}%` : null, query.from ?? null, query.to ?? null, query.before ?? null, owned, query.limit]);
+      [a.tenantId, query.action ? `${query.action.replace(/[\\%_]/g, '\\$&')}%` : null, query.result ?? null, query.actorId ?? null, query.targetId ?? null,
+       likeParam(query.q), query.from ?? null, query.to ?? null, query.before ?? null, owned, query.limit]);
     const last = rows.at(-1);
     return { items: rows, nextCursor: rows.length === query.limit && last ? Number(last.seq) : null };
   });
@@ -102,7 +113,7 @@ export default async function opsRoutes(app: FastifyInstance) {
   });
   route(app, {
     method: 'POST', url: '/api/risk-signals', summary: 'Raise a risk signal (manual or from an integration)', tag: 'Risk', permission: 'risk:write',
-    body: z.object({ userId: z.string().max(64).optional(), deviceId: z.string().max(64).optional(), kind: z.string().regex(/^[a-z_]{2,40}$/), severity: z.enum(['low', 'medium', 'high', 'critical']), description: z.string().min(1).max(500), source: z.string().max(60).default('manual') })
+    body: z.object({ userId: z.string().max(64).optional(), deviceId: z.string().max(64).optional(), kind: z.string().regex(/^[a-z_]{2,40}$/), severity: z.enum(['low', 'medium', 'high', 'critical']), description: safeText(500).refine((v) => v.trim().length > 0, 'Required'), source: safeName(60).default('manual') })
       .refine((b) => b.userId || b.deviceId, 'A user or device is required'),
   }, async (req, reply, { body }) => {
     const a = requirePerm(req, 'risk:write');
@@ -126,25 +137,31 @@ export default async function opsRoutes(app: FastifyInstance) {
   route(app, { method: 'GET', url: '/api/settings', summary: 'Tenant settings (guardrails, posture profile, sign-in)', tag: 'Settings', permission: 'settings:read' }, async (req) => {
     const a = requirePerm(req, 'settings:read');
     const t = await db.one<{ name: string; slug: string }>(`SELECT name, slug FROM tenants WHERE id = $1`, [a.tenantId]);
-    return { tenant: t, settings: await getSettings(db, a.tenantId), session: { ttlMinutes: config.sessionTtlMinutes, idleMinutes: config.sessionIdleMinutes, accessSessionMinutes: config.accessSessionMinutes } };
+    return { tenant: t, settings: await getSettings(db, a.tenantId), mtlsConfigured: !!config.clientCertHeader, session: { ttlMinutes: config.sessionTtlMinutes, idleMinutes: config.sessionIdleMinutes, accessSessionMinutes: config.accessSessionMinutes } };
   });
   route(app, {
-    method: 'PATCH', url: '/api/settings', summary: 'Update tenant settings (super admin)', tag: 'Settings', permission: '*',
+    method: 'PATCH', url: '/api/settings', summary: 'Update tenant settings (super admin)', tag: 'Settings', permission: 'settings:write',
     body: z.object({
       enforceGuardrails: z.boolean().optional(), supportContact: z.string().max(120).optional(), localLoginEnabled: z.boolean().optional(),
-      posture: z.object({ requireManaged: z.boolean(), requireDiskEncryption: z.boolean(), requireEdr: z.boolean(), requireFirewall: z.boolean(), maxCheckinAgeMinutes: z.number().int().min(5).max(60 * 24 * 30), minOsVersions: z.record(z.string().regex(/^[0-9][0-9.]{0,20}$/)) }).partial().optional(),
+      posture: z.object({ requireManaged: z.boolean(), requireDiskEncryption: z.boolean(), requireEdr: z.boolean(), requireFirewall: z.boolean(), requireDeviceCertificate: z.boolean(), requireBrowserCertificate: z.boolean().optional(), maxCheckinAgeMinutes: z.number().int().min(5).max(60 * 24 * 30), minOsVersions: z.record(z.string(), z.string().regex(/^[0-9][0-9.]{0,20}$/)) }).partial().optional(),
     }).strict(),
   }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'settings:write');
     const before = await getSettings(db, a.tenantId);
     if (body.localLoginEnabled === false) {
-      const idp = await db.one(`SELECT 1 FROM identity_providers WHERE tenant_id = $1 AND enabled AND kind = 'oidc' AND deleted_at IS NULL`, [a.tenantId]);
+      const idp = await db.one(`SELECT 1 FROM identity_providers WHERE tenant_id = $1 AND enabled AND deleted_at IS NULL`, [a.tenantId]);
       if (!idp) throw new AppError('VALIDATION_FAILED', 'Enable and test an identity provider before disabling password sign-in, or you will lock everyone out.');
     }
+    if (body.posture?.requireBrowserCertificate && !config.clientCertHeader) {
+      throw new AppError('VALIDATION_FAILED', 'Browser certificates need mutual TLS at your ingress (set DNB_CLIENT_CERT_HEADER). Without it every app request would be refused.', { fields: [{ path: 'posture.requireBrowserCertificate', message: 'Ingress mTLS not configured' }] });
+    }
     const next = { ...before, ...body, posture: { ...before.posture, ...(body.posture ?? {}) } };
-    await db.query(`UPDATE tenants SET settings = $2, updated_at = now() WHERE id = $1`, [a.tenantId, JSON.stringify({ enforceGuardrails: next.enforceGuardrails, supportContact: next.supportContact, localLoginEnabled: next.localLoginEnabled, posture: next.posture })]);
+    // MERGE into the stored settings: other keys live there too (e.g. the agent kill switch, which a
+    // replace would silently lift).
+    await db.query(`UPDATE tenants SET settings = COALESCE(settings, '{}'::jsonb) || $2::jsonb, updated_at = now() WHERE id = $1`, [a.tenantId, JSON.stringify({ enforceGuardrails: next.enforceGuardrails, supportContact: next.supportContact, localLoginEnabled: next.localLoginEnabled, posture: next.posture })]);
     await audit.record({ ...auditBase(req), action: 'admin.setting_changed', result: 'success', target: { type: 'tenant', id: a.tenantId }, details: { changes: body, before: { enforceGuardrails: before.enforceGuardrails, localLoginEnabled: before.localLoginEnabled, posture: before.posture } } });
-    return { ok: true };
+    const devicesRechecked = body.posture ? await recomputeAllPostures(db, audit, metrics, a.tenantId, req.id) : 0;
+    return { ok: true, devicesRechecked };
   });
 
   // ---- Overview dashboard -----------------------------------------------------------------------

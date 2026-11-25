@@ -1,5 +1,5 @@
-import { evaluate, explain, type AccessAction, type Decision, type Policy } from '@zt/policy';
-import type { AuthStrength } from '@zt/shared';
+import { evaluate, explain, type AccessAction, type Decision, type Policy } from '@dnb/policy';
+import type { AuthStrength } from '@dnb/shared';
 import type { Db } from '../db/index.ts';
 import type { AuditLog } from '../lib/audit.ts';
 import type { Metrics } from '../lib/metrics.ts';

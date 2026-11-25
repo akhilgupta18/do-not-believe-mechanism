@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { scopeToTenant } from '../db/scope.ts';
 import { z, type ZodTypeAny } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
-import { hasPermission, type AuthStrength } from '@zt/shared';
+import { hasPermission, type AuthStrength } from '@dnb/shared';
 import { AppError } from './errors.ts';
 import type { AuditInput } from './audit.ts';
 
@@ -47,6 +47,23 @@ export function requirePerm(req: FastifyRequest, ...perms: string[]): AuthContex
   return a;
 }
 
+/** Build a safe LIKE pattern from user search text: % and _ are matched literally (Postgres' default LIKE escape is backslash). */
+export const likeParam = (q: string | undefined) => (q ? `%${q.toLowerCase().replace(/[\\%_]/g, '\\$&')}%` : null);
+
+/** Single-line display names: no control characters at all (they end up in HTTP headers and logs). */
+export const safeName = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u001f\u007f\u2028\u2029]*$/, 'Must not contain control characters or line breaks');
+/** Free text (descriptions): newlines and tabs allowed, other control characters not. */
+export const safeText = (max: number) => z.string().max(max).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/, 'Must not contain control characters');
+
+/** Defence in depth for every parsed body: reject strings with control characters other than \t \n \r. */
+export function hasForbiddenControlChars(v: unknown, depth = 0): boolean {
+  if (depth > 32) return true;
+  if (typeof v === 'string') return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v);
+  if (Array.isArray(v)) return v.some((x) => hasForbiddenControlChars(x, depth + 1));
+  if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => hasForbiddenControlChars(k, depth + 1) || hasForbiddenControlChars(x, depth + 1));
+  return false;
+}
+
 export const can = (a: AuthContext, perm: string) => hasPermission(a.roles, perm);
 
 /** Common audit fields derived from the request. */
@@ -62,7 +79,7 @@ export function auditBase(req: FastifyRequest): Pick<AuditInput, 'tenantId' | 'a
 
 // ---- Route registry → OpenAPI ------------------------------------------------------------------
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-interface RouteDoc { method: Method; url: string; summary: string; tag: string; permission?: string; body?: ZodTypeAny; query?: ZodTypeAny; auth?: 'session' | 'connector' | 'device' | 'none'; rateLimit?: { max: number; timeWindow: string } }
+interface RouteDoc { method: Method; url: string; summary: string; tag: string; permission?: string; body?: ZodTypeAny; query?: ZodTypeAny; auth?: 'session' | 'connector' | 'device' | 'none'; rateLimit?: { max: number; timeWindow: string; keyGenerator?: (req: FastifyRequest) => string }; bodyLimit?: number }
 export const ROUTE_DOCS: RouteDoc[] = [];
 
 export function route<B extends ZodTypeAny = ZodTypeAny, Q extends ZodTypeAny = ZodTypeAny>(
@@ -74,12 +91,22 @@ export function route<B extends ZodTypeAny = ZodTypeAny, Q extends ZodTypeAny = 
     method: doc.method,
     url: doc.url,
     config: doc.rateLimit ? { rateLimit: doc.rateLimit } : undefined,
+    bodyLimit: doc.bodyLimit,
     handler: async (req, reply) => {
+      // Session-authenticated routes run in TENANT mode: PostgreSQL row-level security confines every
+      // query of this request to the caller's tenant (db/scope.ts).
+      if ((doc.auth ?? 'session') === 'session' && req.auth) scopeToTenant(req.auth.tenantId);
       const body = doc.body ? parse(doc.body, req.body) : (undefined as z.infer<B>);
       const query = doc.query ? parse(doc.query, req.query) : (undefined as z.infer<Q>);
       return handler(req as FastifyRequest<{ Params: Record<string, string> }>, reply, { body, query });
     },
   });
+}
+
+/** zod → OpenAPI 3.0 schema (request side: defaults make fields optional). */
+function toSchema(schema: ZodTypeAny): unknown {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
+  return rest;
 }
 
 export function buildOpenApi(publicUrl: string) {
@@ -97,21 +124,21 @@ export function buildOpenApi(publicUrl: string) {
       responses: { 200: { description: 'OK' }, default: { description: 'Error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } } },
     };
     if (d.query) {
-      const js = zodToJsonSchema(d.query, { target: 'openApi3' }) as { properties?: Record<string, unknown> };
+      const js = toSchema(d.query) as { properties?: Record<string, unknown> };
       for (const [name, schema] of Object.entries(js.properties ?? {})) (op.parameters as unknown[]).push({ name, in: 'query', schema });
     }
-    if (d.body) op.requestBody = { required: true, content: { 'application/json': { schema: zodToJsonSchema(d.body, { target: 'openApi3' }) } } };
+    if (d.body) op.requestBody = { required: true, content: { 'application/json': { schema: toSchema(d.body) } } };
     if (d.auth === 'connector') op.security = [{ connectorBearer: [] }];
     else if (d.auth !== 'none') op.security = [{ sessionCookie: [] }];
     (paths[p] ??= {})[d.method.toLowerCase()] = op;
   }
   return {
     openapi: '3.0.3',
-    info: { title: 'Zero Trust Access Platform API', version: '0.1.0', description: 'Control-plane and broker API. State-changing requests with a session cookie must send the `X-CSRF-Token` header (value of the `zt_csrf` cookie).' },
+    info: { title: 'Do Not Believe Access Platform API', version: '0.1.0', description: 'Control-plane and broker API. State-changing requests with a session cookie must send the `X-CSRF-Token` header (value of the `dnb_csrf` cookie).' },
     servers: [{ url: publicUrl }],
     components: {
       securitySchemes: {
-        sessionCookie: { type: 'apiKey', in: 'cookie', name: 'zt_session' },
+        sessionCookie: { type: 'apiKey', in: 'cookie', name: 'dnb_session' },
         connectorBearer: { type: 'http', scheme: 'bearer' },
       },
       schemas: {

@@ -1,0 +1,22 @@
+image: { repository: ghcr.io/your-org/dnb-api, tag: "0.1.0", pullPolicy: IfNotPresent }
+replicas: 2                    # replicas forward connector work to each other via DNB_INTERNAL_URL
+publicUrl: https://access.example.com
+appsDomain: apps.example.com   # needs wildcard DNS + certificate for *.apps.example.com
+geoHeader: ""                  # e.g. cf-ipcountry — only if your edge sets AND overwrites it
+trustProxy: true               # = exactly 1 hop (the ingress); use a number or a CIDR for longer proxy chains
+logLevel: info
+# Name of an existing Secret with DATABASE_URL, DNB_ENCRYPTION_KEY, (first install) DNB_BOOTSTRAP_ADMIN_EMAIL
+# and optionally DNB_METRICS_TOKEN (Prometheus bearer token; without it /metrics answers private source IPs only).
+existingSecret: dnb-control-plane
+resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 512Mi } }
+ingress:
+  enabled: true
+  className: nginx
+  host: access.example.com
+  tlsSecret: dnb-tls
+# Device / browser mutual TLS on the ingress (posture "require device certificate" and
+# "require browsers to present the device certificate"). caSecret: a Secret with ca.crt = bundle of
+# tenant device CAs (GET /platform/v1/device-cas.pem).
+deviceMtls: { enabled: false, caSecret: dnb-device-cas }
+# Restrict who can reach the API pods (recommended; set the namespaces of your ingress controller and monitoring).
+networkPolicy: { enabled: true, ingressNamespace: ingress-nginx, monitoringNamespace: monitoring }

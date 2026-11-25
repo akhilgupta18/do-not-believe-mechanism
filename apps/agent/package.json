@@ -1,0 +1,9 @@
+{
+  "name": "@dnb/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "dnb-agent": "src/cli.ts" },
+  "scripts": { "start": "tsx src/cli.ts" },
+  "dependencies": { "@peculiar/x509": "^1.14.3" }
+}

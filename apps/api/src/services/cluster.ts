@@ -1,0 +1,188 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import WebSocket from 'ws';
+import { EventEmitter } from 'node:events';
+import type { Db } from '../db/index.ts';
+import { safeEqual } from '../lib/crypto.ts';
+import type { TunnelJob, TunnelResult } from './tunnel.ts';
+import { waitForSocket, type TunnelStream } from './streams.ts';
+
+/**
+ * Multi-replica control plane without extra infrastructure (Postgres + replica-to-replica calls).
+ *
+ *  - Each replica registers its internal URL (`DNB_INTERNAL_URL`, typically http://<pod-ip>:8080) in
+ *    `replicas` and heartbeats every 5 s; replicas silent for 15 s are considered dead.
+ *  - Connectors attach to *some* replica. The replica records that in `connector_presence`
+ *    (long-poll channel refreshed on every poll, stream channel on attach and every 20 s).
+ *  - When a request needs a connector that is attached elsewhere, the replica forwards it:
+ *      web requests  → POST /internal/v1/dispatch on the owning replica
+ *      TCP streams   → WebSocket /internal/v1/stream on the owning replica (bytes relayed)
+ *    Internal calls are authenticated with an HMAC (key derived from DNB_ENCRYPTION_KEY) over a
+ *    timestamp, method, path and body hash, with a 60 s window. They are never exposed publicly.
+ *  - `lease()` gives cluster-wide single-run semantics for periodic jobs.
+ */
+
+const REPLICA_TTL_S = 15;
+const PRESENCE_TTL_S = 60;
+export const INTERNAL_WINDOW_S = 60;
+
+/** Replica-to-replica HMAC key: derived from the system data key (Keyring.systemSecret), shared via the DB. */
+export const INTERNAL_KEY_LABEL = 'dnb-internal-v1';
+export function internalKey(secret: Buffer): Buffer {
+  return createHmac('sha256', secret).update(INTERNAL_KEY_LABEL).digest();
+}
+
+/** Every call carries a fresh random nonce (signed), so identical requests in the same second (parallel
+ *  stream forwards to one app) stay distinct and the receiver can refuse true replays by nonce. */
+export function signInternal(key: Buffer, method: string, pathWithQuery: string, body = '', ts = Math.floor(Date.now() / 1000), nonce = randomBytes(12).toString('hex')) {
+  const bodyHash = createHash('sha256').update(body).digest('hex');
+  return { 'x-dnb-internal-ts': String(ts), 'x-dnb-internal-nonce': nonce, 'x-dnb-internal-sig': createHmac('sha256', key).update(`${ts}.${nonce}.${method.toUpperCase()}.${pathWithQuery}.${bodyHash}`).digest('hex') };
+}
+
+export function verifyInternal(key: Buffer, method: string, pathWithQuery: string, body: string, headers: Record<string, unknown>): boolean {
+  const ts = String(headers['x-dnb-internal-ts'] ?? '');
+  const sig = String(headers['x-dnb-internal-sig'] ?? '');
+  const nonce = String(headers['x-dnb-internal-nonce'] ?? '');
+  if (!/^\d{9,11}$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > INTERNAL_WINDOW_S || !/^[0-9a-f]{24}$/.test(nonce)) return false;
+  return safeEqual(sig, signInternal(key, method, pathWithQuery, body, Number(ts), nonce)['x-dnb-internal-sig']);
+}
+
+export class Cluster {
+  readonly replicaId = `rep_${randomBytes(8).toString('hex')}`;
+  private timers: NodeJS.Timeout[] = [];
+  readonly key: Buffer;
+
+  constructor(private db: Db, encryptionKey: Buffer, public internalUrl: string | undefined) {
+    this.key = internalKey(encryptionKey);
+  }
+
+  get enabled() { return !!this.internalUrl; }
+
+  async beat(): Promise<void> {
+    if (!this.internalUrl) return;
+    await this.db.query(`INSERT INTO replicas (id, internal_url) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET internal_url = $2, last_seen_at = now()`, [this.replicaId, this.internalUrl]);
+  }
+
+  start(refreshStreams: () => { connectorId: string; groupId: string }[]): void {
+    if (!this.internalUrl) return;
+    void this.beat().catch(() => undefined);
+    this.timers.push(setInterval(() => void this.beat().catch(() => undefined), 5_000));
+    this.timers.push(setInterval(() => {
+      for (const s of refreshStreams()) void this.announce(s.connectorId, s.groupId, 'stream').catch(() => undefined);
+    }, 20_000));
+    this.timers.push(setInterval(() => void this.db.query(`DELETE FROM replicas WHERE last_seen_at < now() - interval '1 hour'`).catch(() => undefined), 600_000));
+  }
+
+  async stop(): Promise<void> {
+    this.timers.forEach(clearInterval);
+    this.timers = [];
+    if (!this.internalUrl) return;
+    await this.db.query(`DELETE FROM connector_presence WHERE replica_id = $1`, [this.replicaId]).catch(() => undefined);
+    await this.db.query(`DELETE FROM replicas WHERE id = $1`, [this.replicaId]).catch(() => undefined);
+  }
+
+  async announce(connectorId: string, groupId: string, channel: 'poll' | 'stream'): Promise<void> {
+    if (!this.internalUrl) return;
+    await this.db.query(`INSERT INTO connector_presence (connector_id, channel, group_id, replica_id) VALUES ($1,$2,$3,$4)
+                         ON CONFLICT (connector_id, channel) DO UPDATE SET group_id = $3, replica_id = $4, updated_at = now()`, [connectorId, channel, groupId, this.replicaId]);
+  }
+
+  async withdraw(connectorId: string, channel: 'poll' | 'stream'): Promise<void> {
+    if (!this.internalUrl) return;
+    await this.db.query(`DELETE FROM connector_presence WHERE connector_id = $1 AND channel = $2 AND replica_id = $3`, [connectorId, channel, this.replicaId]);
+  }
+
+  /** Other live replicas that currently hold a connector of `groupId` on `channel`. */
+  // Cached ~2 s per group: asked on every proxied request on replicas without a local connector.
+  private ownerCache = new Map<string, { at: number; v: Promise<{ replicaId: string; url: string }[]> }>();
+  async owners(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
+    if (!this.internalUrl) return [];
+    const key = `${channel}:${groupId}`; const hit = this.ownerCache.get(key);
+    if (hit && Date.now() - hit.at < 2000) return hit.v;
+    if (this.ownerCache.size > 5000) this.ownerCache.clear();
+    const v = this.ownersFresh(groupId, channel).catch((e) => { this.ownerCache.delete(key); throw e; });
+    this.ownerCache.set(key, { at: Date.now(), v });
+    return v;
+  }
+  private async ownersFresh(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
+    return (await this.db.query<{ replica_id: string; internal_url: string }>(
+      `SELECT DISTINCT p.replica_id, r.internal_url FROM connector_presence p JOIN replicas r ON r.id = p.replica_id
+        WHERE p.group_id = $1 AND p.channel = $2 AND p.replica_id <> $3
+          AND p.updated_at > now() - make_interval(secs => $4) AND r.last_seen_at > now() - make_interval(secs => $5)
+        ORDER BY p.replica_id`, [groupId, channel, this.replicaId, PRESENCE_TTL_S, REPLICA_TTL_S])).map((r) => ({ replicaId: r.replica_id, url: r.internal_url }));
+  }
+
+  /** Cluster-wide lease: true if this replica holds `name` until now + seconds. */
+  async lease(name: string, seconds: number): Promise<boolean> {
+    const r = await this.db.query(`INSERT INTO job_leases (name, owner, until) VALUES ($1, $2, now() + make_interval(secs => $3))
+      ON CONFLICT (name) DO UPDATE SET owner = $2, until = now() + make_interval(secs => $3) WHERE job_leases.until < now() OR job_leases.owner = $2 RETURNING owner`, [name, this.replicaId, seconds]);
+    return r.length > 0;
+  }
+
+  // ---- Forwarding ---------------------------------------------------------------------------------
+  async forwardDispatch(url: string, groupId: string, job: Omit<TunnelJob, 'id'>, timeoutMs: number): Promise<TunnelResult> {
+    const path = '/internal/v1/dispatch';
+    const body = JSON.stringify({ groupId, job, timeoutMs });
+    const res = await fetch(url.replace(/\/$/, '') + path, { method: 'POST', body, headers: { 'content-type': 'application/json', ...signInternal(this.key, 'POST', path, body) }, signal: AbortSignal.timeout(timeoutMs + 2_000) });
+    if (res.status === 504) throw Object.assign(new Error('connector did not respond in time'), { timeout: true });
+    if (!res.ok) throw new Error(`replica forward failed (HTTP ${res.status})`);
+    return await res.json() as TunnelResult;
+  }
+
+  forwardStream(url: string, groupId: string, appId: string, host: string, port: number): Promise<TunnelStream> {
+    const q = new URLSearchParams({ group: groupId, app: appId, host, port: String(port) }).toString();
+    const path = `/internal/v1/stream?${q}`;
+    const ws = new WebSocket(url.replace(/^http/, 'ws').replace(/\/$/, '') + path, { headers: signInternal(this.key, 'GET', path), handshakeTimeout: 5000 });
+    return new Promise((resolve, reject) => {
+      const stream = new RelayStream(ws);
+      const fail = (e: Error) => reject(e);
+      ws.once('error', fail);
+      ws.once('unexpected-response', (_req, res) => reject(new Error(`replica refused the stream (HTTP ${res.statusCode})`)));
+      // The owning replica sends a single text frame "opened" once the connector stream is ready.
+      ws.once('message', (d, isBinary) => {
+        if (!isBinary && String(d) === 'opened') { ws.off('error', fail); stream.wire(); resolve(stream); }
+        else reject(new Error(String(d) || 'stream refused'));
+      });
+      ws.once('close', (_c, reason) => reject(new Error(reason.toString() || 'replica closed the stream')));
+    });
+  }
+}
+
+/** A TunnelStream whose bytes travel over an internal WebSocket to the replica owning the connector. */
+class RelayStream extends EventEmitter implements TunnelStream {
+  readonly sid = 0;
+  readonly connectorId = 'remote';
+  bytesIn = 0;
+  bytesOut = 0;
+  private early: Buffer[] = [];
+  private closed = false;
+  private closeReason?: string;
+  constructor(private ws: WebSocket) {
+    super();
+    this.on('newListener', (ev: string) => {
+      if (ev === 'data' && this.early.length) queueMicrotask(() => { const q = this.early; this.early = []; for (const b of q) this.emit('data', b); });
+      if (ev === 'close' && this.closed) queueMicrotask(() => this.emit('close', this.closeReason));
+    });
+  }
+  wire() {
+    this.ws.removeAllListeners('close');
+    this.ws.on('message', (d, isBinary) => {
+      if (!isBinary) return;
+      const b = d as Buffer; this.bytesIn += b.length;
+      if (this.listenerCount('data')) this.emit('data', b); else this.early.push(b);
+    });
+    this.ws.on('close', (_c, reason) => this.finish(reason.toString() || 'relay closed'));
+    this.ws.on('error', () => this.finish('relay error'));
+  }
+  write(data: Buffer) {
+    if (this.closed) return false;
+    this.bytesOut += data.length; this.ws.send(data);
+    if (this.ws.bufferedAmount < 4 * 1024 * 1024) return true;
+    waitForSocket(this.ws, this);
+    return false;
+  }
+  /** Backpressure across replicas: stop reading the relay socket (TCP flow control does the rest). */
+  pause() { this.ws.pause(); }
+  resume() { this.ws.resume(); }
+  end() { if (!this.closed) { this.ws.close(1000); this.finish('closed by broker'); } }
+  private finish(reason: string) { if (this.closed) return; this.closed = true; this.closeReason = reason; if (this.listenerCount('close')) this.emit('close', reason); }
+}

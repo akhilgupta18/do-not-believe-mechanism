@@ -17,11 +17,11 @@ export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
   security_admin: [
     'users:read', 'users:write', 'groups:read', 'groups:write', 'devices:read', 'devices:write',
     'apps:read', 'apps:write', 'connectors:read', 'connectors:write', 'policies:read', 'policies:write',
-    'sessions:read', 'sessions:write', 'audit:read', 'risk:read', 'risk:write', 'idp:read', 'idp:write',
-    'settings:read', 'onboarding:read', 'onboarding:write', 'roles:read',
+    'sessions:read', 'sessions:write', 'audit:read', 'audit:write', 'risk:read', 'risk:write', 'idp:read', 'idp:write',
+    'settings:read', 'onboarding:read', 'onboarding:write', 'roles:read', 'agents:read', 'agents:write',
   ],
   app_owner: ['apps:read', 'apps:write:owned', 'connectors:read', 'policies:read', 'policies:request', 'audit:read:owned', 'groups:read', 'users:read'],
-  auditor: ['users:read', 'groups:read', 'devices:read', 'apps:read', 'connectors:read', 'policies:read', 'sessions:read', 'audit:read', 'risk:read', 'idp:read', 'settings:read', 'roles:read'],
+  auditor: ['users:read', 'groups:read', 'devices:read', 'apps:read', 'connectors:read', 'policies:read', 'sessions:read', 'audit:read', 'risk:read', 'idp:read', 'settings:read', 'roles:read', 'agents:read'],
   user: ['portal:use'],
 };
 

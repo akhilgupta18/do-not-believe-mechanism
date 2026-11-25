@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { currentScope, type DbScope } from './scope.ts';
 
 /**
  * Minimal database abstraction. All SQL in the codebase is parameterised ($1, $2, ...);
@@ -18,7 +19,19 @@ export interface Db {
   ping(): Promise<boolean>;
   close(): Promise<void>;
   driver: 'pg' | 'pglite';
+  /** Turn on row-level security enforcement (after migrations). Returns false if the DB can't do it. */
+  enableRls(): Promise<boolean>;
+  readonly rls: boolean;
+  /** LISTEN on a channel. `onGap` fires when notifications may have been missed (reconnect). */
+  listen(channel: string, cb: (payload: string) => void, onGap?: () => void): Promise<() => Promise<void>>;
+  /** pg driver only: the connection URL (tests open a second, independent pool with it). */
+  readonly url?: string;
 }
+
+/** Applied (once per connection, then only when it changes) before a query runs. */
+const APPLY_SCOPE = `SELECT set_config('dnb.tenant_id', $1, false), set_config('dnb.bypass', $2, false)`;
+const scopeKey = (s: DbScope) => (s.system ? 'S' : `T:${s.tenantId ?? ''}`);
+const scopeParams = (s: DbScope) => [s.system ? '' : (s.tenantId ?? ''), s.system ? 'on' : 'off'];
 
 export async function createDb(opts: { url?: string; dataDir?: string }): Promise<Db> {
   if (opts.url) return createPgDb(opts.url);
@@ -40,12 +53,31 @@ async function createPgliteDb(dataDir?: string): Promise<Db> {
   const raw = {
     query: async <T>(sql: string, params: unknown[] = []) => (await pg.query<T>(sql, params as any[])).rows,
   };
+  // Single connection: track the applied scope and switch only when it changes.
+  let rls = false; let applied = '';
+  const applyScope = async (s: DbScope) => {
+    if (!rls) return;
+    const k = scopeKey(s);
+    if (k === applied) return;
+    await raw.query(APPLY_SCOPE, scopeParams(s));
+    applied = k;
+  };
   const make = (direct: boolean): Db => ({
     driver: 'pglite',
-    query: <T>(sql: string, params?: unknown[]) => (direct ? raw.query<T>(sql, params) : lock(() => raw.query<T>(sql, params))),
+    get rls() { return rls; },
+    enableRls: async () => {
+      rls = true; applied = '';
+      try { await pg.exec('SET ROLE dnb_app'); return true; } catch { return false; }
+    },
+    query: <T>(sql: string, params?: unknown[]) => {
+      if (direct) return raw.query<T>(sql, params);
+      const scope = currentScope();
+      return lock(async () => { await applyScope(scope); return raw.query<T>(sql, params); });
+    },
     one: async <T>(sql: string, params?: unknown[]) => (await make(direct).query<T>(sql, params))[0],
     tx: <T>(fn: (db: Db) => Promise<T>): Promise<T> => direct ? fn(make(true)) : lock(async () => {
       // NOTE: inside fn, always use the provided handle; using the outer db would deadlock.
+      await applyScope(currentScope());
       await pg.exec('BEGIN');
       try { const r = await fn(make(true)); await pg.exec('COMMIT'); return r; }
       catch (e) { await pg.exec('ROLLBACK'); throw e; }
@@ -53,6 +85,7 @@ async function createPgliteDb(dataDir?: string): Promise<Db> {
     exec: (sql: string) => (direct ? pg.exec(sql).then(() => undefined) : lock(async () => { await pg.exec(sql); })),
     ping: async () => { await raw.query('SELECT 1'); return true; },
     close: () => pg.close(),
+    listen: async (channel, cb) => { const un = await pg.listen(channel, (p: string) => cb(p)); return async () => { await un(); }; },
   });
   return make(false);
 }
@@ -60,27 +93,74 @@ async function createPgliteDb(dataDir?: string): Promise<Db> {
 async function createPgDb(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
   const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10) });
-  const wrap = (c: { query: (s: string, p?: unknown[]) => Promise<{ rows: any[] }> }): Omit<Db, 'tx' | 'close' | 'driver'> => ({
+  const wrap = (c: { query: (s: string, p?: unknown[]) => Promise<{ rows: any[] }> }): Pick<Db, 'query' | 'one' | 'exec' | 'ping'> => ({
     query: async (sql, params = []) => (await c.query(sql, params)).rows,
     one: async (sql, params = []) => (await c.query(sql, params)).rows[0],
     exec: async (sql) => { await c.query(sql); },
     ping: async () => { await c.query('SELECT 1'); return true; },
   });
+  let rls = false; let useRole = false;
+  const listeners = new Set<() => Promise<void>>();
+  type Client = import('pg').PoolClient & { __dnbScope?: string; __dnbRole?: boolean };
+  // A pooled connection keeps its scope; re-apply only when this query's scope differs.
+  const applyScope = async (c: Client, s: DbScope) => {
+    if (!rls) return;
+    if (useRole && !c.__dnbRole) { await c.query('SET ROLE dnb_app'); c.__dnbRole = true; }
+    const k = scopeKey(s);
+    if (c.__dnbScope === k) return;
+    await c.query(APPLY_SCOPE, scopeParams(s));
+    c.__dnbScope = k;
+  };
+  const scoped = async <T>(fn: (c: Client) => Promise<T>): Promise<T> => {
+    const scope = currentScope();
+    const c = (await pool.connect()) as Client;
+    try { await applyScope(c, scope); const r = await fn(c); c.release(); return r; }
+    catch (e) { c.release(e instanceof Error && /terminat|connection/i.test(e.message) ? e : undefined); throw e; }
+  };
   const db: Db = {
     driver: 'pg',
-    ...wrap(pool),
+    url,
+    get rls() { return rls; },
+    enableRls: async () => {
+      const c = await pool.connect();
+      rls = true;
+      try { await c.query('SET ROLE dnb_app'); await c.query('RESET ROLE'); useRole = true; return true; }
+      catch { return false; } finally { c.release(); }
+    },
+    query: async (sql, params = []) => (await (rls ? scoped((c) => c.query(sql, params)) : pool.query(sql, params))).rows,
+    one: async (sql, params = []) => (await (rls ? scoped((c) => c.query(sql, params)) : pool.query(sql, params))).rows[0],
+    exec: async (sql) => { await (rls ? scoped((c) => c.query(sql)) : pool.query(sql)); },
+    ping: async () => { await pool.query('SELECT 1'); return true; },
     tx: async (fn) => {
-      const client = await pool.connect();
+      const client = (await pool.connect()) as Client;
       try {
+        await applyScope(client, currentScope());
         await client.query('BEGIN');
-        const inner: Db = { ...wrap(client), driver: 'pg', tx: (f) => f(inner), close: async () => {} };
+        const inner: Db = { ...wrap(client), driver: 'pg', tx: (f) => f(inner), close: async () => {}, enableRls: async () => rls, get rls() { return rls; }, listen: db.listen };
         const r = await fn(inner);
         await client.query('COMMIT');
         return r;
       } catch (e) { await client.query('ROLLBACK'); throw e; }
       finally { client.release(); }
     },
-    close: () => pool.end(),
+    close: async () => { for (const stop of [...listeners]) await stop(); await pool.end(); },
+    listen: async (channel, cb, onGap) => {
+      if (!/^[a-z_][a-z0-9_]*$/.test(channel)) throw new Error('bad channel');
+      let client: InstanceType<typeof pg.Client> | undefined; let stopped = false;
+      const connect = async (): Promise<void> => {
+        if (stopped) return;
+        const c = new pg.Client({ connectionString: url });
+        c.on('notification', (n) => { if (n.channel === channel) cb(n.payload ?? ''); });
+        c.on('error', () => undefined);
+        c.on('end', () => { if (stopped) return; onGap?.(); setTimeout(() => void connect().catch(() => undefined), 1000); });
+        try { await c.connect(); await c.query(`LISTEN ${channel}`); client = c; onGap?.(); }
+        catch { onGap?.(); try { await c.end(); } catch { /* ignore */ } if (!stopped) setTimeout(() => void connect().catch(() => undefined), 1000); }
+      };
+      await connect();
+      const stop = async () => { stopped = true; listeners.delete(stop); try { await client?.end(); } catch { /* ignore */ } };
+      listeners.add(stop);
+      return stop;
+    },
   };
   return db;
 }
@@ -96,6 +176,8 @@ export async function migrate(db: Db): Promise<string[]> {
     if (applied.has(f)) continue;
     const sql = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
     await db.tx(async (t) => {
+      // Migrations run in system mode (row-level security policies must not hide rows from them).
+      await t.query(`SELECT set_config('dnb.bypass', 'on', true)`);
       await t.exec(sql);
       await t.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);
     });

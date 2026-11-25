@@ -1,7 +1,7 @@
-import { AUTH_STRENGTH_RANK, type AuthStrength } from '@zt/shared';
+import { AUTH_STRENGTH_RANK, type AuthStrength } from '@dnb/shared';
 import {
   DEFAULT_GUARDRAILS,
-  type AccessContext, type ConditionResult, type Decision, type DecisionOutcome, type DeviceRequirement,
+  type AccessAction, type AccessContext, type ConditionResult, type Decision, type DecisionOutcome, type DeviceRequirement,
   type Policy, type PolicyConditions, type PolicyObligations, type PolicyTrace, type ReasonCode, type SensitivityGuardrails,
 } from './types.ts';
 
@@ -10,7 +10,8 @@ import {
  *
  * Semantics (see docs/policy-model.md):
  *  1. Default deny. Access requires at least one matching, satisfied ALLOW policy.
- *  2. Platform pre-checks run first: disabled user, unpublished app, no healthy connector.
+ *  2. Platform pre-checks run first: disabled user, unpublished app. Connector health is checked
+ *     after entitlement (non-entitled users get NOT_ENTITLED, never app availability).
  *  3. DENY policies are mandatory requirements: when a DENY policy matches the subject/app/action,
  *     access is denied unless every one of its conditions is met. A DENY policy with no
  *     conditions blocks unconditionally. Deny always overrides allow.
@@ -32,10 +33,13 @@ const POSTURE_CHECK_REMEDIATION: Record<string, string> = {
   firewall: 'Turn on the operating system firewall.',
   checkin_fresh: 'Open the device agent and re-run the posture check.',
   known_os: 'Re-install the device agent so your operating system can be detected.',
+  device_certificate: 'Open the device agent so it can renew its device certificate.',
+  mdm_compliant: 'Open your company portal (MDM) app and resolve the compliance issues it lists.',
 };
 const POSTURE_CHECK_LABEL: Record<string, string> = {
   managed: 'device management', disk_encryption: 'disk encryption', edr: 'endpoint protection',
   os_version: 'minimum OS version', firewall: 'firewall', checkin_fresh: 'recent check-in', known_os: 'OS detection',
+  device_certificate: 'device certificate', mdm_compliant: 'device management compliance',
 };
 
 export function mergeConditions(policy: PolicyConditions, guard: SensitivityGuardrails[string]): PolicyConditions {
@@ -54,7 +58,7 @@ export function mergeConditions(policy: PolicyConditions, guard: SensitivityGuar
   return out;
 }
 
-function localTime(now: Date, timezone: string): { day: number; hour: number } {
+export function localTime(now: Date, timezone: string): { day: number; hour: number } {
   try {
     const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(now);
     const wd = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
@@ -220,10 +224,6 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
   // ---- 1. Platform pre-checks ---------------------------------------------------------------
   if (ctx.user.disabled) return pre('USER_DISABLED', 'Your account is disabled.', ['Contact your IT administrator.']);
   if (!ctx.application.published) return pre('APP_NOT_PUBLISHED', `${ctx.application.name} is not published yet.`, ['Ask the application owner to publish the app.']);
-  if (!ctx.application.connectorHealthy) {
-    return pre('CONNECTOR_UNAVAILABLE', `${ctx.application.name} is currently unavailable because no connector is healthy.`,
-      ['This is not a problem with your account or device. Try again in a few minutes; IT has been notified.']);
-  }
 
   // ---- 2. Evaluate every enabled policy --------------------------------------------------------
   const ordered = policies.filter((p) => p.enabled).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
@@ -282,6 +282,16 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
     });
   }
 
+  // Connector health is checked only after entitlement, so non-entitled users never learn app state.
+  if (!ctx.application.connectorHealthy) {
+    return finish({
+      outcome: 'DENY', code: 'CONNECTOR_UNAVAILABLE', matchedPolicyId: null,
+      reasons: [`${ctx.application.name} is currently unavailable because no connector is healthy.`],
+      remediation: ['This is not a problem with your account or device. Try again in a few minutes; IT has been notified.'],
+      obligations: {}, trace, monitor,
+    });
+  }
+
   const denyFailures = denyHits.flatMap((d) => d.failed);
   const satisfiedAllow = allowHits.find((a) => a.failed.length === 0);
   const groupNote = (() => {
@@ -302,6 +312,14 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
       });
     }
     const outcome: DecisionOutcome = obligations.browserIsolation ? 'BROWSER_ISOLATION' : obligations.readOnly ? 'ALLOW_READ_ONLY' : 'ALLOW';
+    if (outcome !== 'ALLOW' && ctx.application.type && ctx.application.type !== 'web') {
+      // A raw TCP stream (SSH, SQL, kubectl) can't be made read-only or isolated: fail closed.
+      return finish({
+        outcome: 'DENY', code: 'NOT_ENTITLED', matchedPolicyId: satisfiedAllow.p.id,
+        reasons: [...reasons, outcome === 'BROWSER_ISOLATION' ? 'Your access is limited to an isolated browser, which is not possible for this kind of application.' : 'Your access is read-only, which cannot be enforced on this kind of connection (SSH, database, Kubernetes, TCP).'],
+        remediation: outcome === 'BROWSER_ISOLATION' ? ['Use a managed device to connect.'] : ['Ask the application owner for full access, or use a web interface to the application.'], obligations, trace, monitor,
+      });
+    }
     return finish({ outcome, code: 'ALLOWED', matchedPolicyId: satisfiedAllow.p.id, reasons, remediation: [], obligations, trace, monitor });
   }
 
@@ -328,4 +346,26 @@ export function explain(d: Decision): string {
     `Decision: ${d.outcome}`, '', 'Reason:', ...d.reasons.map((r) => `- ${r}`),
     ...(d.remediation.length ? ['', 'Remediation:', ...d.remediation.map((r) => `- ${r}`)] : []),
   ].join('\n');
+}
+
+/**
+ * Is this PERSON entitled to `action` on the app by policy, ignoring conditions that need them to be
+ * present (device, MFA, location, time)? Used to bound what they can delegate to an agent: an agent
+ * acting for Alice can never reach an app Alice herself has no allow policy for, and an unconditional
+ * deny policy aimed at Alice for that app always wins.
+ */
+export function entitled(policies: Policy[], user: AccessContext['user'], application: AccessContext['application'], action: AccessAction): boolean {
+  if (user.disabled) return false;
+  const ctx = { user, application, action, device: null, network: { ip: '0.0.0.0' }, riskScore: 0, authStrength: 'none', sessionStartedAt: new Date().toISOString() } as unknown as AccessContext;
+  const live = policies.filter((p) => p.enabled && p.mode === 'enforce' && subjectMatches(p, ctx) && targetMatches(p, ctx) && actionMatches(p, ctx));
+  // Unconditional deny policies always win, judged EXACTLY like evaluate() does (no condition produces
+  // a result), so neutral values such as device 'any' or empty lists don't make a deny look conditional.
+  // Conditional denies ("deny unless from allowed countries / a healthy device …") describe the person's
+  // live context, which does not exist for an agent acting on their behalf; agent requests are governed
+  // by agent policies (incl. source IP ranges) instead.
+  if (live.some((p) => p.effect === 'deny' && evaluateConditions(p.conditions ?? {}, ctx, new Date()).results.length === 0)) return false;
+  // The grant must be at least as strong as what is delegated: a read-only or isolation-only grant never
+  // entitles writes (or raw TCP), so an agent can't do more for Alice than Alice can.
+  const strong = action === 'write' || action === 'admin' || (action === 'connect' && application.type !== undefined && application.type !== 'web');
+  return live.some((p) => p.effect === 'allow' && (!strong || (!p.obligations?.readOnly && !p.obligations?.browserIsolation && !p.conditions?.allowUnmanagedViaIsolation)));
 }

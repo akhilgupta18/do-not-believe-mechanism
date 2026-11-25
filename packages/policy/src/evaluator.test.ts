@@ -87,6 +87,11 @@ describe('policy evaluator: core semantics', () => {
     expect(d.reasons[0]).toMatch(/no connector is healthy/);
   });
 
+  it('does not reveal connector state to non-entitled users', () => {
+    const d = evaluate([allowEng], ctx({ user: { id: 'u9', email: 'x@y', groups: ['g-sales'], roles: ['user'] }, application: { ...ctx().application, connectorHealthy: false } }), { now: NOW });
+    expect(d.code).toBe('NOT_ENTITLED');
+  });
+
   it('platform pre-check: disabled user & unpublished app', () => {
     expect(evaluate([allowEng], ctx({ user: { ...ctx().user, disabled: true } }), { now: NOW }).code).toBe('USER_DISABLED');
     expect(evaluate([allowEng], ctx({ application: { ...ctx().application, published: false } }), { now: NOW }).code).toBe('APP_NOT_PUBLISHED');
@@ -181,8 +186,8 @@ describe('device posture engine', () => {
     expect(r.checks.find((c) => c.id === 'disk_encryption')?.remediation).toMatch(/FileVault/);
   });
   it('blocked on old OS', () => expect(evaluatePosture({ ...base, osVersion: '13.6' }, DEFAULT_POSTURE_PROFILE, NOW).failed).toContain('os_version'));
-  it('warning on stale check-in only', () => {
-    expect(evaluatePosture({ ...base, lastCheckinAt: '2026-01-01T00:00:00Z' }, DEFAULT_POSTURE_PROFILE, NOW).status).toBe('warning');
+  it('a stale check-in blocks (an uninstalled agent must not keep its last-known facts)', () => {
+    expect(evaluatePosture({ ...base, lastCheckinAt: '2026-01-01T00:00:00Z' }, DEFAULT_POSTURE_PROFILE, NOW).status).toBe('blocked');
   });
   it('compares versions numerically', () => {
     expect(compareVersions('10.0.19045', '10.0.9999')).toBe(1);
