@@ -13,7 +13,7 @@
     "@electric-sql/pglite": "^0.2.17",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^10.1.0",
-    "@fastify/formbody": "^8.0.2",
+    "@fastify/formbody": "^9.0.2",
     "@fastify/helmet": "^13.2.0",
     "@fastify/rate-limit": "^10.3.0",
     "@fastify/static": "^10.1.12",
