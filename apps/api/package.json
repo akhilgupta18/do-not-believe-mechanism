@@ -10,7 +10,7 @@
     "seed": "tsx src/db/cli.ts seed"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.2.17",
+    "@electric-sql/pglite": "^0.5.17",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^10.1.0",
     "@fastify/formbody": "^8.0.2",
