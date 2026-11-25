@@ -1,5 +1,5 @@
 # Control plane / broker image. Serves the built web console too (single origin).
-FROM node:22-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -13,7 +13,7 @@ FROM deps AS webbuild
 COPY . .
 RUN npm run build -w @dnb/web
 
-FROM node:22-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 DNB_WEB_DIST=/app/apps/web/dist
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
