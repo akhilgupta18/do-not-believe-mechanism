@@ -63,6 +63,7 @@ SP-initiated sign-in (`/api/auth/saml/:id/start`) and the HTTP-POST ACS (`/api/a
 - signed assertions are required (signature wrapping is handled by the library's reference checks)
 - the audience must be our SP entity ID, the IdP issuer is checked, and timestamps allow 60 s of skew
 - InResponseTo is always validated against AuthnRequest IDs we issued, stored in Postgres and consumed once, so unsolicited and replayed responses fail
+- the response must be posted by the browser that started the sign-in: `/start` sets a `__Host-dnb_saml` nonce cookie (SameSite=None) whose hash is stored with the request ID (login-CSRF defence)
 
 RelayState carries only the provider ID. Whether a login is an admin test login is stored server-side with the request ID. Account resolution is shared with OIDC (`services/federation.ts`). Because SAML has no `email_verified`, linking existing accounts by email is a per-provider opt-in; new users may be created just in time. AuthnContextClassRef or a configured methods attribute determines MFA or phishing-resistant strength. SP metadata is served at `/api/auth/saml/:id/metadata`, and the wizard can parse IdP metadata.
 
@@ -175,7 +176,7 @@ See [threat-model.md](threat-model.md) for the full analysis. Highlights:
 - Opaque, hashed session tokens; `HttpOnly; SameSite=Lax; Secure` (when HTTPS); idle (60 min) and absolute (12 h) expiry; rotation on privilege change.
 - CSRF: double-submit cookie (`dnb_csrf` ↔ `X-CSRF-Token`) plus an Origin check on every cookie-authenticated mutation.
 - Strict CSP, `frame-ancestors 'none'`, HSTS on HTTPS, `nosniff`, `no-referrer`.
-- Rate limiting: global (600 per minute per IP), login (10 per minute), connector registration (20 per minute).
+- Rate limiting: global per IP (6000/min; offices share NAT addresses), per console session (1200/min) and per tenant, cluster-wide. Sign-in: 300/min per IP across login, passkeys, discovery and code exchange; password attempts 10/min per (IP, account) plus lockout; discovery lookups that find no organization 30/min per IP. Connector registration 20/min.
 - All SQL parameterised; LIKE wildcards escaped; zod validation on every body and query.
 - SSRF guard on all admin-supplied outbound URLs: IPv4/IPv6 reserved ranges including mapped forms, with the check pinned into the socket's DNS lookup (anti-rebinding). The control plane never connects to internal app hosts; only connectors do, and only to allowlisted targets.
 - Secrets: env/secret manager only, a 32-byte master key for at-rest encryption, startup refuses insecure production config, and log and audit redaction.

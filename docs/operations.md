@@ -116,7 +116,7 @@ State lives entirely in PostgreSQL, plus secrets in your secret manager.
 - [ ] Database role without superuser, `TRIGGER` or DDL rights at runtime; run migrations with a separate role
 - [ ] TLS terminated at the ingress with HSTS (console host and `*.<apps domain>`); `TRUST_PROXY=true` only behind a proxy that overwrites `X-Forwarded-For`; `DNB_GEO_HEADER` only if the edge overwrites that header
 - [ ] `DNB_APPS_DOMAIN` is a dedicated domain (never the console host or its parent)
-- [ ] `/metrics` not exposed publicly (`DNB_METRICS_TOKEN` set; ingress deny in place)
+- [ ] `/metrics` not exposed publicly (`DNB_METRICS_TOKEN` set; without it the API answers only direct private-network scrapes, never requests relayed by the ingress)
 - [ ] Devices managed by MDM have their MDM serial bound by an admin; SCIM tokens bound to their IdP
 - [ ] OIDC IdP configured, tested and enabled; password sign-in disabled; IdP enforces phishing-resistant MFA for admins
 - [ ] At least two super admins, and break-glass procedure documented

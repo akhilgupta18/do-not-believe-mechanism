@@ -48,7 +48,7 @@ Create a **connector group** for each network location, click **Deploy connector
 4. Choose the sensitivity. This sets mandatory guardrails; for example, critical requires a security key and a managed healthy device.
 5. Choose the connector group.
 6. Choose who should have access (creates a policy from a template).
-7. **Test connectivity:** the connector performs a TCP check against the internal address.
+7. **Test connectivity:** the connector performs a TCP check against the internal address. It works right after saving the app (the connector refreshes its app list on demand).
 8. Review and publish.
 
 ## 6. Policy

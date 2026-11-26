@@ -202,7 +202,7 @@ Every user has `user`. Other roles are granted explicitly; only super admins can
 3. **Control plane ↔ customer network** (connectors initiate outbound; they enforce their own allowlist and refuse cloud-metadata addresses).
 4. **Tenant ↔ tenant** (application checks *and* PostgreSQL row-level security; per-tenant data keys).
 5. **Application ↔ database** (non-superuser role `dnb_app`: no schema changes, audit is append-only).
-6. **Replica ↔ replica** (HMAC-authenticated internal calls, blocked at the ingress).
+6. **Replica ↔ replica** (HMAC-authenticated internal calls; refused by the API when relayed by the ingress).
 7. **Platform ↔ KEK** (master key outside the database: environment or Vault Transit).
 
 ### 5.4 Technology choices
@@ -222,7 +222,7 @@ In multi-tenant deployments the login page must know the organization before sho
 1. **Organization link**: `https://access.example.com/login?org=acme`.
 2. **Verified email domain**: a user types `alice@eu.acme.com`; the most specific *verified* domain (`eu.acme.com`, then `acme.com`) routes to the tenant.
 3. **Single-tenant deployments**: the only tenant.
-4. Otherwise the page asks for the **organization**. It never reveals which organizations an unclaimed email belongs to. Discovery is rate-limited (30/min per IP).
+4. Otherwise the page asks for the **organization**. It never reveals which organizations an unclaimed email belongs to. Lookups that find no organization are rate-limited (30/min per IP, anti-enumeration); lookups that resolve an organization share the office-sized per-IP budget (300/min), because a whole office signs in through one NAT address.
 
 Domains are verified by a DNS TXT record (`_dnb-verify.<domain>` = `dnb-domain-verification=<token>`) or by the operator; a domain can be verified by one tenant only, and unverified claims neither route nor block.
 
@@ -239,7 +239,7 @@ Domains are verified by a DNS TXT record (`_dnb-verify.<domain>` = `dnb-domain-v
 
 **OIDC** (Okta, Entra ID, Google, any OIDC): authorization code + PKCE (S256) + `state` + `nonce` in an encrypted 10-minute cookie. The `id_token` is verified against the IdP's JWKS (RS*/PS256/ES*; never `none`/HS*); `iss`, `aud`, `exp`, `nonce`, and `azp` for multi-audience tokens are checked. `amr` maps to auth strength. `email_verified` is trusted only when the `email` claim is the one mapped.
 
-**SAML 2.0** (ADFS, Ping, OneLogin, Okta/Entra SAML): SP-initiated only. Signed assertions required; audience, issuer and time window checked; `InResponseTo` always required and consumed atomically (no unsolicited or replayed responses); assertion IDs remembered cluster-wide. The admin wizard parses IdP metadata and shows the ACS URL and SP entity ID.
+**SAML 2.0** (ADFS, Ping, OneLogin, Okta/Entra SAML): SP-initiated only. Signed assertions required; audience, issuer and time window checked; `InResponseTo` always required and consumed atomically (no unsolicited or replayed responses); assertion IDs remembered cluster-wide. Responses are **bound to the browser** that started the sign-in (a `__Host-dnb_saml` nonce cookie set at `/start`, SameSite=None so the IdP's cross-site POST carries it): a response posted by any other browser is refused (login CSRF). The admin wizard parses IdP metadata and shows the ACS URL and SP entity ID.
 
 **Account linking** (shared by OIDC and SAML): the IdP identity (provider + subject/NameID) is authoritative. Email links an existing account only the first time and only when trusted (OIDC `email_verified`, an explicit per-IdP opt-in for SAML, or a user created by a SCIM token bound to *that* IdP). Administrator accounts are never auto-linked. New users are created just in time with the `user` role; IdP group mappings sync on every sign-in. SSO failures reach the login page as fixed codes, never attacker-controlled text.
 
@@ -265,7 +265,7 @@ Domains are verified by a DNS TXT record (`_dnb-verify.<domain>` = `dnb-domain-v
 | Per-session budget | 1,200 requests/min (`DNB_SESSION_RATE_PER_MINUTE`), cluster-wide |
 | Sign-in budgets | Per source IP 300/min (an office shares one NAT address); password attempts 10/min per (IP, account); discovery lookups that find no organization 30/min per IP (anti-enumeration) |
 | Invitation links | `/accept-invite#token=…`: the token is in the URL fragment, so it never reaches server or proxy logs |
-| SAML browser binding | `/start` sets a `dnb_saml` nonce cookie (SameSite=None, Secure, path `/api/auth/saml`); the ACS accepts a response only from the browser that holds it (login-CSRF defence, like the OIDC state cookie) |
+| SAML browser binding | `/start` sets a `__Host-dnb_saml` nonce cookie (`dnb_saml` on plain-http localhost; SameSite=None, Secure, HttpOnly, 10 min); the ACS accepts a response only from the browser that holds it (login-CSRF defence, like the OIDC state cookie) |
 
 ## 7. Devices and posture
 
@@ -354,7 +354,7 @@ Every app has an **owner**, a **sensitivity** (low/medium/high/critical), an **i
 ### 8.2 Application lifecycle
 
 1. **Register** (wizard: type → internal address → owner → sensitivity → connector group → who gets access → test connectivity → review). Created as a **draft**.
-2. **Test connectivity**: the connector performs a TCP connect to the internal address (rate-limited).
+2. **Test connectivity**: the connector performs a TCP connect to the internal address (rate-limited). A connector that doesn't know the app yet (created seconds ago) refreshes its allowlist first, so the test works immediately.
 3. **Publish**: users can see and launch it, subject to policy.
 4. **Edit**: owners may edit their apps. Once an app is published or approved, its address, connector group, type and sensitivity are security-admin-only (no retargeting an approved app to another system).
 5. **Decommission**: all sessions end; the app disappears from portals.
@@ -644,7 +644,7 @@ Open **risk signals** add to a user's risk score (low 10, medium 25, high 50, cr
 | Data | Envelope encryption with per-tenant keys; AAD-bound ciphertexts; crypto-shredding; backups useless without the KEK |
 | Availability | Per-IP, per-session, per-app-session, per-agent and per-tenant budgets (cluster-wide); body limits; timeouts; flow control |
 | Audit | Append-only, hash-chained, anchored, streamed, partitioned with verifiable retention |
-| Operations | Startup refuses insecure production config; metrics token; internal endpoints HMAC'd and blocked at the ingress |
+| Operations | Startup refuses insecure production config; metrics token; internal endpoints HMAC'd and refused when they arrive through a proxy (`X-Forwarded-For`) |
 
 ### 15.2 Threat model
 
@@ -713,8 +713,8 @@ History and methodology: [perf/baseline.md](perf/baseline.md); re-run with `npm 
 
 ### 19.1 Topology
 
-- **Kubernetes** (Helm `infra/helm/dnb-platform`): N API replicas, ingress for the console host and the wildcard apps domain (long-lived WebSockets; `/internal/` and `/metrics` denied), optional device mTLS on the ingress (`deviceMtls`).
-- **Database**: managed PostgreSQL with point-in-time recovery; migrations run at startup; the app user must be able to `SET ROLE dnb_app`.
+- **Kubernetes** (Helm `infra/helm/dnb-platform`): N API replicas, ingress for the console host and the wildcard apps domain (long-lived WebSockets; no nginx snippet annotations, which ingress-nginx rejects by default: the API itself refuses `/internal/` and token-less `/metrics` arriving through the ingress), optional device mTLS on the ingress (`deviceMtls`).
+- **Database**: managed PostgreSQL with point-in-time recovery; migrations run at startup, serialized across replicas by an advisory lock (first-run bootstrap too); the app user must be able to `SET ROLE dnb_app`.
 - **Secrets**: `DNB_ENCRYPTION_KEY` (or Vault settings), `DATABASE_URL`, `DNB_PLATFORM_TOKEN`, `DNB_METRICS_TOKEN`.
 - **DNS/TLS**: console hostname + wildcard `*.apps…` certificate (prefer a separate registrable domain for apps).
 - **Connectors**: Helm `infra/helm/dnb-connector` or Docker in each customer network.

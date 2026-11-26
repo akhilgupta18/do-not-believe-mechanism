@@ -91,7 +91,7 @@ Remediation:
 - **Plain English** (`POST /api/policies/parse`) is a deterministic grammar, not an LLM. It always shows "here's what I understood" and refuses unknown names rather than guessing:
   `Allow <groups|users|everyone> to access <apps | all apps | critical-sensitivity apps> [from managed] [healthy|compliant|registered devices] [with MFA | with security keys] [from DE, US] [during business hours] [read-only] [in monitor mode]`
 - **Simulation** (`POST /api/policies/simulate`): what-if for a user × app × device × auth strength × country × risk score, optionally with an unsaved draft.
-- **Impact analysis** (`POST /api/policies/impact`): evaluates every active user × published app before and after a draft or deletion, and reports gained and lost access. The console requires a preview before saving changes to enforce-mode policies.
+- **Impact analysis** (`POST /api/policies/impact`): evaluates every active user × published app before and after a draft or deletion, and reports gained and lost access. One analysis evaluates at most `DNB_IMPACT_MAX_EVALUATIONS` pairs (20,000); larger tenants get a result marked `truncated` with a note in `assumptions`. The console requires a preview before saving changes to enforce-mode policies.
 - **Safe rollout:** create a policy in `monitor` mode, watch `policy.monitor_mismatch` audit events, then switch it to `enforce`.
 
 ## 6. OPA compatibility

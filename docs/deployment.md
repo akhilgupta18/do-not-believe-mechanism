@@ -74,7 +74,7 @@ kubectl -n do-not-believe logs deploy/dnb-api | grep inviteUrl
 
 Plain manifests equivalent to the chart are in `infra/kubernetes/`. They include a NetworkPolicy, a PodDisruptionBudget, a restricted Pod Security profile, and a read-only root filesystem.
 
-**Replicas:** run 2 or more. The manifests set `DNB_INTERNAL_URL=http://$(POD_IP):8080` from the pod IP, allow pod-to-pod traffic on 8080 in the NetworkPolicy, and block `/internal/` at the ingress. Rate limits are enforced per replica, so the effective limit is replicas × limit.
+**Replicas:** run 2 or more. The manifests set `DNB_INTERNAL_URL=http://$(POD_IP):8080` from the pod IP, and allow pod-to-pod traffic on 8080 in the NetworkPolicy. The API refuses `/internal/` requests that arrive through the ingress (they carry `X-Forwarded-For`); no nginx snippet annotation is needed (ingress-nginx rejects them by default). Session, tenant, agent and per-account sign-in budgets are counted cluster-wide; the plain per-IP limits are enforced per replica, so their effective value is replicas × limit.
 
 ## Device mTLS (optional, recommended)
 1. Download the device CA: Devices → Settings, or `GET /api/devices/ca.pem` as an admin. Store it as the secret `dnb-device-ca` (`ca.crt`).
@@ -101,9 +101,10 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" >> .env
 echo "DNB_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .env
 docker compose up --build        # console + API on http://localhost:8080
 ```
+The compose connector reaches the API as `http://api:8080` on the private compose network, which it allows only because compose sets `DNB_ALLOW_INSECURE_CONTROL_PLANE=true`. Real connectors always use https.
 
 ## Database migrations
-Migrations in `apps/api/src/db/migrations/*.sql` are applied automatically at startup, in order, each in a transaction, and recorded in `schema_migrations`. To run them separately (recommended for production change windows): `npm run migrate -w @dnb/api`. Migrations are forward-only. Write additive changes and backfill, then remove old columns in a later release.
+Migrations in `apps/api/src/db/migrations/*.sql` are applied automatically at startup, in order, each in a transaction, and recorded in `schema_migrations`. Replicas starting together are serialized by a Postgres advisory lock, so each migration (and the first-run tenant bootstrap) runs exactly once. To run them separately (recommended for production change windows): `npm run migrate -w @dnb/api`. Migrations are forward-only. Write additive changes and backfill, then remove old columns in a later release.
 
 ## Post-deploy smoke checks
 ```bash

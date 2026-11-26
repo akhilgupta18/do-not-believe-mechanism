@@ -60,6 +60,15 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ UI: edit an app's configuration (address, alias, sensitivity, connector group, owner), edit an IdP's configuration (connection changes require a new test login), rename users
 - ✅ `make dev` stops every service on Ctrl-C (`scripts/dev.mjs` supervisor)
 
+## Review 5 (2026-11-26): full-codebase review ✅
+- ✅ Partial PATCH no longer resets defaulted fields (app sensitivity/environment/description/icon, SIEM format, group description)
+- ✅ SAML responses bound to the starting browser (login CSRF); invitation tokens in the URL fragment; `/metrics` refuses proxied requests without a token
+- ✅ Office-friendly sign-in limits (per IP 300/min, per (IP, account) 10/min, discovery misses 30/min); login page reports unloadable sign-in options
+- ✅ Migrations and bootstrap serialized across replicas; Helm/k8s without snippet annotations; docker compose connector works; no public source maps
+- ✅ Complete (streamed) audit export; connectivity test right after app creation; settings re-check only on posture changes (background); bounded impact analysis; batched entitlement review; narrower cache invalidation (migration 023)
+- ✅ Console: pointer cursor under Tailwind v4, Users paging with filter-aware totals, de-duplicated denial reasons
+- ⬜ Low-severity follow-ups: fail fast when `WEB_ORIGIN` is unset in production; connector process idles (instead of exiting) after revocation; audit-sink lease shorter than a full delivery run; anchor job scans the whole audit index; `/api/portal/apps` re-reads the device per app; clearing a minimum OS version restores the default; group/agent renames skip the duplicate-name check; uncached tunnel re-checks; dead `connectorGroupHealthyFresh`
+
 ## Backlog (prioritised)
 1. ✅ Multiple control-plane replicas (Postgres presence + HMAC replica-to-replica forwarding + job leases; no Redis needed). Suite also runs on real PostgreSQL (`make test-pg`, CI job).
 2. Per-app subdomains for proxied apps (threat model R3)
