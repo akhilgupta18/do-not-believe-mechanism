@@ -30,6 +30,8 @@ export interface ConnectorOptions {
   pollWaitSeconds?: number;
   /** Allow plain http to a non-local control plane (container networks in local demos only). */
   allowInsecure?: boolean;
+  /** Called once when the control plane rejects this connector's credential (revoked/deleted). */
+  onRevoked?: () => void;
 }
 
 interface State { connectorId: string; secret: string; connectorGroupId: string }
@@ -98,7 +100,7 @@ export class Connector {
         body: JSON.stringify({ version: this.o.version ?? VERSION, hostname: osHostname(), metrics: { served: this.stats.served, rejected: this.stats.rejected, errors: this.stats.errors, uptimeSeconds: Math.round((Date.now() - this.stats.startedAt) / 1000) } }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (r.status === 401) { this.log('error', 'credential rejected (connector revoked?) — stopping'); this.stop(); return false; }
+      if (r.status === 401) { this.revoked('heartbeat'); return false; }
       if (!r.ok) { this.log('warn', 'heartbeat failed', { status: r.status }); return false; }
       const body = await r.json() as { apps: AssignedApp[]; heartbeatIntervalSeconds: number };
       this.apps = new Map(body.apps.map((a) => [a.id, a]));
@@ -119,6 +121,15 @@ export class Connector {
     void this.pollLoop();
     this.connectStream();
     this.log('info', 'connector running', { connectorId: this.id, apps: this.apps.size });
+  }
+
+  private revokedOnce = false;
+  /** The credential is gone: stop serving, and tell the host process (which exits, so it's visible). */
+  private revoked(where: string) {
+    if (this.revokedOnce) return; this.revokedOnce = true;
+    this.log('error', 'connector credential rejected (revoked or deleted): stopping. Enroll again with a new token.', { where });
+    this.stop();
+    this.o.onRevoked?.();
   }
 
   stop() {
@@ -142,7 +153,7 @@ export class Connector {
       for (const s of this.tcp.values()) s.destroy();
       this.tcp.clear(); this.flow.clear();
       if (!this.running) return;
-      if (code === 4401) { this.log('error', 'stream channel rejected the credential'); return; }
+      if (code === 4401) { this.revoked('stream channel'); return; }
       const wait = Math.min(30_000, 500 * 2 ** attempt);
       this.log('warn', 'stream channel closed, reconnecting', { code, retryMs: wait });
       setTimeout(() => this.connectStream(attempt + 1), wait);
@@ -222,7 +233,7 @@ export class Connector {
     while (this.running) {
       try {
         const r = await this.f(this.url(`/connector/v1/poll?wait=${this.o.pollWaitSeconds ?? 25}`), { headers: this.headers(), signal: AbortSignal.timeout(((this.o.pollWaitSeconds ?? 25) + 10) * 1000) });
-        if (r.status === 401) { this.stop(); break; }
+        if (r.status === 401) { this.revoked('poll'); break; }
         if (!r.ok) throw new Error(`poll HTTP ${r.status}`);
         backoff = 500;
         const { jobs } = await r.json() as { jobs: Job[] };

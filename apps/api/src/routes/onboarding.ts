@@ -37,8 +37,8 @@ async function derived(db: Db, tenantId: string): Promise<Record<StepKey, boolea
     connector: await n(`SELECT count(*)::int AS n FROM connectors WHERE tenant_id = $1 AND status = 'healthy' AND deleted_at IS NULL`),
     application: await n(`SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND status = 'published' AND deleted_at IS NULL`),
     policy: await n(`SELECT count(*)::int AS n FROM policies WHERE tenant_id = $1 AND effect = 'allow' AND status = 'active' AND deleted_at IS NULL`),
-    test_access: await n(`SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND action IN ('access.allowed', 'policy.simulated')`),
-    audit: await n(`SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND action = 'audit.reviewed'`),
+    test_access: await n(`SELECT (EXISTS (SELECT 1 FROM audit_events WHERE tenant_id = $1 AND action IN ('access.allowed', 'policy.simulated')))::int AS n`),
+    audit: await n(`SELECT (EXISTS (SELECT 1 FROM audit_events WHERE tenant_id = $1 AND action = 'audit.reviewed'))::int AS n`),
   };
 }
 

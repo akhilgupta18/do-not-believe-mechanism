@@ -79,9 +79,11 @@ export class VaultTransitProvider implements KeyProvider {
     return j.data ?? {};
   }
   async currentKekId() {
-    const r = await (this.o.fetchImpl ?? fetch)(`${this.o.addr.replace(/\/$/, '')}/v1/${this.o.mount ?? 'transit'}/keys/${this.o.key}`, { headers: { 'x-vault-token': this.o.token }, signal: AbortSignal.timeout(5000) });
-    const j = await r.json() as { data?: { latest_version?: number } };
-    return `vault:${this.o.key}:v${j.data?.latest_version ?? 1}`;
+    const r = await (this.o.fetchImpl ?? fetch)(`${this.o.addr.replace(/\/$/, '')}/v1/${this.o.mount ?? 'transit'}/keys/${this.o.key}`, { headers: { 'x-vault-token': this.o.token, ...(this.o.namespace ? { 'x-vault-namespace': this.o.namespace } : {}) }, signal: AbortSignal.timeout(5000) });
+    const j = await r.json().catch(() => ({})) as { data?: { latest_version?: number }; errors?: string[] };
+    // Never guess a version on an error: a wrong "current KEK" would make rotate-kek re-wrap (or skip) the wrong keys.
+    if (!r.ok || typeof j.data?.latest_version !== 'number') throw new Error(`Vault transit keys/${this.o.key}: HTTP ${r.status} ${(j.errors ?? []).join('; ')}`.trim());
+    return `vault:${this.o.key}:v${j.data.latest_version}`;
   }
   async wrap(dataKey: Buffer, context: string) {
     const d = await this.call(`encrypt/${this.o.key}`, { plaintext: dataKey.toString('base64'), associated_data: Buffer.from(context).toString('base64') });

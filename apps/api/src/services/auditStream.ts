@@ -56,7 +56,12 @@ export async function postToSink(d: AppDeps, sink: SinkRow, events: Record<strin
   }
 }
 
-export async function deliverSink(d: AppDeps, sink: SinkRow, maxBatches = 10): Promise<number> {
+/**
+ * Deliver up to `maxBatches` batches. With a lease token (deliverWithLease), every write is conditional
+ * on still holding the lease, and each delivered batch renews it: a slow run can't overlap a second
+ * replica's run. The cursor only ever moves forward (a stale run can never rewind it).
+ */
+export async function deliverSink(d: AppDeps, sink: SinkRow, maxBatches = 10, leaseToken: string | null = null): Promise<number> {
   let delivered = 0;
   let cursor = Number(sink.cursor_seq);
   for (let b = 0; b < maxBatches; b++) {
@@ -69,7 +74,7 @@ export async function deliverSink(d: AppDeps, sink: SinkRow, maxBatches = 10): P
     if (!r.ok) {
       const failures = sink.failures + 1;
       const backoffSec = Math.min(900, 5 * 2 ** Math.min(failures - 1, 8));
-      await d.db.query(`UPDATE audit_sinks SET failures = $2, last_error = $3, next_attempt_at = now() + make_interval(secs => $4) WHERE id = $1`, [sink.id, failures, r.error ?? 'delivery failed', backoffSec]);
+      await d.db.query(`UPDATE audit_sinks SET failures = $2, last_error = $3, next_attempt_at = now() + make_interval(secs => $4) WHERE id = $1 AND ($5::text IS NULL OR lease_owner = $5)`, [sink.id, failures, r.error ?? 'delivery failed', backoffSec, leaseToken]);
       d.metrics.auditSinkDeliveries.inc({ result: 'failure' });
       if (failures === 1) {
         await d.audit.record({ tenantId: sink.tenant_id, actor: { type: 'system', label: 'audit-stream' }, action: 'audit.sink_failing', result: 'failure', target: { type: 'audit_sink', id: sink.id, label: sink.name }, reason: r.error });
@@ -80,7 +85,10 @@ export async function deliverSink(d: AppDeps, sink: SinkRow, maxBatches = 10): P
     delivered += events.length;
     const recovered = sink.failures > 0;
     sink.failures = 0;
-    await d.db.query(`UPDATE audit_sinks SET cursor_seq = $2, failures = 0, last_error = NULL, last_delivery_at = now(), next_attempt_at = now() WHERE id = $1`, [sink.id, cursor]);
+    const moved = await d.db.query(`UPDATE audit_sinks SET cursor_seq = $2, failures = 0, last_error = NULL, last_delivery_at = now(), next_attempt_at = now(),
+                                      lease_until = CASE WHEN $3::text IS NULL THEN lease_until ELSE now() + interval '60 seconds' END
+                                     WHERE id = $1 AND cursor_seq < $2 AND ($3::text IS NULL OR lease_owner = $3) RETURNING id`, [sink.id, cursor, leaseToken]);
+    if (!moved.length) break; // lease lost, or another run already delivered further: stop (never rewind)
     d.metrics.auditSinkDeliveries.inc({ result: 'success' });
     if (recovered) await d.audit.record({ tenantId: sink.tenant_id, actor: { type: 'system', label: 'audit-stream' }, action: 'audit.sink_recovered', result: 'success', target: { type: 'audit_sink', id: sink.id, label: sink.name } });
     if (events.length < BATCH) break;
@@ -98,7 +106,7 @@ export async function deliverWithLease(d: AppDeps, sinkId: string, maxBatches = 
     `UPDATE audit_sinks SET lease_owner = $2, lease_until = now() + interval '60 seconds'
       WHERE id = $1 AND enabled AND deleted_at IS NULL AND (lease_until IS NULL OR lease_until < now()) RETURNING *`, [sinkId, token]);
   if (!sink) return null;
-  try { return await deliverSink(d, sink, maxBatches); }
+  try { return await deliverSink(d, sink, maxBatches, token); }
   finally { await d.db.query(`UPDATE audit_sinks SET lease_until = NULL WHERE id = $1 AND lease_owner = $2`, [sinkId, token]); }
 }
 
@@ -118,8 +126,11 @@ export async function auditStreamSweep(d: AppDeps): Promise<number> {
 export async function anchorChains(d: AppDeps): Promise<number> {
   // One anchor per interval across all replicas.
   if (!await d.cluster.lease('audit-anchor', Math.max(30, d.config.anchorMinutes * 60 - 30))) return 0;
-  const heads = await d.db.query<{ tenant_id: string; seq: string; hash: string; action: string }>(
-    `SELECT DISTINCT ON (tenant_id) tenant_id, seq, hash, action FROM audit_events ORDER BY tenant_id, seq DESC`);
+  // One index probe per tenant (DISTINCT ON over audit_events would scan the whole index every interval).
+  const heads = (await d.db.query<{ tenant_id: string; seq: string | null; hash: string | null; action: string | null }>(
+    `SELECT t.id AS tenant_id, e.seq, e.hash, e.action FROM tenants t
+       LEFT JOIN LATERAL (SELECT seq, hash, action FROM audit_events WHERE tenant_id = t.id ORDER BY seq DESC LIMIT 1) e ON true`))
+    .filter((x): x is { tenant_id: string; seq: string; hash: string; action: string } => x.seq !== null);
   let n = 0;
   for (const h of heads) {
     if (h.action === 'audit.anchor') continue; // nothing new since the last anchor

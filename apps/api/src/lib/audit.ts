@@ -1,5 +1,6 @@
 import type { Db } from '../db/index.ts';
 import { newId, sha256 } from './crypto.ts';
+import { asSystem } from '../db/scope.ts';
 
 export type AuditResult = 'success' | 'failure' | 'denied' | 'info';
 
@@ -54,40 +55,109 @@ export const GENESIS = '0'.repeat(64);
 
 export type AuditListener = (e: AuditInput) => void;
 
+/** Most events one group commit writes (one multi-row INSERT). */
+export const AUDIT_BATCH_MAX = 200;
+
+interface Queued { e: AuditInput; id: string; resolve: () => void; reject: (err: unknown) => void }
+
 export class AuditLog {
   private listeners: AuditListener[] = [];
   private db: Db;
-  constructor(db: Db) { this.db = db; }
+  private groupCommit: boolean;
+  /** Per-tenant queues of events waiting for the next group commit (group-commit mode only). */
+  private queues = new Map<string, Queued[]>();
+  private flushing = new Set<string>();
+  /** Transactions written (diagnostics, tests). */
+  commits = 0;
+  /**
+   * `groupCommit` (the app's shared log): concurrent events of one tenant are written together in ONE
+   * transaction under ONE per-tenant lock, instead of a transaction, a lock round trip and a head lookup
+   * per event. The hash chain stays strictly linear (it is still one writer per tenant at a time).
+   */
+  constructor(db: Db, opts: { groupCommit?: boolean } = {}) { this.db = db; this.groupCommit = !!opts.groupCommit; }
   onEvent(l: AuditListener) { this.listeners.push(l); }
 
-  /** Append an event. Pass a transaction handle to make the audit write atomic with the change. */
+  /**
+   * Append an event; resolves once it is durably written. Pass a transaction handle to make the audit
+   * write atomic with the change (then it is written inside that transaction, never batched).
+   */
   async record(e: AuditInput, db: Db = this.db): Promise<string> {
     const id = newId('evt');
-    await db.tx(async (t) => {
-      // Serialise writers per tenant so the hash chain is linear.
-      await t.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`audit:${e.tenantId}`]);
-      // After retention archived older months, the chain continues from the checkpoint hash.
-      const last = await t.one<{ hash: string }>('SELECT hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [e.tenantId])
-        ?? await t.one<{ hash: string }>('SELECT hash FROM audit_checkpoints WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [e.tenantId]);
-      const prev = last?.hash ?? GENESIS;
+    if (!this.groupCommit || db !== this.db) {
+      await db.tx((t) => this.write(t, e.tenantId, [{ e, id }]));
+      this.commits++;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        const q = this.queues.get(e.tenantId) ?? []; q.push({ e, id, resolve, reject }); this.queues.set(e.tenantId, q);
+        if (!this.flushing.has(e.tenantId)) void this.flush(e.tenantId);
+      });
+    }
+    for (const l of this.listeners) { try { l(e); } catch { /* listeners must not break auditing */ } }
+    return id;
+  }
+
+  /** Drain one tenant's queue: everything queued so far goes into the next transaction. */
+  private async flush(tenantId: string) {
+    this.flushing.add(tenantId);
+    try {
+      for (;;) {
+        await Promise.resolve(); // let events raised in the same tick join this batch
+        const q = this.queues.get(tenantId) ?? [];
+        if (!q.length) return;
+        const batch = q.splice(0, AUDIT_BATCH_MAX);
+        try {
+          // Rows are server-built with their tenant; written in system scope so a batch never depends on
+          // the row-level-security scope of whichever request happened to start the flush.
+          await asSystem(() => this.db.tx((t) => this.write(t, tenantId, batch)));
+          this.commits++;
+          for (const b of batch) b.resolve();
+        } catch (err) {
+          // One bad event must not fail the others: retry them one by one (each in its own transaction).
+          if (batch.length === 1) { batch[0]!.reject(err); continue; }
+          for (const b of batch) {
+            try { await asSystem(() => this.db.tx((t) => this.write(t, tenantId, [b]))); this.commits++; b.resolve(); } catch (e) { b.reject(e); }
+          }
+        }
+      }
+    } finally {
+      this.flushing.delete(tenantId);
+      if (this.queues.get(tenantId)?.length) void this.flush(tenantId); // raced in during the finally
+      else this.queues.delete(tenantId);
+    }
+  }
+
+  /** Write events of ONE tenant, in order, continuing that tenant's hash chain. */
+  private async write(t: Db, tenantId: string, items: { e: AuditInput; id: string }[]) {
+    // Serialise writers per tenant so the hash chain is linear.
+    await t.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`audit:${tenantId}`]);
+    // After retention archived older months, the chain continues from the checkpoint hash.
+    const last = await t.one<{ hash: string }>('SELECT hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId])
+      ?? await t.one<{ hash: string }>('SELECT hash FROM audit_checkpoints WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId]);
+    let prev = last?.hash ?? GENESIS;
+    // Sequence numbers allocated explicitly and assigned in chain order (verification walks by seq), so
+    // the order never depends on how the database evaluates column defaults of a multi-row INSERT.
+    const seqs = (await t.query<{ s: string }>(`SELECT nextval('audit_events_seq_seq')::text AS s FROM generate_series(1, $1::int)`, [items.length]))
+      .map((r) => BigInt(r.s)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const values: string[] = []; const params: unknown[] = [];
+    for (const [k, { e, id }] of items.entries()) {
       const row = {
-        id, tenant_id: e.tenantId, occurred_at: new Date().toISOString(), actor_type: e.actor.type, actor_id: e.actor.id ?? null,
+        id, tenant_id: tenantId, occurred_at: new Date().toISOString(), actor_type: e.actor.type, actor_id: e.actor.id ?? null,
         actor_label: e.actor.label ?? null, action: e.action, target_type: e.target?.type ?? null, target_id: e.target?.id ?? null,
         target_label: e.target?.label ?? null, result: e.result, source_ip: e.sourceIp ?? null, device_id: e.deviceId ?? null,
         request_id: e.requestId ?? null, reason: e.reason ?? null, details: jsonRoundTrip(redact(e.details ?? {})), risk_context: jsonRoundTrip(redact(e.riskContext ?? {})),
       };
       const hash = hashOf(prev, row);
-      await t.query(
-        `INSERT INTO audit_events (id, tenant_id, occurred_at, actor_type, actor_id, actor_label, action, target_type, target_id, target_label,
-           result, source_ip, device_id, request_id, reason, details, risk_context, prev_hash, hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-        [row.id, row.tenant_id, row.occurred_at, row.actor_type, row.actor_id, row.actor_label, row.action, row.target_type, row.target_id,
-         row.target_label, row.result, row.source_ip, row.device_id, row.request_id, row.reason, JSON.stringify(row.details),
-         JSON.stringify(row.risk_context), prev, hash],
-      );
-    });
-    for (const l of this.listeners) { try { l(e); } catch { /* listeners must not break auditing */ } }
-    return id;
+      const n = params.length;
+      values.push(`(${Array.from({ length: 20 }, (_, i) => `$${n + i + 1}`).join(',')})`);
+      params.push(seqs[k]!.toString(), row.id, row.tenant_id, row.occurred_at, row.actor_type, row.actor_id, row.actor_label, row.action, row.target_type, row.target_id,
+        row.target_label, row.result, row.source_ip, row.device_id, row.request_id, row.reason, JSON.stringify(row.details),
+        JSON.stringify(row.risk_context), prev, hash);
+      prev = hash;
+    }
+    await t.query(
+      `INSERT INTO audit_events (seq, id, tenant_id, occurred_at, actor_type, actor_id, actor_label, action, target_type, target_id, target_label,
+         result, source_ip, device_id, request_id, reason, details, risk_context, prev_hash, hash)
+       VALUES ${values.join(',')}`, params);
   }
 
   /**

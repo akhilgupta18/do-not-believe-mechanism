@@ -52,4 +52,12 @@ describe('StreamHub', () => {
     ws.close();
     await expect(p).rejects.toThrow(/disconnected/);
   });
+
+  it('closes a stream the connector opens after the broker gave up waiting', () => {
+    const hub = new StreamHub();
+    const ws = new FakeWs();
+    hub.attach('con_1', 'grp', ws as never);
+    ws.emit('message', Buffer.from(JSON.stringify({ t: 'opened', sid: 4242 })), false); // no pending open: too late
+    expect(ws.sent.map(String)).toContain(JSON.stringify({ t: 'close', sid: 4242 }));
+  });
 });

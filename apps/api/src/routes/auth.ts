@@ -234,8 +234,11 @@ export default async function authRoutes(app: FastifyInstance) {
     if (body.password.toLowerCase().includes(u.email.split('@')[0]!.toLowerCase())) {
       throw new AppError('VALIDATION_FAILED', 'Your password must not contain your email name.', { fields: [{ path: 'password', message: 'Must not contain your email name' }] });
     }
-    await db.query(`UPDATE users SET password_hash = $2, status = 'active', invite_token_hash = NULL, invite_expires_at = NULL, display_name = COALESCE($3, display_name), updated_at = now() WHERE id = $1`,
-      [u.id, await hashPassword(body.password), body.displayName ?? null]);
+    // Consume the invitation atomically: of two concurrent submits only one sets the password and signs in.
+    const done = await db.query(`UPDATE users SET password_hash = $2, status = 'active', invite_token_hash = NULL, invite_expires_at = NULL, display_name = COALESCE($3, display_name), updated_at = now()
+                                  WHERE id = $1 AND invite_token_hash = $4 AND status = 'invited' RETURNING id`,
+      [u.id, await hashPassword(body.password), body.displayName ?? null, sha256(body.token)]);
+    if (done.length === 0) throw new AppError('NOT_FOUND', 'This invitation link is invalid or has expired. Ask your administrator for a new one.');
     await audit.record({ tenantId: u.tenant_id, actor: { type: 'user', id: u.id, label: u.email }, action: 'user.invite_accepted', result: 'success', sourceIp: req.clientIp, requestId: req.id, target: { type: 'user', id: u.id, label: u.email } });
     // SSO-only organization: the account is activated, but people sign in through the IdP. Super admins
     // still get a session here: an operator-issued invitation is the documented break-glass recovery.

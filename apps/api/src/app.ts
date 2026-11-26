@@ -15,9 +15,10 @@ import { AppError } from './lib/errors.ts';
 import { createMetrics, type Metrics } from './lib/metrics.ts';
 import { traceContext } from './lib/tracing.ts';
 import { hasForbiddenControlChars } from './lib/http.ts';
+import { isInternalSource } from './lib/ssrf.ts';
 import { AccessService } from './services/access.ts';
 import { TenantLimiter } from './services/tenant.ts';
-import { AgentGuard } from './services/agents.ts';
+import { AGENT_KILL_CHANNEL, AgentGuard } from './services/agents.ts';
 import { Keyring, providerFromEnv } from './services/keys.ts';
 import { authCache } from './services/authCache.ts';
 import { SharedRateLimiter } from './services/rateLimit.ts';
@@ -102,7 +103,7 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
   SESSION_COOKIE = `${host}dnb_session`; CSRF_COOKIE = `${host}dnb_csrf`; DEVICE_COOKIE = `${host}dnb_device`;
   APP_COOKIE = `${host}dnb_app`; LAUNCH_COOKIE = `${host}dnb_launch`;
   const metrics = createMetrics();
-  const audit = new AuditLog(db);
+  const audit = new AuditLog(db, { groupCommit: true });
   audit.onEvent((e) => metrics.auditEvents.inc({ action: e.action, result: e.result }));
   const hub = new TunnelHub();
   const streams = new StreamHub();
@@ -133,6 +134,9 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
   const tenantLimiter = new TenantLimiter(db, limiter);
   const agentGuard = new AgentGuard({ db, audit });
   agentGuard.shared = limiter;
+  // Agent kill switches reach live tunnels on every replica immediately (services/agents.ts).
+  const stopAgentKill = await db.listen(AGENT_KILL_CHANNEL, (p) => agentGuard.closeAll(p.split(',').filter(Boolean)));
+  app.addHook('onClose', async () => stopAgentKill());
   app.decorate('deps', { config, db, audit, metrics, hub, streams, cluster, access, tenantLimiter, agentGuard, keys, limiter });
   app.decorateRequest('auth', null);
   app.decorateRequest('clientIp', '');
@@ -170,8 +174,11 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
     max: config.rateLimitPerMinute,
     timeWindow: '1 minute',
     keyGenerator: (req) => req.ip,
-    // Replica-to-replica calls are HMAC-authenticated and must not be throttled by the per-IP limit.
-    allowList: (req) => (req.url ?? '').startsWith('/internal/'),
+    // Replica-to-replica calls are HMAC-authenticated and must not be throttled by the per-IP limit, but
+    // only real ones are exempt: signed, sent pod to pod (private source, no proxy hop). Anyone else
+    // hammering /internal/ is throttled like any other client.
+    allowList: (req) => (req.url ?? '').startsWith('/internal/') && typeof req.headers['x-dnb-internal-sig'] === 'string'
+      && req.headers['x-forwarded-for'] === undefined && isInternalSource(req.ip),
     errorResponseBuilder: (req, ctx) => ({ statusCode: 429, error: { code: 'RATE_LIMITED', message: `Too many requests. Try again in ${Math.ceil(ctx.ttl / 1000)} seconds.`, requestId: req.id } }),
   });
 

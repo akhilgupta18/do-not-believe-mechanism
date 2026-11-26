@@ -91,6 +91,18 @@ export async function decideAgent(d: AppDeps, p: AgentPrincipal, app: AppFacts, 
   });
 }
 
+/**
+ * Cut agents off on EVERY replica now (live TCP tunnels are held by whichever replica accepted them):
+ * a NOTIFY on `dnb_agent_kill` that each replica's AgentGuard listens to. Payloads stay below the
+ * NOTIFY size limit by chunking.
+ */
+export const AGENT_KILL_CHANNEL = 'dnb_agent_kill';
+export async function broadcastAgentKill(db: Db, agentIds: string[]): Promise<void> {
+  for (let i = 0; i < agentIds.length; i += 100) {
+    await asSystem(() => db.query(`SELECT pg_notify('${AGENT_KILL_CHANNEL}', $1)`, [agentIds.slice(i, i + 100).join(',')]));
+  }
+}
+
 /** Codes that reflect the agent's own behaviour (counted towards automatic suspension). */
 const BEHAVIOURAL = new Set(['NOT_ENTITLED', 'EXPLICIT_DENY', 'API_NOT_ALLOWED', 'IP_NOT_ALLOWED', 'DELEGATION_SCOPE', 'DELEGATION_REQUIRED', 'DELEGATOR_NOT_ENTITLED', 'SENSITIVITY_GUARDRAIL', 'RATE_LIMITED']);
 
@@ -117,8 +129,10 @@ export class AgentGuard {
   /** Register a long-lived connection (TCP tunnel) to be closed the moment the agent is cut off. */
   track(agentId: string, close: () => void): () => void {
     const s = this.live.get(agentId) ?? new Set(); s.add(close); this.live.set(agentId, s);
-    return () => s.delete(close);
+    return () => { s.delete(close); if (!s.size && this.live.get(agentId) === s) this.live.delete(agentId); };
   }
+  /** Number of agents with live connections on this replica (diagnostics, tests). */
+  get trackedAgents() { return this.live.size; }
   closeAll(agentIds?: string[]) {
     for (const [id, s] of this.live) if (!agentIds || agentIds.includes(id)) { for (const f of [...s]) f(); s.clear(); }
   }
@@ -138,6 +152,7 @@ export class AgentGuard {
       [newId('risk'), p.tenantId, p.delegation?.userId ?? null, `Agent "${p.agentName}": ${reason}`]);
     await this.d.audit.record({ tenantId: p.tenantId, actor: { type: 'system', label: 'agent safeguard' }, action: 'agent.auto_suspended', result: 'success', target: { type: 'agent', id: p.agentId, label: p.agentName }, reason });
     this.closeAll([p.agentId]);
+    await broadcastAgentKill(this.d.db, [p.agentId]);
     return true;
   }
 }

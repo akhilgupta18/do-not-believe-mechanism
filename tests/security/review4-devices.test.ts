@@ -74,6 +74,25 @@ describe('review 4 — devices (no ingress mTLS)', () => {
     expect(ok.statusCode).toBe(201); // the same code still works
   });
 
+  it('DV-2b (review 5): a refused enrollment (plan quota) neither spends the code nor leaves a device behind', async () => {
+    const alice = new Client(h.app); await alice.login('alice');
+    const code = (await alice.post('/api/portal/devices/enrollments')).body.code;
+    const T = 'tnt_demo0000000000000000000000000';
+    const n = (await h.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1 AND deleted_at IS NULL`, [T]))!.n;
+    await h.db.query(`UPDATE tenants SET quotas = $2 WHERE id = $1`, [T, JSON.stringify({ maxDevices: n })]);
+    try {
+      const refused = await h.app.inject({ method: 'POST', url: '/api/device-agent/enroll', payload: { ...facts, code, name: 'dv2b', csr: await csr() } });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().error.code).toBe('QUOTA_EXCEEDED');
+      expect((await h.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM devices WHERE name = 'dv2b'`))!.n).toBe(0);
+      expect((await h.db.one<{ used: boolean }>(`SELECT used_at IS NOT NULL AS used FROM device_enrollments WHERE code_hash = encode(sha256(convert_to($1, 'UTF8')), 'hex')`, [code]))!.used).toBe(false);
+    } finally { await h.db.query(`UPDATE tenants SET quotas = '{}' WHERE id = $1`, [T]); }
+    const ok = await h.app.inject({ method: 'POST', url: '/api/device-agent/enroll', payload: { ...facts, code, name: 'dv2b', csr: await csr() } });
+    expect(ok.statusCode).toBe(201); // the same code still works, and the device has its certificate
+    expect(ok.json().certificate).toMatch(/BEGIN CERTIFICATE/);
+    expect((await h.db.one<{ fp: string | null }>(`SELECT cert_fingerprint AS fp FROM devices WHERE id = $1`, [ok.json().deviceId]))!.fp).toMatch(/^[0-9a-f]{64}$/);
+  });
+
   it('DV-3: a device that stopped checking in is blocked (checkin_fresh is blocking)', () => {
     const r = evaluatePosture({ id: 'd', managed: true, osType: 'macos', osVersion: '15.1', diskEncrypted: true, edrRunning: true, firewallEnabled: true,
       lastCheckinAt: new Date(Date.now() - 2 * DAY).toISOString() }, DEFAULT_POSTURE_PROFILE);

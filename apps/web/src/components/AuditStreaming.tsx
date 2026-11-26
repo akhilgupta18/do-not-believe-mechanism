@@ -76,7 +76,7 @@ export function AuditStreaming({ canWrite }: { canWrite: boolean }) {
                     <div className="min-w-0">
                       <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">{s.name} <SinkStatus s={s} /> <Badge>{FORMAT_LABEL[s.format]}</Badge></p>
                       <p className="truncate font-mono text-xs text-slate-500" title={s.url}>{s.url}</p>
-                      <p className="text-xs text-slate-500">{s.lag === 0 ? 'Up to date' : `${s.lag.toLocaleString()} event${s.lag === 1 ? '' : 's'} waiting`} · {s.last_delivery_at ? `last delivery ${timeAgo(s.last_delivery_at)}` : 'nothing delivered yet'}</p>
+                      <p className="text-xs text-slate-500">{s.lag === 0 ? 'Up to date' : `${s.lag > 10_000 ? 'More than 10,000' : s.lag.toLocaleString()} event${s.lag === 1 ? '' : 's'} waiting`} · {s.last_delivery_at ? `last delivery ${timeAgo(s.last_delivery_at)}` : 'nothing delivered yet'}</p>
                     </div>
                     {canWrite && (
                       <div className="flex flex-wrap gap-1">

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S npx tsx
+#!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Connector } from './connector.ts';
@@ -36,7 +36,8 @@ if (values.demo) {
 }
 const allowInsecure = process.env.DNB_ALLOW_INSECURE_CONTROL_PLANE === 'true';
 if (allowInsecure && !url.startsWith('https://')) console.warn(JSON.stringify({ level: 'warn', msg: 'DNB_ALLOW_INSECURE_CONTROL_PLANE=true: the connector credential travels over plain http. Local demos only.' }));
-const c = new Connector({ controlPlaneUrl: url, enrollmentToken: token, stateDir, allowInsecure, name: values.name ?? process.env.DNB_CONNECTOR_NAME ?? (values.demo ? 'hq-connector-sim' : undefined) });
+// Revoked: exit non-zero so the container/service is visibly failing (it would otherwise idle forever as "running").
+const c = new Connector({ controlPlaneUrl: url, enrollmentToken: token, stateDir, allowInsecure, onRevoked: () => process.exit(3), name: values.name ?? process.env.DNB_CONNECTOR_NAME ?? (values.demo ? 'hq-connector-sim' : undefined) });
 const start = async () => {
   for (let attempt = 1; ; attempt++) {
     try { await c.start(); return; }

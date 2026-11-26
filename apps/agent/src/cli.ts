@@ -1,4 +1,4 @@
-#!/usr/bin/env -S npx tsx
+#!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { AGENT_VERSION, DeviceAgent } from './agent.ts';
 import { collectFacts } from './collectors.ts';

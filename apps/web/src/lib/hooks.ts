@@ -20,6 +20,12 @@ export function useApiQuery<T>(path: string | null, query?: Q, opts: { pollMs?: 
   const seq = useRef(0);
   const queryRef = useRef(query);
   queryRef.current = query;
+  const hasData = useRef(false);
+  // A different resource (e.g. /api/users/A → /api/users/B): never show the previous one's data under
+  // the new URL while it loads. Query changes (search, filters, paging) keep the current data meanwhile.
+  const lastPath = useRef(path);
+  if (lastPath.current !== path) { lastPath.current = path; hasData.current = false; }
+  useEffect(() => { setDataState(undefined); setError(null); }, [path]);
 
   const load = useCallback(async (background = false) => {
     if (!path) { setLoading(false); return; }
@@ -27,9 +33,11 @@ export function useApiQuery<T>(path: string | null, query?: Q, opts: { pollMs?: 
     if (!background) setLoading(true);
     try {
       const d = await http.get<T>(path, queryRef.current);
-      if (my === seq.current) { setDataState(d); setError(null); }
+      if (my === seq.current) { setDataState(d); setError(null); hasData.current = true; }
     } catch (e) {
-      if (my === seq.current) setError(e);
+      // A failed background refresh (polling) keeps the last good data on screen instead of replacing
+      // the page with an error; foreground loads and loads without any data still report the error.
+      if (my === seq.current && (!background || !hasData.current)) setError(e);
     } finally {
       if (my === seq.current) setLoading(false);
     }

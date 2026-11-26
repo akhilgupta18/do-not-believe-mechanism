@@ -71,9 +71,16 @@ export function PortalHome() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apps.data, params]);
 
-  const reverify = async () => {
+  /**
+   * Sign in again with MFA, then come straight back to the app that asked for it: the app goes into this
+   * page's URL first (without launching it now), and once signed out the route guard sends the user to
+   * /login?next=<this URL>, so the portal re-runs the launch after sign-in.
+   */
+  const reverify = async (app?: PortalApp) => {
+    launchHandled.current = true;
+    if (app) setParams({ launch: app.alias }, { replace: true });
     await logout();
-    nav('/login?next=/portal', { replace: true });
+    nav(`/login?next=${encodeURIComponent(app ? `/portal?launch=${encodeURIComponent(app.alias)}` : '/portal')}`, { replace: true });
   };
 
   const stepUp = async (simulated = false) => {
@@ -98,7 +105,7 @@ export function PortalHome() {
       ctas.push(<ButtonLink key="dev" to="/portal/device" icon={<Laptop className="h-4 w-4" aria-hidden />} onClick={() => setDenial(null)}>How to fix: go to My device</ButtonLink>);
     }
     if (code === 'MFA_REQUIRED' || outcome === 'REQUIRE_MFA' || code === 'SESSION_TOO_OLD' || (code === 'STEP_UP_REQUIRED' && session?.user?.authStrength === 'password')) {
-      ctas.push(<Button key="mfa" onClick={reverify} icon={<LogIn className="h-4 w-4" aria-hidden />}>Verify with MFA</Button>);
+      ctas.push(<Button key="mfa" onClick={() => void reverify(d.app)} icon={<LogIn className="h-4 w-4" aria-hidden />}>Verify with MFA</Button>);
     }
     if ((code === 'STEP_UP_REQUIRED' || outcome === 'REQUIRE_STEP_UP') && session?.user?.authStrength !== 'phishing_resistant') {
       ctas.push(<Button key="key" onClick={() => void stepUp()} loading={stepping} icon={<KeyRound className="h-4 w-4" aria-hidden />}>Verify with a passkey</Button>);
@@ -134,7 +141,7 @@ export function PortalHome() {
                   <p className="text-sm text-slate-600 dark:text-slate-400">{a.description}</p>
                 </div>
                 {a.kind === 'mfa'
-                  ? <Button size="sm" variant="secondary" onClick={reverify}>Verify with MFA</Button>
+                  ? <Button size="sm" variant="secondary" onClick={() => void reverify()}>Verify with MFA</Button>
                   : <ButtonLink size="sm" variant="secondary" to="/portal/device">{a.kind === 'register_device' ? 'Register' : 'Review'}</ButtonLink>}
               </Card>
             ))}

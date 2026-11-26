@@ -8,7 +8,7 @@ Browser ──▶ Control plane (policy decision + broker + console) ◀── o
 
 ## Quick start (local demo)
 
-Requires **Node.js ≥ 22.12**. Nothing else: the API embeds PostgreSQL (PGlite) when `DATABASE_URL` is unset.
+Requires **Node.js ≥ 22.18** (images and CI use Node 26). Nothing else: the API embeds PostgreSQL (PGlite) when `DATABASE_URL` is unset.
 
 ```bash
 make dev          # installs deps, starts API + console + connector simulator, seeds demo data

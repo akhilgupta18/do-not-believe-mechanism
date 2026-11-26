@@ -118,6 +118,38 @@ describe('multi-replica control plane', () => {
     expect([4401, -1]).toContain(code); // refused before (HTTP 401) or right after the upgrade
   });
 
+  it('a relay request abandoned while the connector opens the stream leaves no stream behind (review 5)', async () => {
+    const conns = () => new Promise<number>((r) => echo.getConnections((_e, n) => r(n)));
+    await expect.poll(conns, { timeout: 5000 }).toBe(0); // earlier tests' tunnels have closed
+    const before = 0;
+    const path = `/internal/v1/stream?group=cg_hq&app=app_echo&host=127.0.0.1&port=${echoPort}`;
+    // A slow connector: the stream opens only after the requesting replica has given up.
+    const hub = B.deps.streams; const open = hub.open.bind(hub); let opened = false;
+    hub.open = (async (...a: Parameters<typeof open>) => { await new Promise((r) => setTimeout(r, 300)); const s = await open(...a); opened = true; return s; }) as typeof hub.open;
+    try {
+      await new Promise<void>((resolve) => {
+        const ws = new WebSocket(baseB.replace('http', 'ws') + path, { headers: signInternal(B.deps.cluster.key, 'GET', path) });
+        ws.on('open', () => ws.terminate()); // the requesting replica gives up before "opened"
+        ws.on('close', () => resolve()); ws.on('error', () => resolve());
+      });
+      await expect.poll(() => opened, { timeout: 5000 }).toBe(true);
+    } finally { hub.open = open; }
+    await expect.poll(conns, { timeout: 5000 }).toBe(before); // the private app connection was closed again
+    expect(B.deps.streams.local().length).toBe(1); // the connector's channel itself is untouched
+  });
+
+  it('disabling an agent on one replica closes its live tunnels on every replica at once (review 5)', async () => {
+    const admin = new Client(A); await admin.login('admin');
+    const ag = await admin.post('/api/agents', { name: 'Cluster bot' });
+    let closedOnB = 0;
+    const untrack = B.deps.agentGuard.track(ag.body.id, () => { closedOnB++; }); // a tunnel held by replica B
+    const other = B.deps.agentGuard.track('agt_unrelated', () => { throw new Error('wrong agent closed'); });
+    expect((await admin.patch(`/api/agents/${ag.body.id}`, { status: 'disabled' })).status).toBe(200); // handled by replica A
+    await expect.poll(() => closedOnB, { timeout: 3000 }).toBe(1);
+    untrack(); other();
+    expect(B.deps.agentGuard.trackedAgents).toBe(0); // no empty bookkeeping left behind
+  });
+
   it('ignores presence on replicas that stopped heartbeating', async () => {
     await db.query(`UPDATE replicas SET last_seen_at = now() - interval '1 minute' WHERE id = $1`, [B.deps.cluster.replicaId]);
     expect(await A.deps.cluster.owners('cg_hq', 'poll')).toEqual([]);

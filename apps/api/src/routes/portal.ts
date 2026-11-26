@@ -165,9 +165,10 @@ export default async function portalRoutes(app: FastifyInstance) {
   route(app, { method: 'GET', url: '/api/portal/apps', summary: 'Apps for the current user with live access status', tag: 'Portal' }, async (req) => {
     const a = requireAuth(req);
     const apps = await db.query<AppFacts & { description: string; icon: string; environment: string }>(`SELECT * FROM applications WHERE tenant_id = $1 AND status = 'published' AND deleted_at IS NULL ORDER BY name`, [a.tenantId]);
+    const device = await currentDevice(d, req, a.userId); // once, not once per app
     const items = [];
     for (const ap of apps) {
-      const { decision } = await decideFor(req, a, ap, 'connect', false);
+      const { decision } = await decideFor(req, a, ap, 'connect', false, device);
       const entitled = !['NOT_ENTITLED', 'EXPLICIT_DENY'].includes(decision.code);
       items.push({
         id: ap.id, name: ap.name, description: ap.description, icon: ap.icon, appType: ap.app_type, sensitivity: ap.sensitivity, environment: ap.environment, alias: ap.public_alias,
@@ -573,7 +574,7 @@ export default async function portalRoutes(app: FastifyInstance) {
           if (err.code === 'DNB_UPLOAD_TOO_LARGE') return reply.status(413).type('text/html').send(denyPage('Upload too large', { reasons: [`Uploads are limited to ${Math.round(MAX_UPLOAD / 1048576)} MB.`], remediation: ['Contact your administrator if you need to send larger files.'] }, req.id, config.webOrigin));
           if (err.code === 'ETIMEDOUT') return reply.status(504).type('text/html').send(denyPage(`${ap.name} timed out`, { reasons: ['The application did not answer in time.'], remediation: ['Try again in a moment.'] }, req.id, config.webOrigin));
           // Details (internal host, port, TLS names) go to the log, not to the user's browser.
-          if (!(err instanceof NoStreamError)) { req.log.warn({ err: err.message, app: ap.id }, 'connector could not reach app'); return unavailable(`The connector could not reach the application. Quote request ID ${req.id} to IT.`); }
+          if (!(err instanceof NoStreamError)) { const f = upstreamFailure(err.code, req.id); req.log.warn({ err: err.message, code: err.code, app: ap.id }, f.log); return unavailable(f.user); }
           // The stream channel went away between the check and the open: fall through to long-poll.
         }
       }
@@ -609,10 +610,24 @@ export function safeRelativePath(p: string | undefined | null): string | null {
   } catch { return null; }
 }
 
-function rewriteLocation(loc: string, ap: AppFacts): string {
+/** Redirects to the app's own internal address become relative (the app's public origin). */
+export function rewriteLocation(loc: string, ap: Pick<AppFacts, 'internal_host' | 'internal_port'>): string {
+  const norm = (h: string) => h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   try {
-    const u = new URL(loc, `http://${ap.internal_host}:${ap.internal_port}`);
-    if (u.hostname === ap.internal_host) return `${u.pathname}${u.search}${u.hash}`;
+    const u = new URL(loc, `http://${ap.internal_host.includes(':') ? `[${ap.internal_host}]` : ap.internal_host}:${ap.internal_port}`);
+    // Host names are case-insensitive and may carry a trailing dot; the port may be implicit or explicit.
+    if (norm(u.hostname) === norm(ap.internal_host)) return `${u.pathname}${u.search}${u.hash}`;
   } catch { /* fallthrough */ }
   return loc;
+}
+
+/** What to log (for IT) and what to show the user when the connector path to the app fails. */
+export function upstreamFailure(code: string | undefined, requestId: string): { log: string; user: string } {
+  if (code && /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO|ERR_TLS|ALTNAME/.test(code)) {
+    return {
+      log: `upstream TLS certificate not trusted (${code}): if the app uses an internal CA, add it to the gateway with NODE_EXTRA_CA_CERTS, and check that the certificate names the app's internal host`,
+      user: `The application's security certificate is not trusted by the access gateway. Quote request ID ${requestId} to IT.`,
+    };
+  }
+  return { log: 'connector could not reach app', user: `The connector could not reach the application. Quote request ID ${requestId} to IT.` };
 }

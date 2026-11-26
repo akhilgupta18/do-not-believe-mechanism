@@ -47,12 +47,18 @@ export default async function internalRoutes(app: FastifyInstance) {
 
     internal.get('/internal/v1/stream', { websocket: true }, async (socket: WebSocket, req) => {
       if (deny(req, '')) { socket.close(4401, 'unauthorized'); return; }
-      const early: Buffer[] = [];
-      socket.on('message', (d: Buffer) => early.push(d));
+      const early: Buffer[] = []; let earlyBytes = 0;
+      socket.on('message', (d: Buffer) => { early.push(d); earlyBytes += d.length; if (earlyBytes > 256 * 1024) socket.pause(); });
+      // The requesting replica may give up while the connector opens the stream: remember it, so the
+      // stream opened for nobody is ended instead of staying open on the connector forever.
+      let gone = false;
+      socket.once('close', () => { gone = true; });
       const q = req.query as Record<string, string>;
       let stream;
       try { stream = await streams.open(q.group!, q.app!, q.host!, Number(q.port), { localOnly: true }); }
       catch (e) { socket.close(4503, (e as Error).message.slice(0, 120)); return; }
+      if (gone || socket.readyState !== socket.OPEN) { stream.end(); return; }
+      socket.resume();
       // Wire synchronously (no await between open and listeners): see routes/tunnel.ts.
       socket.removeAllListeners('message');
       for (const d of early) stream.write(d);

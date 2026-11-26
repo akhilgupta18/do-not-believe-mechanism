@@ -211,6 +211,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
 
   route(app, { method: 'PATCH', url: '/api/groups/:id', summary: 'Rename or describe a group', tag: 'Groups', permission: 'groups:write', body: patchSchema(groupBody) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'groups:write');
+    if (body.name && await db.one(`SELECT 1 FROM groups WHERE tenant_id = $1 AND lower(name) = lower($2) AND id <> $3 AND deleted_at IS NULL`, [a.tenantId, body.name, req.params.id])) throw new AppError('CONFLICT', 'A group with this name already exists.');
     const g = await db.one(`UPDATE groups SET name = COALESCE($3, name), description = COALESCE($4, description), updated_at = now() WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id, body.name ?? null, body.description ?? null]);
     if (!g) throw notFound('Group');
     await audit.record({ ...auditBase(req), action: 'group.updated', result: 'success', target: { type: 'group', id: req.params.id, label: String(g.name) }, details: body });

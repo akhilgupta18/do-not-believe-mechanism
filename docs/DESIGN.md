@@ -110,7 +110,7 @@ In priority order:
 | **Connector group** | Interchangeable connectors for one network location; apps are assigned to groups. |
 | **Policy** | Rule that allows or denies subjects access to targets under conditions, with obligations (§9). |
 | **Decision** | Result of a policy evaluation: an outcome (ALLOW, DENY, REQUIRE_MFA…), a reason code, plain-language reasons, remediation, obligations and an admin-only trace. |
-| **Access session** | Created when a user is allowed into an app; carries the app-origin cookie or the TCP tunnel credential; re-verified continuously. |
+| **Access session** | Created when a user is allowed into an app; carries the app-origin cookie or the TCP tunnel credential; re-verified continuously (TCP tunnels through the trigger-invalidated cache; a tunnel tolerates 2 failed re-checks during a database blip and fails closed on the 3rd). |
 | **Launch** | The three-hop flow that turns a portal decision into an app-origin session bound to the requesting user and browser. |
 | **Identity headers** | Signed `X-DNB-*` headers the broker adds so apps know who is calling (v2 signature). |
 | **Agent (AI agent / service account)** | Non-human principal with OAuth client credentials (§12). Not to be confused with the device agent. |
@@ -303,7 +303,7 @@ dnb-agent run (service)
 | `device_certificate` | optional | blocking | valid certificate (presented over mTLS when configured) |
 | `checkin_fresh` | ≤ 24 h | blocking | last check-in time |
 
-Status: **healthy** (all pass), **warning** (only advisory failures), **blocked** (any blocking failure), **unknown** (no device). Each check carries a plain message and remediation ("Turn on FileVault in System Settings › Privacy & Security, then re-run the posture check."). The tenant edits the profile in Settings → Device posture; changing it re-evaluates every device.
+Status: **healthy** (all pass), **warning** (only advisory failures), **blocked** (any blocking failure), **unknown** (no device). Each check carries a plain message and remediation ("Turn on FileVault in System Settings › Privacy & Security, then re-run the posture check."). The tenant edits the profile in Settings → Device posture; changing it re-evaluates every device in the background (access decisions already use the new profile immediately). An empty minimum OS version means no minimum.
 
 ### 7.3 Device agent collectors
 
@@ -570,7 +570,7 @@ A user cannot delegate apps they cannot use themselves; another agent cannot use
 | Disable agent | All tokens revoked, live tunnels closed, new tokens refused |
 | Revoke credential | Its tokens die |
 | Revoke delegation (user or admin) | Delegated tokens die |
-| **Tenant kill switch** | Every agent token revoked, tunnels closed, no tokens issued until lifted |
+| **Tenant kill switch** | Every agent token revoked, tunnels closed on every replica at once (`dnb_agent_kill` NOTIFY), no tokens issued until lifted |
 | **Automatic suspension** | 20 behavioral denials in 5 minutes (e.g. a prompt-injected agent probing) → agent disabled, high-severity `agent_anomaly` risk signal, audited |
 | Rate limits | Per agent (cluster-wide) and per tenant |
 | Audit | Every request (or every write), attributed to the agent and the delegating user; query-string values never stored |
@@ -611,7 +611,7 @@ Every sign-in, MFA step, access decision, session start and end, tunnel open and
 ### 14.2 Tamper evidence
 
 - **Append-only**: database triggers refuse UPDATE, DELETE and TRUNCATE; the app role cannot disable them.
-- **Hash chain per tenant**: `hash = SHA-256(prev_hash ‖ canonical(event))`; *Verify integrity* (console or API) walks the chain in batches.
+- **Hash chain per tenant**: `hash = SHA-256(prev_hash ‖ canonical(event))`; *Verify integrity* (console or API) walks the chain in batches. Writers of one tenant are serialized by an advisory lock; concurrent events are **group-committed** (one transaction, one lock and one multi-row insert per batch of up to 200, sequence numbers assigned in chain order). An event written inside a change's own transaction stays atomic with it.
 - **Anchors**: every hour the chain head is recorded and streamed off-box; `verify-anchor` proves a later rewrite even by a database superuser.
 - **Monthly partitions**; operator-only **retention** archives months (gzip NDJSON + SHA-256), writes per-tenant checkpoints so the chain keeps verifying, refuses if a SIEM is behind or a chain is broken; archives are re-provable.
 
@@ -947,7 +947,7 @@ Error envelope: `{"error": {"code": "...", "message": "...", "details"?: ..., "r
 | `DNB_ENCRYPTION_KEY` | dev: generated | 32-byte base64 KEK (local provider) and legacy key |
 | `DNB_ENCRYPTION_KEYS_PREVIOUS` | — | Old KEKs during rotation |
 | `DNB_KMS_PROVIDER` | local | `local` or `vault-transit` (+ `DNB_VAULT_ADDR`, `DNB_VAULT_TOKEN`, `DNB_VAULT_TRANSIT_KEY`, `DNB_VAULT_TRANSIT_MOUNT`, `DNB_VAULT_NAMESPACE`) |
-| `PUBLIC_URL`, `WEB_ORIGIN` | localhost | Console URL / allowed browser origin (https in production) |
+| `PUBLIC_URL`, `WEB_ORIGIN` | localhost; `WEB_ORIGIN` defaults to `PUBLIC_URL`'s origin in production | Console URL / allowed browser origin (https in production) |
 | `DNB_APPS_DOMAIN` | apps.localhost | Apps are served at `<alias>.<domain>` |
 | `DNB_WEB_DIST` | — | Serve the built console from the API |
 | `TRUST_PROXY` | false | `true` = exactly one proxy hop; number = hops; or CIDR list |

@@ -17,7 +17,7 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DATABASE_URL` | ✓ | (embedded PGlite) | `postgres://user:pass@host:5432/db?sslmode=require` |
 | `DNB_ENCRYPTION_KEY` | ✓ | dev: generated into `.data/dev-encryption.key` | 32 bytes, base64 |
 | `PUBLIC_URL` | ✓ | `http://localhost:8080` | Must be `https://` in production; used for the OIDC redirect URI and connector commands |
-| `WEB_ORIGIN` | ✓ | `http://localhost:5173` | Allowed browser origin (same as `PUBLIC_URL` when the API serves the console) |
+| `WEB_ORIGIN` |  | prod: `PUBLIC_URL`'s origin · dev: `http://localhost:5173` | Allowed browser origin (invite links, passkey RP ID, CORS). Set it only when the console is served from another origin than the API |
 | `DNB_WEB_DIST` |  |  | Directory of the built console to serve from the API (single-origin deployment) |
 | `DNB_APPS_DOMAIN` | ✓ | dev: `apps.localhost` | Every web app is served at `https://<alias>.<DNB_APPS_DOMAIN>` (its own origin, isolated from the console). Needs wildcard DNS and a wildcard certificate. Must not contain the console host. |
 | `TRUST_PROXY` |  | false | Client IP from `X-Forwarded-For`: `true` = trust exactly **one** hop (the ingress); a number = that many hops; otherwise a CIDR/IP list of trusted proxies. Never set it higher than your real proxy chain, or clients can spoof their IP |
@@ -162,6 +162,8 @@ Images are immutable and versioned. Take a backup, then `helm upgrade` (migratio
 
 - **Users:** portal → My device → *Install the device agent* → run the shown `dnb-agent enroll …` command, then install the service (`apps/agent/packaging`).
 - **Fleets:** deliver the agent and the service with your MDM (Intune, Jamf), and have users run the enroll command once. Pair this with MDM webhooks that attest *managed*.
+- Numeric settings (`PORT`, `SESSION_*`, `DNB_*_PER_MINUTE`, …) are validated at startup: a typo stops the service with a clear message instead of becoming an unlimited/NaN value.
+- Apps served over https by an internal CA: add that CA to the gateway's trust store with `NODE_EXTRA_CA_CERTS=/path/ca.pem` (mount it in the API pods). Without it the user sees "the application's security certificate is not trusted" and the log names the TLS error.
 - The default posture profile requires *managed*: freshly enrolled devices stay `blocked` until an admin or MDM attests them. Adjust it in Settings → Device posture.
 
 ## Audit retention and disaster recovery runbooks

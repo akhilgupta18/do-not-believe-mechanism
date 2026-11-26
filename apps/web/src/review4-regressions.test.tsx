@@ -369,6 +369,28 @@ describe('review-4 regressions (web console)', () => {
     expect(await screen.findByText(/organization name was saved, but the other settings were not: Support contact is invalid/)).toBeInTheDocument();
   });
 
+  it('clearing a minimum OS version sends "0" (no minimum) so the default does not come back', async () => {
+    const settings = { tenant: { name: 'Acme', slug: 'acme' }, mtlsConfigured: false, session: { ttlMinutes: 480, idleMinutes: 30, accessSessionMinutes: 60 },
+      settings: { enforceGuardrails: true, supportContact: 'it@acme.com', localLoginEnabled: true, guardrails: {}, posture: { requireManaged: false, requireDiskEncryption: true, requireEdr: false, requireFirewall: false, maxCheckinAgeMinutes: 60, minOsVersions: { macos: '14.0', linux: '0' } } } };
+    const m = mockFetch([
+      { path: '/api/auth/session', handler: () => session() },
+      { path: '/api/settings', handler: () => settings },
+      { path: '/api/onboarding', handler: () => ({ steps: [], completed: 0, total: 0, percent: 0, nextStep: null, organization: { name: 'Acme', domain: null } }) },
+      { path: '/api/settings/domains', handler: () => ({ items: [] }) },
+      { path: '/api/settings/encryption', handler: () => ({ provider: 'local', activeVersion: 1, activeSince: now(), history: [] }) },
+      { method: 'PATCH', path: '/api/settings', handler: () => ({ ok: true, devicesRechecked: 3 }) },
+    ]);
+    renderWithProviders(<SettingsPage />);
+    const macos = await screen.findByLabelText('macOS');
+    expect(screen.getByLabelText('Linux')).toHaveValue(''); // "0" = no minimum, shown empty
+    await userEvent.clear(macos);
+    await userEvent.click(screen.getByRole('button', { name: /Review & save/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Apply 1 change/ }));
+    await waitFor(() => expect(m.find('PATCH', '/api/settings')).toHaveLength(1));
+    const body = m.find('PATCH', '/api/settings')[0]!.body as { posture: { minOsVersions: Record<string, string> } };
+    expect(body.posture.minOsVersions).toMatchObject({ macos: '0', linux: '0' });
+  });
+
   it('settings save sends the posture profile only when it changed (a profile change re-checks every device)', async () => {
     const settings = { tenant: { name: 'Acme', slug: 'acme' }, mtlsConfigured: false, session: { ttlMinutes: 480, idleMinutes: 30, accessSessionMinutes: 60 },
       settings: { enforceGuardrails: true, supportContact: 'it@acme.com', localLoginEnabled: true, guardrails: {}, posture: { requireManaged: false, requireDiskEncryption: true, requireEdr: false, requireFirewall: false, maxCheckinAgeMinutes: 60, minOsVersions: { macos: '14.0' } } } };

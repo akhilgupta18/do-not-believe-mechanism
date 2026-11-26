@@ -102,8 +102,10 @@ function claim(claims: Record<string, unknown>, path: string): unknown {
 
 export function authStrengthFromAmr(amr: unknown): AuthStrength {
   const v = Array.isArray(amr) ? amr.map(String) : typeof amr === 'string' ? [amr] : [];
-  if (v.some((x) => ['hwk', 'phr', 'phrh', 'fido', 'swk'].includes(x))) return 'phishing_resistant';
-  if (v.some((x) => ['mfa', 'otp', 'sms', 'mca'].includes(x))) return 'mfa';
+  // RFC 8176: hwk (hardware key), fido, phr/phrh (phishing-resistant) prove phishing resistance. `swk` (a
+  // software-secured key) does not on its own: it counts as MFA-strength proof of possession.
+  if (v.some((x) => ['hwk', 'phr', 'phrh', 'fido'].includes(x))) return 'phishing_resistant';
+  if (v.some((x) => ['mfa', 'otp', 'sms', 'mca', 'swk'].includes(x))) return 'mfa';
   return 'password';
 }
 

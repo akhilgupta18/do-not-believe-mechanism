@@ -113,8 +113,17 @@ describe('connector agent', () => {
     expect((await h.db.one<{ status: string }>(`SELECT status FROM connectors WHERE id = $1`, [c.id]))?.status).toBe('healthy');
   });
 
-  it('stops when its credential is revoked', async () => {
+  it('stops when its credential is revoked, and tells its host process exactly once', async () => {
+    let revoked = 0;
+    const dir = mkdtempSync(join(tmpdir(), 'dnbc-'));
     const admin = new Client(h.app); await admin.login('admin');
+    const tok = await admin.post('/api/connector-groups/cg_hq/enrollment-token', { replicas: 1 });
+    const c2 = new Connector({ controlPlaneUrl: base, enrollmentToken: tok.body.token, stateDir: dir, log: quiet, pollWaitSeconds: 1, onRevoked: () => { revoked++; } });
+    await c2.start();
+    await admin.del(`/api/connectors/${c2.id}`);
+    expect(await c2.heartbeat()).toBe(false);
+    await new Promise((r) => setTimeout(r, 1500)); // poll loop and stream channel also see the rejection
+    expect(revoked).toBe(1);
     await admin.del(`/api/connectors/${c.id}`);
     expect(await c.heartbeat()).toBe(false);
   });

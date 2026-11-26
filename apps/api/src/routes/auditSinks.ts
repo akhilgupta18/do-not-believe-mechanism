@@ -14,11 +14,14 @@ const sinkBody = z.object({
   authHeader: z.string().max(2000).regex(/^[A-Za-z0-9-]+:\s*\S.*$/, 'Use the form "Header-Name: value", e.g. "Authorization: Splunk <token>"').optional(),
 });
 
+/** Lag is counted up to this many events (polled every 10 s; a full count over a large backlog is expensive). */
+export const LAG_CAP = 10_000;
+
 /** Admin API for SIEM/log destinations and hash-chain anchors. */
 export default async function auditSinkRoutes(app: FastifyInstance) {
   const { db, audit, config } = app.deps;
   const COLS = `s.id, s.name, s.url, s.format, s.enabled, s.cursor_seq, s.failures, s.next_attempt_at, s.last_delivery_at, s.last_error, s.created_at, (s.auth_header_enc IS NOT NULL) AS has_auth_header,
-    (SELECT count(*)::int FROM audit_events e WHERE e.tenant_id = s.tenant_id AND e.seq > s.cursor_seq) AS lag`;
+    (SELECT count(*)::int FROM (SELECT 1 FROM audit_events e WHERE e.tenant_id = s.tenant_id AND e.seq > s.cursor_seq LIMIT ${LAG_CAP + 1}) x) AS lag`;
   const load = (tenantId: string, id: string) => db.one<SinkRow>(`SELECT * FROM audit_sinks WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [tenantId, id]);
 
   route(app, { method: 'GET', url: '/api/audit/sinks', summary: 'Audit streaming destinations (SIEM) with delivery status', tag: 'Audit', permission: 'audit:read' }, async (req) => {

@@ -6,6 +6,7 @@ import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requireAuth, requirePerm, route, safeName, safeText } from '../lib/http.ts';
 import { loadPolicies, loadUserFacts } from '../services/context.ts';
+import { broadcastAgentKill } from '../services/agents.ts';
 
 /** Machine / AI-agent administration (security admins) and user delegations (portal). */
 export default async function agentRoutes(app: FastifyInstance) {
@@ -75,10 +76,11 @@ export default async function agentRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'agents:write');
     const ag = await load(a.tenantId, req.params.id!);
     if (!ag) throw notFound('Agent');
+    if (body.name && await db.one(`SELECT 1 FROM agents WHERE tenant_id = $1 AND lower(name) = lower($2) AND id <> $3 AND deleted_at IS NULL`, [a.tenantId, body.name, ag.id])) throw new AppError('CONFLICT', 'An agent with this name already exists.', { fields: [{ path: 'name', message: 'Already in use' }] });
     await db.query(`UPDATE agents SET name = COALESCE($3, name), description = COALESCE($4, description), status = COALESCE($5, status), token_ttl_seconds = COALESCE($6, token_ttl_seconds),
                       disabled_reason = CASE WHEN $5 = 'disabled' THEN $7 WHEN $5 = 'active' THEN NULL ELSE disabled_reason END, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
       [a.tenantId, ag.id, body.name ?? null, body.description ?? null, body.status ?? null, body.tokenTtlSeconds ?? null, body.reason ?? `Disabled by ${a.email}`]);
-    if (body.status === 'disabled') { await revokeTokens(ag.id); guard.closeAll([ag.id]); }
+    if (body.status === 'disabled') { await revokeTokens(ag.id); guard.closeAll([ag.id]); await broadcastAgentKill(db, [ag.id]); }
     await audit.record({ ...auditBase(req), action: body.status === 'disabled' ? 'agent.disabled' : body.status === 'active' && ag.status === 'disabled' ? 'agent.enabled' : 'agent.updated', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name }, reason: body.reason });
     return { ok: true };
   });
@@ -93,7 +95,7 @@ export default async function agentRoutes(app: FastifyInstance) {
       await t.query(`UPDATE agent_tokens SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id]);
       await t.query(`UPDATE agent_delegations SET revoked_at = now(), revoked_by = $2 WHERE agent_id = $1 AND revoked_at IS NULL`, [ag.id, a.userId]);
     });
-    guard.closeAll([ag.id]);
+    guard.closeAll([ag.id]); await broadcastAgentKill(db, [ag.id]);
     await audit.record({ ...auditBase(req), action: 'agent.deleted', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name } });
     return { ok: true };
   });
@@ -132,7 +134,8 @@ export default async function agentRoutes(app: FastifyInstance) {
     let revoked = 0;
     if (body.suspended) {
       revoked = (await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL RETURNING id`, [a.tenantId])).length;
-      guard.closeAll((await db.query<{ id: string }>(`SELECT id FROM agents WHERE tenant_id = $1`, [a.tenantId])).map((x) => x.id));
+      const ids = (await db.query<{ id: string }>(`SELECT id FROM agents WHERE tenant_id = $1`, [a.tenantId])).map((x) => x.id);
+      guard.closeAll(ids); await broadcastAgentKill(db, ids);
     }
     await audit.record({ ...auditBase(req), action: body.suspended ? 'agent.kill_switch_on' : 'agent.kill_switch_off', result: 'success', target: { type: 'tenant', id: a.tenantId }, reason: body.reason, details: { tokensRevoked: revoked } });
     return { suspended: body.suspended, tokensRevoked: revoked };

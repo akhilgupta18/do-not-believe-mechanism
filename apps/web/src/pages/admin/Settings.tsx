@@ -32,7 +32,9 @@ export default function SettingsPage() {
 
   const initial = useMemo<Form | null>(() => q.data ? {
     tenantName: q.data.tenant.name, enforceGuardrails: q.data.settings.enforceGuardrails, supportContact: q.data.settings.supportContact,
-    localLoginEnabled: q.data.settings.localLoginEnabled, posture: structuredClone(q.data.settings.posture),
+    localLoginEnabled: q.data.settings.localLoginEnabled,
+    // "0" means "no minimum": shown as an empty field.
+    posture: { ...structuredClone(q.data.settings.posture), minOsVersions: Object.fromEntries(Object.entries(q.data.settings.posture.minOsVersions).map(([k, v]) => [k, v === '0' ? '' : v])) },
   } : null, [q.data]);
   useEffect(() => { if (initial) setForm(structuredClone(initial)); }, [initial]);
 
@@ -74,7 +76,8 @@ export default function SettingsPage() {
         await http.put('/api/onboarding/organization', { name: form.tenantName.trim(), domain: ob.data?.organization?.domain ?? undefined });
         renamed = true;
       }
-      const minOsVersions = Object.fromEntries(Object.entries(form.posture.minOsVersions).filter(([, v]) => v));
+      // A cleared field is sent as "0" (no minimum). Omitting it would let the server fall back to the default.
+      const minOsVersions = Object.fromEntries(OSES.map((o) => [o.key, form.posture.minOsVersions[o.key] || '0']));
       // The posture profile is sent only when it changed: a profile change re-checks every device.
       const postureChanged = JSON.stringify(form.posture) !== JSON.stringify(initial!.posture);
       await http.patch('/api/settings', {

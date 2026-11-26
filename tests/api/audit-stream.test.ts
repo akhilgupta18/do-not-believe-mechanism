@@ -167,3 +167,35 @@ describe('hash-chain anchors', () => {
     expect(r.body).toMatchObject({ ok: false, anchorMatches: false });
   });
 });
+
+describe('delivery leases (review 5)', () => {
+  it('a run that lost its lease stops, and a stale run can never move the cursor backwards', async () => {
+    const { deliverSink } = await import('../../apps/api/src/services/auditStream.ts');
+    const a = new Client(h.app); await a.login('admin');
+    const s = await a.post('/api/audit/sinks', { name: 'Lease test', url, format: 'ndjson', fromNow: false });
+    const row = async () => (await h.db.one<Record<string, unknown> & { cursor_seq: string }>(`SELECT * FROM audit_sinks WHERE id = $1`, [s.body.id]))!;
+    mode = 'ok';
+    // Someone else holds the lease: our writes are refused, so we stop after the first batch.
+    await h.db.query(`UPDATE audit_sinks SET lease_owner = 'other-replica', lease_until = now() + interval '1 minute' WHERE id = $1`, [s.body.id]);
+    const stale = await row();
+    expect(await deliverSink(h.app.deps, stale as never, 10, 'my-token')).toBeLessThanOrEqual(500);
+    expect((await row()).cursor_seq).toBe(stale.cursor_seq);
+    // The real owner delivers everything.
+    const fresh = await deliverSink(h.app.deps, (await row()) as never, 50, 'other-replica');
+    expect(fresh).toBeGreaterThan(0);
+    const after = Number((await row()).cursor_seq);
+    // A stale copy (old cursor) delivering again must not rewind the cursor.
+    await deliverSink(h.app.deps, stale as never, 1, null);
+    expect(Number((await row()).cursor_seq)).toBe(after);
+  });
+
+  it('the destination list counts lag only up to a cap', async () => {
+    const { LAG_CAP } = await import('../../apps/api/src/routes/auditSinks.ts');
+    const a = new Client(h.app); await a.login('admin');
+    const s = await a.post('/api/audit/sinks', { name: 'Lag test', url, format: 'json' });
+    await h.db.query(`UPDATE audit_sinks SET enabled = false WHERE id = $1`, [s.body.id]);
+    const total = (await h.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = 'tnt_demo0000000000000000000000000'`))!.n;
+    const lag = (await a.get('/api/audit/sinks')).body.items.find((x: { id: string }) => x.id === s.body.id).lag;
+    expect(lag).toBe(Math.min(total, LAG_CAP + 1));
+  });
+});

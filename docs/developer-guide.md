@@ -1,7 +1,7 @@
 # Developer guide
 
 ## Prerequisites
-- Node.js **≥ 22.12**. The Makefile adds `$HOME/.local/node/bin` to `PATH`; override with `NODE_BIN=…`.
+- Node.js **≥ 22.18** (Node runs the TypeScript sources directly; CI and images use Node 26). The Makefile adds `$HOME/.local/node/bin` to `PATH`; override with `NODE_BIN=…`.
 - Nothing else. The API uses embedded PostgreSQL (PGlite) when `DATABASE_URL` is unset. Docker is optional (`make docker-up` for real Postgres).
 
 ## Commands

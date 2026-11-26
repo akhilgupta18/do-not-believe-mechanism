@@ -97,6 +97,19 @@ function key(name: string, env: Config['env']): Buffer {
   return k;
 }
 
+function safeOrigin(url: string): string { try { return new URL(url).origin; } catch { return url; } }
+
+/** A numeric setting from the environment: a typo must stop startup, not silently become NaN (e.g. a NaN rate limit means "unlimited"). */
+export function envNumber(name: string, fallback: number, opts: { min?: number; integer?: boolean } = {}): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || (opts.integer !== false && !Number.isInteger(n)) || n < (opts.min ?? 0)) {
+    throw new Error(`${name} must be a ${opts.integer !== false ? 'whole ' : ''}number ≥ ${opts.min ?? 0} (got "${raw}")`);
+  }
+  return n;
+}
+
 /**
  * NEVER map TRUST_PROXY=true to "trust every hop": then a client-supplied X-Forwarded-For becomes the
  * client IP (spoofed audit IPs, per-IP rate-limit bypass). "true" means exactly ONE proxy (the ingress).
@@ -110,20 +123,24 @@ export function parseTrustProxy(v: string | undefined): boolean | number | strin
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const env = (process.env.NODE_ENV === 'production' ? 'production' : process.env.NODE_ENV === 'test' ? 'test' : 'development') as Config['env'];
-  const port = Number(process.env.PORT ?? 8080);
+  const port = envNumber('PORT', 8080); // 0 = any free port
+  const publicUrl = process.env.PUBLIC_URL ?? `http://localhost:${port}`;
+  // The browser origin of the console. Production default: the API serves the console itself, so it is
+  // PUBLIC_URL's origin (never a localhost dev server: that broke invite links, passkeys' RP ID and CORS).
+  const webOrigin = process.env.WEB_ORIGIN || (env === 'production' ? safeOrigin(publicUrl) : 'http://localhost:5173');
   const cfg: Config = {
     env,
     port,
     host: process.env.HOST ?? '127.0.0.1',
     databaseUrl: process.env.DATABASE_URL || undefined,
     dataDir: process.env.DNB_DATA_DIR || undefined,
-    publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}`,
-    webOrigin: process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    publicUrl,
+    webOrigin,
     encryptionKey: key('DNB_ENCRYPTION_KEY', env),
-    sessionTtlMinutes: Number(process.env.SESSION_TTL_MINUTES ?? 12 * 60),
-    sessionIdleMinutes: Number(process.env.SESSION_IDLE_MINUTES ?? 60),
-    accessSessionMinutes: Number(process.env.ACCESS_SESSION_MINUTES ?? 60),
-    connectorOfflineSeconds: Number(process.env.CONNECTOR_OFFLINE_SECONDS ?? 45),
+    sessionTtlMinutes: envNumber('SESSION_TTL_MINUTES', 12 * 60),
+    sessionIdleMinutes: envNumber('SESSION_IDLE_MINUTES', 60),
+    accessSessionMinutes: envNumber('ACCESS_SESSION_MINUTES', 60),
+    connectorOfflineSeconds: envNumber('CONNECTOR_OFFLINE_SECONDS', 45),
     demoMode: process.env.DNB_DEMO_MODE === 'true' || (env !== 'production' && process.env.DNB_DEMO_MODE !== 'false'),
     allowPrivateIdpUrls: process.env.DNB_ALLOW_PRIVATE_IDP_URLS === 'true' && env !== 'production',
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
@@ -131,17 +148,17 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     webDist: process.env.DNB_WEB_DIST || undefined,
     appsDomain: (process.env.DNB_APPS_DOMAIN ?? (env === 'production' ? '' : 'apps.localhost')).toLowerCase(),
     geoHeader: process.env.DNB_GEO_HEADER?.toLowerCase() || undefined,
-    reverifySeconds: Number(process.env.DNB_REVERIFY_SECONDS ?? 30),
+    reverifySeconds: envNumber('DNB_REVERIFY_SECONDS', 30),
     // Per source IP: generous, because a whole office can sit behind one NAT address; authenticated
     // traffic is budgeted per session instead (below), sensitive unauthenticated routes have their own limits.
-    rateLimitPerMinute: Number(process.env.DNB_RATE_LIMIT_PER_MINUTE ?? (env === 'test' ? 10_000 : 6000)),
-    sessionRatePerMinute: Number(process.env.DNB_SESSION_RATE_PER_MINUTE ?? 1200),
-    appSessionRatePerMinute: Number(process.env.DNB_APP_SESSION_RATE_PER_MINUTE ?? 6000),
-    signInIpPerMinute: Number(process.env.DNB_SIGNIN_IP_PER_MINUTE ?? (env === 'test' ? 10_000 : 300)),
-    signInAccountPerMinute: Number(process.env.DNB_SIGNIN_ACCOUNT_PER_MINUTE ?? (env === 'test' ? 1000 : 10)),
-    signInDiscoveryMissesPerMinute: Number(process.env.DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE ?? (env === 'test' ? 1000 : 30)),
-    agentRatePerMinute: Number(process.env.DNB_AGENT_RATE_PER_MINUTE ?? 600),
-    anchorMinutes: Number(process.env.DNB_AUDIT_ANCHOR_MINUTES ?? 60),
+    rateLimitPerMinute: envNumber('DNB_RATE_LIMIT_PER_MINUTE', (env === 'test' ? 10_000 : 6000)),
+    sessionRatePerMinute: envNumber('DNB_SESSION_RATE_PER_MINUTE', 1200),
+    appSessionRatePerMinute: envNumber('DNB_APP_SESSION_RATE_PER_MINUTE', 6000),
+    signInIpPerMinute: envNumber('DNB_SIGNIN_IP_PER_MINUTE', (env === 'test' ? 10_000 : 300)),
+    signInAccountPerMinute: envNumber('DNB_SIGNIN_ACCOUNT_PER_MINUTE', (env === 'test' ? 1000 : 10)),
+    signInDiscoveryMissesPerMinute: envNumber('DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE', (env === 'test' ? 1000 : 30)),
+    agentRatePerMinute: envNumber('DNB_AGENT_RATE_PER_MINUTE', 600),
+    anchorMinutes: envNumber('DNB_AUDIT_ANCHOR_MINUTES', 60),
     clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,
     internalUrl: process.env.DNB_INTERNAL_URL || undefined,
     ...overrides,

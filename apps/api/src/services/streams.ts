@@ -214,7 +214,9 @@ export class StreamHub {
       if (typeof m.sid !== 'number') return;
       if (m.t === 'opened' || m.t === 'error') {
         const p = conn.pending.get(m.sid);
-        if (!p) return;
+        // Opened after we gave up (open timeout) or for a sid we never asked for: tell the connector to
+        // close it, or it keeps a socket to the app open forever.
+        if (!p) { if (m.t === 'opened' && !conn.streams.has(m.sid)) conn.sendJson({ t: 'close', sid: m.sid }); return; }
         clearTimeout(p.timer); conn.pending.delete(m.sid);
         if (m.t === 'opened') {
           const s = new Stream(m.sid, connectorId, conn);

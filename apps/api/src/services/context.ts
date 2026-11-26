@@ -86,11 +86,6 @@ export async function connectorGroupHealthy(db: Db, groupId: string | null): Pro
   }, (v) => v.tenant);
   return !!r?.ok;
 }
-async function connectorGroupHealthyFresh(db: Db, groupId: string | null): Promise<boolean> {
-  if (!groupId) return false;
-  const r = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM connectors WHERE connector_group_id = $1 AND status = 'healthy' AND deleted_at IS NULL`, [groupId]);
-  return (r?.n ?? 0) > 0;
-}
 
 export interface DeviceRow {
   id: string; user_id: string; name: string; managed: boolean; os_type: string; os_version: string; disk_encrypted: boolean;

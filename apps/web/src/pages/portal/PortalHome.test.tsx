@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
 import { App } from '../../App';
 import { json, mockFetch, renderWithProviders, session, user } from '../../test/utils';
 
@@ -54,5 +55,30 @@ describe('Portal', () => {
     await u.click(screen.getByRole('switch', { name: /Show apps I can't access/ }));
     await u.click(screen.getByRole('button', { name: /Request access to Payroll/ }));
     expect(await screen.findByRole('dialog', { name: 'Request access to Payroll' })).toBeInTheDocument();
+  });
+
+  it('"Verify with MFA" signs in again and comes straight back to the app that asked for it', async () => {
+    let signedIn = true;
+    const mfaDecision = { outcome: 'REQUIRE_MFA', code: 'MFA_REQUIRED', obligations: {}, reasons: ['This app requires multi-factor authentication (MFA).'], remediation: ['Complete the MFA prompt to continue.'] };
+    const m = mockFetch([
+      { path: '/api/auth/session', handler: () => (signedIn ? session({ isAdmin: false, user: user({ roles: ['user'], permissions: ['portal:use'], authStrength: 'password' }) }) : session({ user: null, isAdmin: false })) },
+      { path: '/api/auth/providers', handler: () => ({ local: true, providers: [] }) },
+      { path: '/api/portal/me', handler: () => ({ user: { id: 'u', email: 'bob@demo.dnb.local', displayName: 'Bob', groups: [], authStrength: 'password' }, device: null, requiredActions: [], demoCountry: null }) },
+      { path: '/api/portal/apps', handler: () => ({ items: [{ id: 'app_gitlab', name: 'GitLab', description: '', icon: '', appType: 'web', sensitivity: 'high', environment: 'production', alias: 'gitlab', entitled: true, status: 'action_required', decision: mfaDecision }] }) },
+      { path: '/api/portal/sessions', handler: () => ({ items: [] }) },
+      { method: 'POST', path: '/api/portal/apps/app_gitlab/access', handler: () => json(401, { error: { code: 'MFA_REQUIRED', message: 'MFA required', details: mfaDecision } }) },
+      { method: 'POST', path: '/api/auth/logout', handler: () => { signedIn = false; return { ok: true }; } },
+    ]);
+    const u = userEvent.setup();
+    const Where = () => { const l = useLocation(); return <output data-testid="where">{l.pathname + l.search}</output>; };
+    renderWithProviders(<><App /><Where /></>, { route: '/portal' });
+    await u.click(await screen.findByRole('button', { name: /Open GitLab/ }));
+    await u.click(await screen.findByRole('button', { name: 'Verify with MFA' }));
+    expect(await screen.findByRole('heading', { name: /Sign in/ })).toBeInTheDocument();
+    expect(m.find('POST', '/api/auth/logout')).toHaveLength(1);
+    // The sign-in page carries the way back to this app (re-run the launch after MFA).
+    const where = new URL(screen.getByTestId('where').textContent!, 'http://x');
+    expect(where.pathname).toBe('/login');
+    expect(where.searchParams.get('next')).toBe('/portal?launch=gitlab');
   });
 });

@@ -44,7 +44,8 @@ export default async function deviceRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'devices:read');
     const dv = await db.one(`SELECT d.*, u.email AS user_email, u.display_name AS user_name FROM devices d JOIN users u ON u.id = d.user_id WHERE d.tenant_id = $1 AND d.id = $2 AND d.deleted_at IS NULL`, [a.tenantId, req.params.id]);
     if (!dv) throw notFound('Device');
-    delete (dv as Record<string, unknown>).token_hash;
+    // Credential hashes never leave the server (agent token, browser binding).
+    delete (dv as Record<string, unknown>).token_hash; delete (dv as Record<string, unknown>).browser_token_hash;
     const history = await db.query(`SELECT id, status, checks, created_at FROM device_posture_checks WHERE device_id = $1 ORDER BY created_at DESC LIMIT 20`, [req.params.id]);
     return { ...dv, history };
   });
@@ -249,33 +250,37 @@ export default async function deviceRoutes(app: FastifyInstance) {
   }, async (req, reply, { body }) => {
     // Validate the CSR BEFORE spending the code: a rejected CSR must not burn it or leave an orphan device.
     if (body.csr) await validateCsr(body.csr);
-    // Atomic, single-use redemption (system scope: the code identifies the tenant).
-    const e = await db.one<{ id: string; tenant_id: string; user_id: string }>(
-      `UPDATE device_enrollments SET used_at = now(), agent_ip = $2 WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
-         AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active') RETURNING id, tenant_id, user_id`, [sha256(body.code), req.clientIp]);
-    if (!e) throw new AppError('UNAUTHENTICATED', 'This enrollment code is invalid, already used or expired. Get a new one from your portal (My device).');
-    scopeToTenant(e.tenant_id);
-    const u = await db.one(`SELECT 1 FROM users WHERE id = $1 AND status = 'active' AND deleted_at IS NULL`, [e.user_id]);
-    if (!u) throw new AppError('UNAUTHENTICATED', 'The user who requested this code is no longer active.');
-    await assertQuota(db, e.tenant_id, 'devices');
-    // Re-check the per-user limit here too: codes requested while under the limit can't all be redeemed.
-    const owned = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM devices WHERE user_id = $1 AND deleted_at IS NULL`, [e.user_id]);
-    if ((owned?.n ?? 0) >= 10) throw new AppError('CONFLICT', 'This account already has 10 devices. Remove an old device in the portal, then get a new code.');
-    const id = newId('dev'); const token = newToken('dnbdev');
-    // Facts come from the agent (same trust as a check-in). "Managed" is never self-asserted: only an
-    // admin or a signed MDM webhook can attest it.
-    await db.query(`INSERT INTO devices (id, tenant_id, user_id, name, ownership, managed, os_type, os_version, disk_encrypted, edr_running, agent_disk_encrypted, agent_edr_running, firewall_enabled, token_hash, serial_number, hostname, agent_version, last_checkin_at)
-                    VALUES ($1,$2,$3,$4,'corporate',false,$5,$6,$7,$8,$7,$8,$9,$10,$11,$12,$13, now())`,
-      [id, e.tenant_id, e.user_id, body.name, body.osType, body.osVersion, body.diskEncrypted, body.edrRunning, body.firewallEnabled, sha256(token), body.serialNumber ?? null, body.hostname ?? null, body.agentVersion ?? null]);
-    const claim = newToken('dnbcl');
-    await db.query(`UPDATE device_enrollments SET device_id = $2, claim_token_hash = $3 WHERE id = $1`, [e.id, id, sha256(claim)]);
-    let cert: { certificate: string; caCertificate: string; notAfter: string } | undefined;
-    if (body.csr) {
-      const c = await issueDeviceCert(db, app.deps.keys, e.tenant_id, id, body.csr);
-      await db.query(`UPDATE devices SET cert_fingerprint = $2, cert_serial = $3, cert_not_after = $4, cert_last_seen_at = CASE WHEN $5 THEN now() ELSE NULL END WHERE id = $1`,
-        [id, c.fingerprint, c.serial, c.notAfter.toISOString(), !config.clientCertHeader]);
-      cert = { certificate: c.pem, caCertificate: c.caPem, notAfter: c.notAfter.toISOString() };
-    }
+    const unusable = () => new AppError('UNAUTHENTICATED', 'This enrollment code is invalid, already used or expired. Get a new one from your portal (My device).');
+    // Look the code up (system scope: the code identifies the tenant); it is only SPENT below, atomically
+    // with creating the device, so a refusal (quota, inactive user) never burns it or leaves an orphan.
+    const pending = await db.one<{ tenant_id: string }>(`SELECT tenant_id FROM device_enrollments WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
+      AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(body.code)]);
+    if (!pending) throw unusable();
+    scopeToTenant(pending.tenant_id);
+    const id = newId('dev'); const token = newToken('dnbdev'); const claim = newToken('dnbcl');
+    // The certificate is issued first (this may create the tenant CA): an issued-but-unused certificate is
+    // harmless (nothing pins its fingerprint), a device without the certificate it asked for is not.
+    const issued = body.csr ? await issueDeviceCert(db, app.deps.keys, pending.tenant_id, id, body.csr) : undefined;
+    const e = await db.tx(async (t) => {
+      const e = await t.one<{ id: string; tenant_id: string; user_id: string }>(
+        `UPDATE device_enrollments SET used_at = now(), agent_ip = $2 WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING id, tenant_id, user_id`, [sha256(body.code), req.clientIp]);
+      if (!e) throw unusable(); // redeemed concurrently
+      if (!await t.one(`SELECT 1 FROM users WHERE id = $1 AND status = 'active' AND deleted_at IS NULL`, [e.user_id])) throw new AppError('UNAUTHENTICATED', 'The user who requested this code is no longer active.');
+      await assertQuota(t, e.tenant_id, 'devices');
+      // Re-check the per-user limit here too: codes requested while under the limit can't all be redeemed.
+      const owned = await t.one<{ n: number }>(`SELECT count(*)::int AS n FROM devices WHERE user_id = $1 AND deleted_at IS NULL`, [e.user_id]);
+      if ((owned?.n ?? 0) >= 10) throw new AppError('CONFLICT', 'This account already has 10 devices. Remove an old device in the portal, then get a new code.');
+      // Facts come from the agent (same trust as a check-in). "Managed" is never self-asserted: only an
+      // admin or a signed MDM webhook can attest it.
+      await t.query(`INSERT INTO devices (id, tenant_id, user_id, name, ownership, managed, os_type, os_version, disk_encrypted, edr_running, agent_disk_encrypted, agent_edr_running, firewall_enabled, token_hash, serial_number, hostname, agent_version, last_checkin_at,
+                                          cert_fingerprint, cert_serial, cert_not_after, cert_last_seen_at)
+                      VALUES ($1,$2,$3,$4,'corporate',false,$5,$6,$7,$8,$7,$8,$9,$10,$11,$12,$13, now(), $14,$15,$16, CASE WHEN $17 THEN now() ELSE NULL END)`,
+        [id, e.tenant_id, e.user_id, body.name, body.osType, body.osVersion, body.diskEncrypted, body.edrRunning, body.firewallEnabled, sha256(token), body.serialNumber ?? null, body.hostname ?? null, body.agentVersion ?? null,
+         issued?.fingerprint ?? null, issued?.serial ?? null, issued?.notAfter.toISOString() ?? null, !!issued && !config.clientCertHeader]);
+      await t.query(`UPDATE device_enrollments SET device_id = $2, claim_token_hash = $3 WHERE id = $1`, [e.id, id, sha256(claim)]);
+      return e;
+    });
+    const cert = issued ? { certificate: issued.pem, caCertificate: issued.caPem, notAfter: issued.notAfter.toISOString() } : undefined;
     await audit.record({ tenantId: e.tenant_id, actor: { type: 'device', id, label: body.name }, action: 'device.enrolled', result: 'success', target: { type: 'device', id, label: body.name }, deviceId: id, sourceIp: req.clientIp, requestId: req.id,
       details: { enrollmentId: e.id, userId: e.user_id, osType: body.osType, osVersion: body.osVersion, agentVersion: body.agentVersion, certificate: !!cert } });
     const posture = await recomputePosture(db, audit, metrics, e.tenant_id, id, req.id);

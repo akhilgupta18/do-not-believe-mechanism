@@ -78,7 +78,7 @@ Ready-to-load rules live in [`infra/observability/prometheus-alerts.yaml`](../in
 
 ### Connector offline
 1. Console → Connectors: check "last heartbeat" and the connector version.
-2. On the connector host, run `docker logs dnb-connector` (or `kubectl logs`). Look for `control plane unreachable` (egress/DNS/TLS) or `credential rejected` (revoked; re-enroll with a new token).
+2. On the connector host, run `docker logs dnb-connector` (or `kubectl logs`). Look for `control plane unreachable` (egress/DNS/TLS) or `credential rejected` (the connector then exits with status 3, so the container shows as failing) (revoked; re-enroll with a new token).
 3. Check outbound 443 from the host: `curl -sS https://access.example.com/healthz`.
 4. Run 2 or more connectors per group so a single failure does not cause an outage.
 

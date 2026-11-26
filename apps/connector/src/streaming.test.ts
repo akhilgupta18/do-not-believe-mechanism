@@ -137,7 +137,7 @@ describe('https apps: TLS from the broker, end to end through the tunnel', () =>
       const cookie = await appCookie();
       const r = await appReq('GET', '/', cookie);
       expect(r.status).toBe(502);
-      expect(r.text).toMatch(/could not reach the application/); // details (TLS error) are logged, not shown
+      expect(r.text).toMatch(/security certificate is not trusted/); // a clear cause; the TLS details themselves are only logged
       expect(r.text).not.toContain('secret');
       for (let i = 0; i < 20 && !handshakes; i++) await new Promise((res) => setTimeout(res, 50)); // server logs the aborted handshake async
       expect(handshakes).toBeGreaterThan(0); // a TLS ClientHello from the broker reached the app

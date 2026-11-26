@@ -1,5 +1,5 @@
 # Do Not Believe Access Platform — developer entrypoints.
-# Node >= 22.12 is required. If it is not on PATH, set NODE_BIN, e.g. NODE_BIN=$HOME/.local/node/bin
+# Node >= 22.18 is required (built-in TypeScript type stripping; images and CI run Node 26, @types/node tracks the minimum). If it is not on PATH, set NODE_BIN, e.g. NODE_BIN=$HOME/.local/node/bin
 NODE_BIN ?= $(HOME)/.local/node/bin
 export PATH := $(NODE_BIN):$(PATH)
 

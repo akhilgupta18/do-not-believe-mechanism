@@ -29,24 +29,37 @@ const WS_CLOSE = { unauthorized: 4401, denied: 4403, unavailable: 4503, ended: 4
 
 interface TunnelSession {
   id: string; tenant_id: string; user_id: string; user_session_id: string; device_id: string | null; application_id: string;
-  email: string; auth_strength: string; us_created: Date;
+  email: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date;
 }
+/** Consecutive failed re-checks (database unreachable) tolerated before a tunnel fails closed. */
+export const RECHECK_FAILURES_TOLERATED = 3;
 
 export default async function tunnelRoutes(app: FastifyInstance) {
   const { db, audit, config, streams, access, metrics } = app.deps;
   const recheckMs = Math.max(1, config.reverifySeconds) * 1000;
 
   const loadSession = (tokenHash: string) => db.one<TunnelSession>(
-    `SELECT s.id, s.tenant_id, s.user_id, s.user_session_id, s.device_id, s.application_id, u.email, us.auth_strength, us.created_at AS us_created
+    `SELECT s.id, s.tenant_id, s.user_id, s.user_session_id, s.device_id, s.application_id, u.email, us.auth_strength, us.created_at AS us_created,
+            s.expires_at AS s_exp, us.expires_at AS us_exp
        FROM access_sessions s JOIN users u ON u.id = s.user_id JOIN user_sessions us ON us.id = s.user_session_id
        JOIN tenants tn ON tn.id = s.tenant_id AND tn.status = 'active'
       WHERE s.token_hash = $1 AND s.terminated_at IS NULL AND s.expires_at > now()
         AND us.revoked_at IS NULL AND us.expires_at > now() AND u.status = 'active' AND u.deleted_at IS NULL`, [tokenHash]);
 
+  /**
+   * Periodic re-checks of long-lived tunnels go through the trigger-invalidated auth cache (a revoked
+   * session, user, device or policy reaches them at the next re-check), so thousands of tunnels don't each
+   * query the database every interval. Expiry is checked here, on every re-check.
+   */
+  const loadSessionCached = async (tokenHash: string) => {
+    const s = await authCache(db).get(`tun:${tokenHash}`, () => loadSession(tokenHash), (v) => v.tenant_id);
+    const now = Date.now();
+    return s && new Date(s.s_exp).getTime() > now && new Date(s.us_exp).getTime() > now ? s : undefined;
+  };
   const decide = async (req: FastifyRequest, s: TunnelSession, ap: AppFacts, audited: boolean) => {
     const user = await loadUserFacts(db, s.tenant_id, s.user_id);
     if (!user) return null;
-    const device = s.device_id ? (await db.one<DeviceRow>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [s.device_id])) ?? null : null;
+    const device = s.device_id ? (await authCache(db).get(`dev:${s.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [s.device_id]), (v) => v.tenant_id)) ?? null : null;
     const input = { tenantId: s.tenant_id, user, app: ap, device, authStrength: s.auth_strength as AuthStrength, sessionStartedAt: new Date(s.us_created).toISOString(), ip: req.clientIp, action: 'connect' as const, requestId: req.id };
     return (audited ? await access.decide(input) : await access.evaluateOnly(input)).decision;
   };
@@ -154,7 +167,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
       if (!decision || !isGranted(decision)) { socket.close(WS_CLOSE.denied, (decision?.reasons.at(-1) ?? 'access denied').slice(0, 120)); return; }
       ctx = { tenantId: s.tenant_id, actor: { type: 'user', id: s.user_id, label: s.email }, ap, ref: { accessSessionId: s.id }, deviceId: s.device_id,
         recheck: async () => {
-          const still = await loadSession(sha256(tok));
+          const still = await loadSessionCached(sha256(tok));
           if (!still) return 'access session ended';
           const now = await currentApp(ap);
           if (typeof now === 'string') return now;
@@ -211,16 +224,22 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     socket.on('error', () => quiet(shutdown('client error')));
     audit.record({ tenantId: ctx.tenantId, actor: ctx.actor, action: 'tunnel.opened', result: 'success', target: { type: 'application', id: ap.id, label: ap.name }, sourceIp: req.clientIp, requestId: req.id, deviceId: ctx.deviceId, details: { ...ctx.ref, connectorId: stream.connectorId, protocol: ap.protocol } }).catch((e) => req.log.warn({ err: e }, 'audit failed'));
 
-    // Continuous verification for long-lived connections.
-    // Never let a database hiccup become an unhandled rejection (which would end the process): on any
-    // error the tunnel fails closed.
+    // Continuous verification for long-lived connections. A database hiccup is never an unhandled
+    // rejection, and doesn't drop every SSH/database session in the cluster at once: a tunnel fails
+    // closed only after several consecutive re-checks could not be completed.
+    let recheckFailures = 0;
     timer = setInterval(() => {
       void (async () => {
         const why = await ctx.recheck();
+        recheckFailures = 0;
         if (why === null) return;
         await ctx.onRevoked?.(why);
         await shutdown(why, why.startsWith('access session ended') ? WS_CLOSE.ended : WS_CLOSE.denied);
-      })().catch((e) => { req.log.warn({ err: e }, 'tunnel re-verification failed; closing'); void shutdown('re-verification failed', WS_CLOSE.denied).catch(() => undefined); });
+      })().catch((e) => {
+        recheckFailures++;
+        req.log.warn({ err: e, failures: recheckFailures }, 'tunnel re-verification failed');
+        if (recheckFailures >= RECHECK_FAILURES_TOLERATED) void shutdown('re-verification failed', WS_CLOSE.denied).catch(() => undefined);
+      });
     }, recheckMs);
   });
 }

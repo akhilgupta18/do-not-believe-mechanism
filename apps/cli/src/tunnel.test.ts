@@ -97,6 +97,44 @@ describe('native TCP tunnelling (dnb connect)', () => {
     await admin.post('/api/policies', { name: 'Engineering → echo', effect: 'allow', subjects: { groups: ['grp_engineering'] }, targets: { applications: [await echoAppId()] }, conditions: { minAuthStrength: 'mfa', device: 'registered' } });
   });
 
+  it('a short database outage does not drop open tunnels; an admin termination still closes them at once (review 5)', async () => {
+    const { authCache } = await import('../../api/src/services/authCache.ts');
+    const c = await alice();
+    const acc = await c.post(`/api/portal/apps/${await echoAppId()}/access`);
+    const { port } = await openLocal(acc.body.launch.code);
+    const s = connect(port, '127.0.0.1');
+    await new Promise((r) => s.once('connect', r));
+    s.write('a'); await new Promise((r) => s.once('data', r));
+    let closed = false; s.once('close', () => { closed = true; });
+    // ~1.5 s of database errors (about one re-check at the test's 1 s interval), with nothing cached.
+    const db = h.app.deps.db; const q = db.query.bind(db); const one = db.one.bind(db);
+    authCache(db).clear();
+    db.query = (async () => { throw new Error('connection terminated'); }) as typeof db.query;
+    db.one = (async () => { throw new Error('connection terminated'); }) as typeof db.one;
+    await new Promise((r) => setTimeout(r, 1500));
+    db.query = q; db.one = one;
+    expect(closed).toBe(false);
+    s.write('b'); await new Promise((r) => s.once('data', r)); // still relaying
+    // Termination by an admin reaches the cached re-check through trigger invalidation.
+    const admin = new Client(h.app); await admin.login('admin');
+    await admin.post(`/api/sessions/${acc.body.sessionId}/terminate`, { reason: 'test' });
+    await expect.poll(() => closed, { timeout: 5000 }).toBe(true);
+  });
+
+  it('re-checks of an idle tunnel are served from the cache, not one session query per interval', async () => {
+    const { port } = await openLocal(await launchTcp(await alice(), await echoAppId()));
+    const s = connect(port, '127.0.0.1');
+    await new Promise((r) => s.once('connect', r));
+    s.write('x'); await new Promise((r) => s.once('data', r));
+    await new Promise((r) => setTimeout(r, 1200)); // first re-check warms the cache
+    const db = h.app.deps.db; const q = db.one.bind(db); let n = 0;
+    db.one = ((sql: string, p?: unknown[]) => { if (/FROM access_sessions s JOIN users u/.test(sql)) n++; return q(sql, p); }) as typeof db.one;
+    await new Promise((r) => setTimeout(r, 3200)); // ~3 more re-checks
+    db.one = q;
+    expect(n).toBe(0);
+    s.destroy();
+  });
+
   it('a tunnel credential dies with the portal session', async () => {
     const c = await alice();
     const { port } = await openLocal(await launchTcp(c, await echoAppId()));
