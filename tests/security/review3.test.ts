@@ -98,9 +98,13 @@ describe('privacy and enumeration', () => {
   });
 
   it('sign-in discovery (organization by email domain) is rate-limited', async () => {
-    const p = await createHarness({ env: 'development' } as never).catch(() => undefined);
+    const p = await createHarness({ env: 'development', signInDiscoveryMissesPerMinute: 30 } as never).catch(() => undefined);
     if (!p) return;
     try {
+      // Multi-tenant deployment (with a single tenant, discovery answers the same org for everything:
+      // nothing to enumerate). Lookups that find no organization are throttled per source IP.
+      const { createTenant } = await import('../../apps/api/src/services/tenant.ts');
+      await createTenant(p.db, { name: 'Globex', slug: 'globex-r3', adminEmail: 'root@globex.test', actor: 'test' });
       let limited = false;
       for (let i = 0; i < 40 && !limited; i++) limited = (await p.app.inject({ method: 'GET', url: `/api/auth/providers?email=x${i}@probe${i}.test` })).statusCode === 429;
       expect(limited).toBe(true);

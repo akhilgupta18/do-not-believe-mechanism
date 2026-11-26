@@ -3,7 +3,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { totp } from '../../apps/api/src/lib/crypto.ts';
-import { Client, createHarness, type Harness } from '../helpers/harness.ts';
+import { Client, createHarness, type Harness, inviteToken } from '../helpers/harness.ts';
 
 let h: Harness;
 beforeAll(async () => { h = await createHarness(); });
@@ -55,7 +55,7 @@ describe('first enrollment needs more than the password (R16)', () => {
     const inv = await admin.post('/api/users/invite', { email: 'newhire@demo.dnb.local', displayName: 'New Hire' });
     expect(inv.status, JSON.stringify(inv.body)).toBe(201);
     const nh = new Client(h.app); await nh.get('/api/auth/session');
-    const acc = await nh.post('/api/auth/accept-invite', { token: new URL(inv.body.inviteUrl).searchParams.get('token'), password: 'a-long-Passphrase-2026!' });
+    const acc = await nh.post('/api/auth/accept-invite', { token: inviteToken(inv.body.inviteUrl), password: 'a-long-Passphrase-2026!' });
     expect(acc.status, JSON.stringify(acc.body)).toBe(200);
     expect((await nh.get('/api/auth/mfa/status')).body.needsSetupLink).toBe(false);
     const s = (await nh.post('/api/auth/mfa/enroll')).body.secret as string;

@@ -8,8 +8,8 @@ import { describePolicy } from '@dnb/policy';
 import { encrypt, newId } from '../lib/crypto.ts';
 import { appOrigin } from '../config.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, can, requirePerm, route, type AuthContext, likeParam, safeName, safeText } from '../lib/http.ts';
-import { loadPolicies, loadUserFacts, connectorGroupHealthy, type AppFacts } from '../services/context.ts';
+import { auditBase, can, patchSchema, requirePerm, route, type AuthContext, likeParam, safeName, safeText } from '../lib/http.ts';
+import { loadPolicies, connectorGroupHealthy, type AppFacts } from '../services/context.ts';
 import { TunnelTimeoutError } from '../services/tunnel.ts';
 
 const DEFAULT_PORT: Record<AppType, number> = { web: 443, ssh: 22, tcp: 443, database: 5432, kubernetes: 443, generic: 443 };
@@ -131,11 +131,17 @@ export default async function appRoutes(app: FastifyInstance) {
     const row = await load(a.tenantId, req.params.id!);
     if (!row) throw notFound('Application');
     const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.enabled && p.mode === 'enforce' && p.effect === 'allow' && (p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity)));
-    const users = await db.query<{ id: string; email: string; display_name: string; status: string }>(`SELECT id, email, display_name, status FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active' ORDER BY display_name`, [a.tenantId]);
+    // Three queries for the whole tenant (not three per user): this is an entitlement review over everyone.
+    const [users, memberships, roleRows] = await Promise.all([
+      db.query<{ id: string; email: string; display_name: string; status: string }>(`SELECT id, email, display_name, status FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active' ORDER BY display_name`, [a.tenantId]),
+      db.query<{ user_id: string; group_id: string }>(`SELECT m.user_id, m.group_id FROM group_memberships m JOIN groups g ON g.id = m.group_id AND g.deleted_at IS NULL WHERE m.tenant_id = $1`, [a.tenantId]),
+      db.query<{ user_id: string; role_key: string }>(`SELECT user_id, role_key FROM role_assignments WHERE tenant_id = $1`, [a.tenantId]),
+    ]);
+    const groupsOf = new Map<string, string[]>(); for (const m of memberships) (groupsOf.get(m.user_id) ?? groupsOf.set(m.user_id, []).get(m.user_id)!).push(m.group_id);
+    const rolesOf = new Map<string, string[]>(); for (const r of roleRows) (rolesOf.get(r.user_id) ?? rolesOf.set(r.user_id, []).get(r.user_id)!).push(r.role_key);
     const out: unknown[] = [];
     for (const u of users) {
-      const f = await loadUserFacts(db, a.tenantId, u.id);
-      if (!f) continue;
+      const f = { groups: groupsOf.get(u.id) ?? [], roles: rolesOf.get(u.id) ?? [] };
       const via = policies.filter((p) => p.subjects.everyone || p.subjects.users?.includes(u.id) || p.subjects.groups?.some((g) => f.groups.includes(g)) || p.subjects.roles?.some((r) => f.roles.includes(r)));
       if (via.length) out.push({ userId: u.id, email: u.email, displayName: u.display_name, viaPolicies: via.map((p) => ({ id: p.id, name: p.name })), conditional: via.every((p) => Object.keys(p.conditions).length > 0) });
     }
@@ -170,7 +176,7 @@ export default async function appRoutes(app: FastifyInstance) {
     return { id, signingSecret: signing, note: 'Configure your app to verify the X-DNB-Signature header with this secret. It will not be shown again (you can rotate it).' };
   });
 
-  route(app, { method: 'PATCH', url: '/api/apps/:id', summary: 'Update an application', tag: 'Applications', permission: 'apps:write', body: appBody.partial() }, async (req, _r, { body }) => {
+  route(app, { method: 'PATCH', url: '/api/apps/:id', summary: 'Update an application', tag: 'Applications', permission: 'apps:write', body: patchSchema(appBody) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'apps:write', 'apps:write:owned');
     const row = await load(a.tenantId, req.params.id!);
     if (!row) throw notFound('Application');

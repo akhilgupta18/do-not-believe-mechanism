@@ -39,6 +39,12 @@ export interface Config {
   /** Per authenticated console session / per app session (cluster-wide). */
   sessionRatePerMinute: number;
   appSessionRatePerMinute: number;
+  /** Unauthenticated sign-in endpoints, per source IP (an office or VPN shares one address). */
+  signInIpPerMinute: number;
+  /** Password sign-in attempts per (source IP, account): the brute-force budget. Lockout still applies. */
+  signInAccountPerMinute: number;
+  /** Sign-in discovery lookups that find NO organization, per source IP (anti-enumeration). */
+  signInDiscoveryMissesPerMinute: number;
   /** Default per-agent budget when its policy sets none (cluster-wide). */
   agentRatePerMinute: number;
   /** Hash-chain anchor interval (minutes); anchors stream to SIEM sinks. */
@@ -53,6 +59,14 @@ export interface Config {
 export function appOrigin(cfg: Pick<Config, 'publicUrl' | 'appsDomain'>, alias: string): string {
   const u = new URL(cfg.publicUrl);
   return `${u.protocol}//${alias}.${cfg.appsDomain}${u.port ? `:${u.port}` : ''}`;
+}
+
+/**
+ * One-time invitation link. The token travels in the URL FRAGMENT: browsers never send it to the server,
+ * so it never lands in request logs, ingress access logs or Referer headers (it sets the account password).
+ */
+export function inviteUrl(cfg: Pick<Config, 'webOrigin'>, token: string): string {
+  return `${cfg.webOrigin.replace(/\/$/, '')}/accept-invite#token=${encodeURIComponent(token)}`;
 }
 
 /** If `host` (Host header) is an app host, return its alias. */
@@ -123,6 +137,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     rateLimitPerMinute: Number(process.env.DNB_RATE_LIMIT_PER_MINUTE ?? (env === 'test' ? 10_000 : 6000)),
     sessionRatePerMinute: Number(process.env.DNB_SESSION_RATE_PER_MINUTE ?? 1200),
     appSessionRatePerMinute: Number(process.env.DNB_APP_SESSION_RATE_PER_MINUTE ?? 6000),
+    signInIpPerMinute: Number(process.env.DNB_SIGNIN_IP_PER_MINUTE ?? (env === 'test' ? 10_000 : 300)),
+    signInAccountPerMinute: Number(process.env.DNB_SIGNIN_ACCOUNT_PER_MINUTE ?? (env === 'test' ? 1000 : 10)),
+    signInDiscoveryMissesPerMinute: Number(process.env.DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE ?? (env === 'test' ? 1000 : 30)),
     agentRatePerMinute: Number(process.env.DNB_AGENT_RATE_PER_MINUTE ?? 600),
     anchorMinutes: Number(process.env.DNB_AUDIT_ANCHOR_MINUTES ?? 60),
     clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,

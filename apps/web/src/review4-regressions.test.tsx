@@ -369,6 +369,28 @@ describe('review-4 regressions (web console)', () => {
     expect(await screen.findByText(/organization name was saved, but the other settings were not: Support contact is invalid/)).toBeInTheDocument();
   });
 
+  it('settings save sends the posture profile only when it changed (a profile change re-checks every device)', async () => {
+    const settings = { tenant: { name: 'Acme', slug: 'acme' }, mtlsConfigured: false, session: { ttlMinutes: 480, idleMinutes: 30, accessSessionMinutes: 60 },
+      settings: { enforceGuardrails: true, supportContact: 'it@acme.com', localLoginEnabled: true, guardrails: {}, posture: { requireManaged: false, requireDiskEncryption: true, requireEdr: false, requireFirewall: false, maxCheckinAgeMinutes: 60, minOsVersions: { macos: '14.0' } } } };
+    const m = mockFetch([
+      { path: '/api/auth/session', handler: () => session() },
+      { path: '/api/settings', handler: () => settings },
+      { path: '/api/onboarding', handler: () => ({ steps: [], completed: 0, total: 0, percent: 0, nextStep: null, organization: { name: 'Acme', domain: null } }) },
+      { path: '/api/settings/domains', handler: () => ({ items: [] }) },
+      { path: '/api/settings/encryption', handler: () => ({ provider: 'local', activeVersion: 1, activeSince: now(), history: [] }) },
+      { method: 'PATCH', path: '/api/settings', handler: () => ({ ok: true, devicesRechecked: 0 }) },
+    ]);
+    renderWithProviders(<SettingsPage />);
+    const contact = await screen.findByLabelText('Support contact');
+    await userEvent.clear(contact); await userEvent.type(contact, 'helpdesk@acme.com');
+    await userEvent.click(screen.getByRole('button', { name: /Review & save/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Apply 1 change/ }));
+    await waitFor(() => expect(m.find('PATCH', '/api/settings')).toHaveLength(1));
+    const body = m.find('PATCH', '/api/settings')[0]!.body as Record<string, unknown>;
+    expect(body.supportContact).toBe('helpdesk@acme.com');
+    expect(body).not.toHaveProperty('posture');
+  });
+
   it('WEB-21: time-window hours are clamped to whole hours in range', async () => {
     mockFetch([
       { path: '/api/auth/session', handler: () => session() },
@@ -404,5 +426,21 @@ describe('review-4 regressions (web console)', () => {
     await userEvent.type(screen.getByLabelText(/Confirm password/), 'correct horse battery');
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
     expect(await screen.findByText('Your account is ready')).toBeInTheDocument();
+  });
+
+  it('reads the invitation token from the URL fragment and removes it from the address bar', async () => {
+    const m = mockFetch([
+      { path: '/api/auth/session', handler: () => session({ user: null, isAdmin: false }) },
+      { method: 'POST', path: '/api/auth/accept-invite', handler: () => ({ ok: true, ssoRequired: true }) },
+      { path: '/api/auth/providers', handler: () => ({ local: false, organization: { name: 'Acme', slug: 'acme' }, providers: [] }) },
+    ]);
+    window.history.replaceState(null, '', '/accept-invite#token=inv_fragmenttokenabcdefghij');
+    renderWithProviders(<Routes><Route path="/accept-invite" element={<AcceptInvitePage />} /><Route path="/login" element={<LoginPage />} /></Routes>, { route: '/accept-invite' });
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    await userEvent.type(await screen.findByLabelText(/^Password/), 'correct horse battery');
+    await userEvent.type(screen.getByLabelText(/Confirm password/), 'correct horse battery');
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    await screen.findByText('Your account is ready');
+    expect((m.find('POST', '/api/auth/accept-invite')[0]!.body as { token: string }).token).toBe('inv_fragmenttokenabcdefghij');
   });
 });

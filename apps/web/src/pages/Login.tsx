@@ -163,6 +163,12 @@ export function LoginPage() {
             {error ? <ErrorBanner error={error} className="mt-4" /> : null}
             {providers.data?.suspended && <Notice tone="danger" className="mt-4" title="Access suspended">Your organization's access to this service is suspended. Contact your IT team.</Notice>}
             {providers.data?.organizationNotFound && <Notice tone="warning" className="mt-4" title="Organization not found">Check the sign-in link from your IT team.</Notice>}
+            {providers.error && !providers.data ? (
+              // Never fall back silently to "password only": an SSO-only organization would see a form that can't work.
+              <Notice tone="warning" className="mt-4" title="Sign-in options could not be loaded">
+                Single sign-on buttons may be missing. <button type="button" className="link" onClick={() => void providers.reload()}>Try again</button>
+              </Notice>
+            ) : null}
 
             {idps.length > 0 && (
               <div className="mt-6 space-y-2">

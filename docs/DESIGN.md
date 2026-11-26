@@ -263,6 +263,9 @@ Domains are verified by a DNS TXT record (`_dnb-verify.<domain>` = `dnb-domain-v
 | CSRF | Double-submit token (`__Host-dnb_csrf` + `X-CSRF-Token`) plus an Origin allowlist on every cookie-authenticated mutation |
 | Revocation | Logout, admin "sign out everywhere", user disabled/deleted, tenant suspended, SCIM deactivation: effective on the next request (cache invalidated by database triggers) |
 | Per-session budget | 1,200 requests/min (`DNB_SESSION_RATE_PER_MINUTE`), cluster-wide |
+| Sign-in budgets | Per source IP 300/min (an office shares one NAT address); password attempts 10/min per (IP, account); discovery lookups that find no organization 30/min per IP (anti-enumeration) |
+| Invitation links | `/accept-invite#token=…`: the token is in the URL fragment, so it never reaches server or proxy logs |
+| SAML browser binding | `/start` sets a `dnb_saml` nonce cookie (SameSite=None, Secure, path `/api/auth/saml`); the ACS accepts a response only from the browser that holds it (login-CSRF defence, like the OIDC state cookie) |
 
 ## 7. Devices and posture
 
@@ -959,6 +962,9 @@ Error envelope: `{"error": {"code": "...", "message": "...", "details"?: ..., "r
 | `DNB_AUTH_CACHE_SECONDS` | 15 | Authorization cache TTL (invalidated instantly by NOTIFY) |
 | `DNB_RATE_LIMIT_PER_MINUTE` | 6000 | Per source IP |
 | `DNB_SESSION_RATE_PER_MINUTE` | 1200 | Per console session (cluster-wide) |
+| `DNB_SIGNIN_IP_PER_MINUTE` / `DNB_SIGNIN_ACCOUNT_PER_MINUTE` | 300 / 10 | Sign-in per source IP / per (IP, account) |
+| `DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE` | 30 | Discovery lookups finding no organization, per IP |
+| `DNB_IMPACT_MAX_EVALUATIONS` | 20000 | Cap for one policy impact analysis |
 | `DNB_APP_SESSION_RATE_PER_MINUTE` | 6000 | Per app session (cluster-wide) |
 | `DNB_AGENT_RATE_PER_MINUTE` | 600 | Default per-agent budget |
 | `DNB_AGENT_DENY_THRESHOLD` | 20 | Denials in 5 min before automatic agent suspension |

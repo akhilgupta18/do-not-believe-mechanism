@@ -60,8 +60,10 @@ async function start(c: Client, test = false) {
   return /ID="([^"]+)"/.exec(req)![1]!;
 }
 
+/** The IdP's auto-submitting form: the browser sends its cookies (the SAML binding cookie is SameSite=None). */
 async function post(c: Client, samlResponse: string, relay = idpId) {
-  const r = await h.app.inject({ method: 'POST', url: '/api/auth/saml/acs', payload: new URLSearchParams({ SAMLResponse: samlResponse, RelayState: relay }).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://idp.example.test' } });
+  const cookie = c.cookieHeader();
+  const r = await h.app.inject({ method: 'POST', url: '/api/auth/saml/acs', payload: new URLSearchParams({ SAMLResponse: samlResponse, RelayState: relay }).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://idp.example.test', ...(cookie ? { cookie } : {}) } });
   for (const sc of ([] as string[]).concat((r.headers['set-cookie'] as string[]) ?? [])) { const [kv] = sc.split(';'); const i = kv!.indexOf('='); c.cookies.set(kv!.slice(0, i), kv!.slice(i + 1)); }
   return { status: r.statusCode, location: decodeURIComponent(String(r.headers.location ?? '')) };
 }
@@ -94,6 +96,20 @@ describe('SAML 2.0 sign-in', () => {
     expect(groups.map((g) => g.group_id)).toEqual(['grp_engineering']);
     const providers = (await new Client(h.app).get('/api/auth/providers')).body.providers;
     expect(providers).toContainEqual(expect.objectContaining({ kind: 'saml', startUrl: `/api/auth/saml/${idpId}/start` }));
+  });
+
+  it('refuses a valid response posted by a browser that did not start the sign-in (login CSRF)', async () => {
+    const attacker = new Client(h.app);
+    const id = await start(attacker); // attacker starts a sign-in for THEIR account and keeps the response
+    const resp = response(signAssertion(assertion({ inResponseTo: id, nameId: 'attacker-1', email: 'attacker@corp.test' }), idpKeys.key, idpKeys.cert), id);
+    const victim = new Client(h.app); await victim.get('/api/auth/session');
+    const r = await post(victim, resp); // auto-submitted from the attacker's page in the victim's browser
+    expect(r.location).toMatch(/error=sso_expired$/);
+    expect((await victim.get('/api/auth/session')).body.user).toBeNull();
+    // The binding cookie is SameSite=None (cross-site POST from the IdP), HttpOnly and Secure.
+    const raw = await h.app.inject({ method: 'GET', url: `/api/auth/saml/${idpId}/start` });
+    const sc = ([] as string[]).concat(raw.headers['set-cookie'] as string[]).find((x) => x.startsWith('dnb_saml='))!;
+    expect(sc).toMatch(/HttpOnly/); expect(sc).toMatch(/SameSite=None/); expect(sc).toMatch(/Secure/); expect(sc).toMatch(/Path=\/;/);
   });
 
   it('rejects a tampered assertion (email changed after signing)', async () => {
@@ -166,5 +182,19 @@ describe('SAML 2.0 sign-in', () => {
     const rot = await admin.patch(`/api/identity-providers/${idpId}`, { samlCert: attackerKeys.cert });
     expect(rot.body).toMatchObject({ retestRequired: true, disabled: true });
     expect((await admin.patch(`/api/identity-providers/${idpId}`, { samlCert: 'not a cert' })).status).toBe(400);
+  });
+});
+
+describe('SAML browser binding on https', () => {
+  it('uses a __Host- cookie (no Domain attribute possible, so sibling origins cannot toss one)', async () => {
+    const hs = await createHarness({ allowPrivateIdpUrls: true, publicUrl: 'https://access.example.test', webOrigin: 'https://access.example.test' });
+    try {
+      const id = 'idp_' + 'ab'.repeat(16);
+      await hs.db.query(`INSERT INTO identity_providers (id, tenant_id, name, kind, enabled, saml_sso_url, saml_idp_entity_id, saml_idp_cert) VALUES ($1, 'tnt_demo0000000000000000000000000', 'Corp SAML 2', 'saml', true, 'https://idp.example.test/sso', $2, $3)`, [id, IDP_ENTITY, idpKeys.cert]);
+      const r = await hs.app.inject({ method: 'GET', url: `/api/auth/saml/${id}/start` });
+      const sc = ([] as string[]).concat(r.headers['set-cookie'] as string[]).find((x) => x.includes('dnb_saml='))!;
+      expect(sc).toMatch(/^__Host-dnb_saml=/);
+      expect(sc).toMatch(/Path=\/;/); expect(sc).toMatch(/Secure/); expect(sc).not.toMatch(/Domain=/i);
+    } finally { await hs.close(); }
   });
 });

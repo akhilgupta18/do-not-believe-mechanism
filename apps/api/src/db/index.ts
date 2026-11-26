@@ -170,21 +170,35 @@ async function createPgDb(url: string): Promise<Db> {
 
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
 
+/**
+ * Cluster-wide lock for schema changes and first-run setup: several replicas start at once (a fresh
+ * Helm install with 2 replicas, a rolling upgrade with surge). Transaction-scoped, so it is released at
+ * commit/rollback even if the process dies.
+ */
+export const SCHEMA_LOCK = `SELECT pg_advisory_xact_lock(hashtext('dnb:schema'))`;
+
 export async function migrate(db: Db): Promise<string[]> {
-  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await db.tx(async (t) => {
+    await t.query(SCHEMA_LOCK); // concurrent CREATE TABLE IF NOT EXISTS can otherwise fail on pg_type
+    await t.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  });
   const applied = new Set((await db.query<{ name: string }>('SELECT name FROM schema_migrations')).map((r) => r.name));
   const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   const ran: string[] = [];
   for (const f of files) {
     if (applied.has(f)) continue;
     const sql = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
-    await db.tx(async (t) => {
+    const did = await db.tx(async (t) => {
+      // One replica at a time; whoever waited re-checks and skips what the other one already applied.
+      await t.query(SCHEMA_LOCK);
+      if (await t.one('SELECT 1 FROM schema_migrations WHERE name = $1', [f])) return false;
       // Migrations run in system mode (row-level security policies must not hide rows from them).
       await t.query(`SELECT set_config('dnb.bypass', 'on', true)`);
       await t.exec(sql);
       await t.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);
+      return true;
     });
-    ran.push(f);
+    if (did) ran.push(f);
   }
   return ran;
 }

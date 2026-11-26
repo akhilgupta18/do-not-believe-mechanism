@@ -66,7 +66,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
   // ---- Client side: exchange the portal launch code for a tunnel credential ---------------------
   route(app, {
     method: 'POST', url: '/api/tunnel/exchange', summary: 'Exchange a portal launch code for a tunnel credential (dnb client)', tag: 'Tunnel', auth: 'none',
-    rateLimit: { max: config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' },
+    rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
     body: z.object({ code: z.string().min(10).max(200) }),
   }, async (req, _r, { body }) => {
     // Consume the code atomically: of two concurrent exchanges only one gets a credential.

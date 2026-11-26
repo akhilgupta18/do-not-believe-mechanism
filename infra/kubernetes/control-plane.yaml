@@ -65,10 +65,9 @@ metadata:
     # Long-lived WebSockets: connector stream channels and dnb TCP tunnels.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    # /metrics is for in-cluster scraping only.
-    nginx.ingress.kubernetes.io/server-snippet: |
-      location = /metrics { deny all; return 404; }
-      location ^~ /internal/ { deny all; return 404; }   # replica-to-replica only (also HMAC-authenticated)
+    # No snippet annotations: ingress-nginx >= 1.9 rejects them by default (allow-snippet-annotations=false),
+    # which would refuse this whole Ingress. The API itself refuses /internal/* arriving through the ingress
+    # (X-Forwarded-For present) and answers /metrics only with DNB_METRICS_TOKEN or to private sources.
 spec:
   ingressClassName: nginx
   tls: [{ hosts: [access.example.com, "*.apps.example.com"], secretName: dnb-tls }]

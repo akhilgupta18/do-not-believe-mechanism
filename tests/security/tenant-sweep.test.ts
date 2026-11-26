@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN } from '../helpers/harness.ts';
+import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, inviteToken } from '../helpers/harness.ts';
 import { ROUTE_DOCS } from '../../apps/api/src/lib/http.ts';
 
 const OP = 'op_'.padEnd(48, 's');
@@ -73,7 +73,7 @@ beforeAll(async () => {
   // Tenant B: a super admin with every permission (so authorization never short-circuits the test).
   const t = await h.app.inject({ method: 'POST', url: '/platform/v1/tenants', payload: { name: 'Globex', slug: 'globex', adminEmail: 'root@globex.test' }, headers: { authorization: `Bearer ${OP}` } });
   b = new Client(h.app); await b.get('/api/auth/session');
-  expect((await b.post('/api/auth/accept-invite', { token: new URL(t.json().adminInviteUrl).searchParams.get('token'), password: 'Sweep-Passw0rd-123' })).status).toBe(200);
+  expect((await b.post('/api/auth/accept-invite', { token: inviteToken(t.json().adminInviteUrl), password: 'Sweep-Passw0rd-123' })).status).toBe(200);
 });
 afterAll(async () => { delete process.env.DNB_PLATFORM_TOKEN; await h?.close(); });
 

@@ -18,6 +18,7 @@ Options (or environment variables):
   --token      DNB_ENROLLMENT_TOKEN    One-time enrollment token (first start only)
   --state-dir  DNB_STATE_DIR           Where the connector credential is stored (default ./.data/connector)
   --name       DNB_CONNECTOR_NAME      Display name (default: hostname)
+               DNB_ALLOW_INSECURE_CONTROL_PLANE=true  allow http:// to a non-local host (docker compose demo only)
   --demo                              Also start demo private apps on 127.0.0.1:9101-9104 and use .data/demo-enrollment.token`);
   process.exit(0);
 }
@@ -33,7 +34,9 @@ if (values.demo) {
   startDemoTcpService();
   console.log(JSON.stringify({ level: 'info', msg: 'demo private apps listening on 127.0.0.1:9101-9104 (web) and 127.0.0.1:9122 (TCP); reachable only via the connector' }));
 }
-const c = new Connector({ controlPlaneUrl: url, enrollmentToken: token, stateDir, name: values.name ?? process.env.DNB_CONNECTOR_NAME ?? (values.demo ? 'hq-connector-sim' : undefined) });
+const allowInsecure = process.env.DNB_ALLOW_INSECURE_CONTROL_PLANE === 'true';
+if (allowInsecure && !url.startsWith('https://')) console.warn(JSON.stringify({ level: 'warn', msg: 'DNB_ALLOW_INSECURE_CONTROL_PLANE=true: the connector credential travels over plain http. Local demos only.' }));
+const c = new Connector({ controlPlaneUrl: url, enrollmentToken: token, stateDir, allowInsecure, name: values.name ?? process.env.DNB_CONNECTOR_NAME ?? (values.demo ? 'hq-connector-sim' : undefined) });
 const start = async () => {
   for (let attempt = 1; ; attempt++) {
     try { await c.start(); return; }

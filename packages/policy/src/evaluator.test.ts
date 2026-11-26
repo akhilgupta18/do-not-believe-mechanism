@@ -27,6 +27,13 @@ const allowEng: Policy = {
 };
 
 describe('policy evaluator: core semantics', () => {
+  it('states each denial reason once, even when two conditions fail for the same reason', () => {
+    const d = evaluate([allowEng], ctx({ device: null }), { now: NOW }); // device >= healthy AND managed: both "not registered"
+    expect(d.outcome).toBe('DENY');
+    expect(d.reasons.filter((r) => r === 'Your device is not registered.')).toHaveLength(1);
+    expect(new Set(d.reasons).size).toBe(d.reasons.length);
+  });
+
   it('allows a satisfied allow policy and explains why', () => {
     const d = evaluate([allowEng], ctx(), { now: NOW });
     expect(d.outcome).toBe('ALLOW');

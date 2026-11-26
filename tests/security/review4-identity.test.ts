@@ -34,7 +34,7 @@ vi.mock('../../apps/api/src/lib/ssrf.ts', async (orig) => {
 });
 
 import { authnClassRefs } from '../../apps/api/src/services/saml.ts';
-import { Client, createHarness, DEMO_PASSWORD, type Harness } from '../helpers/harness.ts';
+import { Client, createHarness, DEMO_PASSWORD, type Harness, inviteToken } from '../helpers/harness.ts';
 
 const D = 'demo.dnb.local';
 let h: Harness;
@@ -270,7 +270,7 @@ describe('review 4: SSO-only tenants', () => {
     const inv = await admin.post('/api/users/invite', { email: `newbie@${D}`, displayName: 'Newbie' });
     expect(inv.status).toBe(201);
     const c = new Client(s.app); await c.get('/api/auth/session');
-    const r = await c.post('/api/auth/accept-invite', { token: new URL(inv.body.inviteUrl).searchParams.get('token'), password: 'a-long-Passphrase-2026!' });
+    const r = await c.post('/api/auth/accept-invite', { token: inviteToken(inv.body.inviteUrl), password: 'a-long-Passphrase-2026!' });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ ok: true, ssoRequired: true });
     expect(c.cookies.get('dnb_session')).toBeUndefined();
@@ -279,7 +279,7 @@ describe('review 4: SSO-only tenants', () => {
     // Break-glass: an invited super admin still gets a session.
     const inv2 = await admin.post('/api/users/invite', { email: `root2@${D}`, displayName: 'Root Two', roles: ['super_admin'] });
     const c2 = new Client(s.app); await c2.get('/api/auth/session');
-    const r2 = await c2.post('/api/auth/accept-invite', { token: new URL(inv2.body.inviteUrl).searchParams.get('token'), password: 'a-long-Passphrase-2026!' });
+    const r2 = await c2.post('/api/auth/accept-invite', { token: inviteToken(inv2.body.inviteUrl), password: 'a-long-Passphrase-2026!' });
     expect(r2.body.ssoRequired).toBeUndefined();
     expect((await c2.get('/api/auth/session')).body.user.email).toBe(`root2@${D}`);
   });

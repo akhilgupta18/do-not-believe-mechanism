@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { encrypt, newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
-import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
+import { auditBase, patchSchema, requirePerm, route, safeName } from '../lib/http.ts';
 import { deliverWithLease, postToSink, type SinkRow } from '../services/auditStream.ts';
 
 const sinkBody = z.object({
@@ -40,7 +40,7 @@ export default async function auditSinkRoutes(app: FastifyInstance) {
     return { id, signingSecret: secret, note: 'Verify X-DNB-Signature = v1=HMAC_SHA256(secret, "<X-DNB-Timestamp>.<raw body>"). Shown once.' };
   });
 
-  route(app, { method: 'PATCH', url: '/api/audit/sinks/:id', summary: 'Update or pause a SIEM destination', tag: 'Audit', permission: 'audit:write', body: sinkBody.partial().extend({ enabled: z.boolean().optional() }) }, async (req, _r, { body }) => {
+  route(app, { method: 'PATCH', url: '/api/audit/sinks/:id', summary: 'Update or pause a SIEM destination', tag: 'Audit', permission: 'audit:write', body: patchSchema(sinkBody).extend({ enabled: z.boolean().optional() }) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'audit:write');
     const s = await load(a.tenantId, req.params.id!);
     if (!s) throw notFound('Destination');

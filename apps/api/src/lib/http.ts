@@ -50,6 +50,18 @@ export function requirePerm(req: FastifyRequest, ...perms: string[]): AuthContex
 /** Build a safe LIKE pattern from user search text: % and _ are matched literally (Postgres' default LIKE escape is backslash). */
 export const likeParam = (q: string | undefined) => (q ? `%${q.toLowerCase().replace(/[\\%_]/g, '\\$&')}%` : null);
 
+/**
+ * PATCH body from a create schema: every field optional and NO defaults. (`.partial()` alone keeps
+ * `.default()` values in Zod 4, so a PATCH of one field would reset every defaulted field.)
+ */
+export function patchSchema<T extends z.ZodObject>(schema: T): ReturnType<T['partial']> {
+  const shape = Object.fromEntries(Object.entries(schema.shape).map(([k, v]) => {
+    const inner = v instanceof z.ZodDefault ? (v as z.ZodDefault<ZodTypeAny>).unwrap() : (v as ZodTypeAny);
+    return [k, inner.optional()];
+  }));
+  return z.object(shape) as unknown as ReturnType<T['partial']>;
+}
+
 /** Single-line display names: no control characters at all (they end up in HTTP headers and logs). */
 export const safeName = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u001f\u007f\u2028\u2029]*$/, 'Must not contain control characters or line breaks');
 /** Free text (descriptions): newlines and tabs allowed, other control characters not. */

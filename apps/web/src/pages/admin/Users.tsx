@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { UserPlus, Users as UsersIcon } from 'lucide-react';
 import { http, isApiError } from '../../lib/api';
@@ -79,6 +79,8 @@ function InviteModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
   );
 }
 
+export const PAGE_SIZE = 50;
+
 export default function UsersPage() {
   useDocumentTitle('Users');
   const { can } = useSession();
@@ -87,7 +89,11 @@ export default function UsersPage() {
   const [groupId, setGroupId] = useState('');
   const [invite, setInvite] = useState(false);
   const dq = useDebounced(q);
-  const users = useApiQuery<{ items: UserRow[]; total: number }>('/api/users', { q: dq || undefined, status: status || undefined, groupId: groupId || undefined, limit: 200 });
+  const [page, setPage] = useState(0);
+  useEffect(() => { setPage(0); }, [dq, status, groupId]); // a new filter starts at its first page
+  const users = useApiQuery<{ items: UserRow[]; total: number }>('/api/users', { q: dq || undefined, status: status || undefined, groupId: groupId || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE });
+  // Users removed while on the last page: step back instead of showing an empty page.
+  useEffect(() => { if (page > 0 && users.data && users.data.items.length === 0 && users.data.total > 0) setPage((p) => p - 1); }, [users.data, page]);
   const groups = useApiQuery<{ items: GroupRow[] }>(can('groups:read') ? '/api/groups' : null);
   const filtered = !!(dq || status || groupId);
 
@@ -102,7 +108,7 @@ export default function UsersPage() {
             options={[{ value: '', label: 'All statuses' }, { value: 'active', label: 'Active' }, { value: 'invited', label: 'Invited' }, { value: 'disabled', label: 'Disabled' }]} />
           {groups.data && <Select aria-label="Filter by group" value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-48"
             options={[{ value: '', label: 'All groups' }, ...groups.data.items.map((g) => ({ value: g.id, label: g.name }))]} />}
-          {users.data && <span className="ml-auto text-sm text-slate-500">{users.data.items.length} of {users.data.total}</span>}
+          {users.data && <span className="ml-auto text-sm text-slate-500" aria-live="polite">{users.data.total === 0 ? '0 users' : `${page * PAGE_SIZE + 1}–${page * PAGE_SIZE + users.data.items.length} of ${users.data.total}`}</span>}
         </div>
         {users.error ? <div className="p-4"><ErrorBanner error={users.error} onRetry={users.reload} /></div> : null}
         {users.loading && !users.data ? <SkeletonRows /> : users.data && users.data.items.length === 0 ? (
@@ -131,6 +137,13 @@ export default function UsersPage() {
               ))}
             </TBody>
           </Table>
+        )}
+        {users.data && users.data.total > PAGE_SIZE && (
+          <nav aria-label="Users pages" className="flex items-center justify-end gap-2 border-t border-slate-200 p-3 dark:border-slate-800">
+            <Button variant="secondary" size="sm" disabled={page === 0 || users.loading} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+            <span className="text-sm text-slate-500">Page {page + 1} of {Math.ceil(users.data.total / PAGE_SIZE)}</span>
+            <Button variant="secondary" size="sm" disabled={(page + 1) * PAGE_SIZE >= users.data.total || users.loading} onClick={() => setPage((p) => p + 1)}>Next</Button>
+          </nav>
         )}
       </Card>
       <InviteModal open={invite} onClose={() => setInvite(false)} onDone={() => void users.reload()} />

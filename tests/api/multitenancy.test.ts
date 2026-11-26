@@ -4,7 +4,7 @@
  * request budgets and suspension.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, DEMO_PASSWORD } from '../helpers/harness.ts';
+import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, DEMO_PASSWORD, inviteToken } from '../helpers/harness.ts';
 import { txtLookup } from '../../apps/api/src/routes/domains.ts';
 
 const OP = 'op_'.padEnd(48, 'x');
@@ -18,7 +18,7 @@ afterAll(async () => { delete process.env.DNB_PLATFORM_TOKEN; await h?.close(); 
 /** Accept an invite URL and return a signed-in console client. */
 async function acceptInvite(url: string, password = 'Correct-Horse-Battery-9') {
   const c = new Client(h.app); await c.get('/api/auth/session');
-  const r = await c.post('/api/auth/accept-invite', { token: new URL(url).searchParams.get('token'), password });
+  const r = await c.post('/api/auth/accept-invite', { token: inviteToken(url), password });
   expect(r.status).toBe(200);
   return c;
 }

@@ -90,7 +90,7 @@ export interface PolicyItem extends Policy { status: 'active' | 'requested' | 'r
 export type PolicyDraft = Omit<Policy, 'id'>;
 export interface ParseResponse extends ParseResult { summary: string | null }
 export interface SimulateResponse { decision: Decision; explanation: string; riskScore: number; granted: boolean }
-export interface ImpactResponse { evaluated: number; gained: number; lost: number; changed: number; changes: { userId: string; email: string; appId: string; app: string; before: DecisionOutcome; after: DecisionOutcome; reason: string }[]; assumptions: string }
+export interface ImpactResponse { evaluated: number; gained: number; lost: number; changed: number; changes: { userId: string; email: string; appId: string; app: string; before: DecisionOutcome; after: DecisionOutcome; reason: string }[]; assumptions: string; truncated?: boolean }
 
 export interface AccessSessionRow {
   id: string; outcome: string; created_at: string; last_activity_at: string | null; expires_at: string; terminated_at: string | null; terminated_by: string | null; termination_reason: string | null;

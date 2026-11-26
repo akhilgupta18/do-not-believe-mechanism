@@ -111,7 +111,12 @@ async function impact(d: FastifyInstance['deps'], tenantId: string, proposed: Po
   const apps = (await d.db.query<AppFacts>(`SELECT * FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'published'`, [tenantId])).filter(appFilter ?? (() => true));
   const changes: { userId: string; email: string; appId: string; app: string; before: string; after: string; reason: string }[] = [];
   let evaluated = 0;
+  // Bounded: every user × app pair is evaluated twice in this request. Large tenants get a partial result
+  // that says so, instead of minutes of CPU and database load per click.
+  const maxPairs = Math.max(1, Number(process.env.DNB_IMPACT_MAX_EVALUATIONS ?? 20_000));
+  let truncated = false;
   for (const u of users) {
+    if (evaluated + apps.length > maxPairs && evaluated > 0) { truncated = true; break; }
     const f = await loadUserFacts(d.db, tenantId, u.id);
     if (!f) continue;
     const dev = await d.db.one<DeviceRow>(`SELECT * FROM devices WHERE user_id = $1 AND deleted_at IS NULL ORDER BY last_checkin_at DESC NULLS LAST LIMIT 1`, [u.id]);
@@ -124,7 +129,9 @@ async function impact(d: FastifyInstance['deps'], tenantId: string, proposed: Po
   }
   const gained = changes.filter((c) => !['ALLOW', 'ALLOW_READ_ONLY', 'BROWSER_ISOLATION'].includes(c.before) && ['ALLOW', 'ALLOW_READ_ONLY', 'BROWSER_ISOLATION'].includes(c.after)).length;
   const lost = changes.filter((c) => ['ALLOW', 'ALLOW_READ_ONLY', 'BROWSER_ISOLATION'].includes(c.before) && !['ALLOW', 'ALLOW_READ_ONLY', 'BROWSER_ISOLATION'].includes(c.after)).length;
-  return { evaluated, gained, lost, changed: changes.length, changes: changes.slice(0, 200), assumptions: 'Assumes each user signs in with MFA from their most recently seen device.' };
+  const assumptions = 'Assumes each user signs in with MFA from their most recently seen device.'
+    + (truncated ? ` Partial result: the first ${evaluated} of ${users.length * apps.length} user-app pairs were evaluated (limit ${maxPairs}); numbers for the rest are not included.` : '');
+  return { evaluated, gained, lost, changed: changes.length, changes: changes.slice(0, 200), truncated, assumptions };
 }
 
 export default async function policyRoutes(app: FastifyInstance) {

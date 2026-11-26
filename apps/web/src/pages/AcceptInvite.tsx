@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { http, isApiError } from '../lib/api';
 import { useSession } from '../lib/session';
@@ -10,7 +10,10 @@ import { AuthShell } from './AuthShell';
 export function AcceptInvitePage() {
   useDocumentTitle('Accept invitation');
   const [params] = useSearchParams();
-  const token = params.get('token') ?? '';
+  // The token is in the URL fragment (#token=…, never sent to servers or logs); `?token=` links issued
+  // before that change still work. Captured once, then removed from the address bar and history.
+  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('token') ?? params.get('token') ?? '');
+  useEffect(() => { if (token) window.history.replaceState(null, '', window.location.pathname); }, [token]);
   const { refresh } = useSession();
   const nav = useNavigate();
   const [displayName, setDisplayName] = useState('');

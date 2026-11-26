@@ -1,12 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { safeEqual } from '../lib/crypto.ts';
 import { isInternalSource } from '../lib/ssrf.ts';
 import { buildOpenApi, auditBase, requirePerm, route, can, likeParam, safeName, safeText } from '../lib/http.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { getSettings } from '../services/tenant.ts';
+import { canonical } from '../lib/audit.ts';
+import { dbScope } from '../db/scope.ts';
 import { recomputeAllPostures } from '../services/posture.ts';
 
 /** Sessions, audit, risk signals, settings, overview dashboard, health/metrics/docs. */
@@ -29,7 +32,9 @@ export default async function opsRoutes(app: FastifyInstance) {
     // otherwise only answer private/loopback sources (in-cluster Prometheus), never the internet.
     const token = process.env.DNB_METRICS_TOKEN;
     const auth = req.headers.authorization ?? '';
-    const allowed = token ? safeEqual(auth, `Bearer ${token}`) : isInternalSource(req.ip);
+    // Without a token: only direct in-cluster scrapes. Anything relayed by a proxy (X-Forwarded-For) is
+    // refused even if TRUST_PROXY is misconfigured and req.ip is the ingress's private address.
+    const allowed = token ? safeEqual(auth, `Bearer ${token}`) : (req.headers['x-forwarded-for'] === undefined && isInternalSource(req.ip));
     if (!allowed) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
     reply.type(metrics.registry.contentType);
     return metrics.registry.metrics();
@@ -100,10 +105,22 @@ export default async function opsRoutes(app: FastifyInstance) {
   });
   route(app, { method: 'GET', url: '/api/audit/export', summary: 'Export audit events as NDJSON (for SIEM ingestion)', tag: 'Audit', permission: 'audit:read', query: z.object({ from: z.string().datetime().optional() }) }, async (req, reply, { query }) => {
     const a = requirePerm(req, 'audit:read');
-    const rows = await db.query(`SELECT * FROM audit_events WHERE tenant_id = $1 AND ($2::timestamptz IS NULL OR occurred_at >= $2) ORDER BY seq ASC LIMIT 50000`, [a.tenantId, query.from ?? null]);
-    await audit.record({ ...auditBase(req), action: 'audit.exported', result: 'success', details: { count: rows.length, from: query.from } });
+    await audit.record({ ...auditBase(req), action: 'audit.exported', result: 'success', details: { from: query.from } });
+    // The WHOLE history, streamed in seq-ordered batches: constant memory, and never silently truncated
+    // (the old fixed LIMIT dropped the newest events of large tenants without any indication).
+    const batch = Math.max(1, Number(process.env.DNB_AUDIT_EXPORT_BATCH ?? 5000));
+    const tenantId = a.tenantId; const from = query.from ?? null;
+    async function* lines() {
+      let after = '0';
+      for (;;) {
+        const rows = await db.query<{ seq: string }>(`SELECT * FROM audit_events WHERE tenant_id = $1 AND ($2::timestamptz IS NULL OR occurred_at >= $2) AND seq > $3 ORDER BY seq ASC LIMIT $4`, [tenantId, from, after, batch]);
+        for (const r of rows) yield JSON.stringify(r) + '\n';
+        if (rows.length < batch) return;
+        after = String(rows.at(-1)!.seq);
+      }
+    }
     reply.type('application/x-ndjson').header('content-disposition', `attachment; filename="audit-${new Date().toISOString().slice(0, 10)}.ndjson"`);
-    return rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    return reply.send(Readable.from(lines()));
   });
 
   // ---- Risk signals -----------------------------------------------------------------------------
@@ -160,7 +177,16 @@ export default async function opsRoutes(app: FastifyInstance) {
     // replace would silently lift).
     await db.query(`UPDATE tenants SET settings = COALESCE(settings, '{}'::jsonb) || $2::jsonb, updated_at = now() WHERE id = $1`, [a.tenantId, JSON.stringify({ enforceGuardrails: next.enforceGuardrails, supportContact: next.supportContact, localLoginEnabled: next.localLoginEnabled, posture: next.posture })]);
     await audit.record({ ...auditBase(req), action: 'admin.setting_changed', result: 'success', target: { type: 'tenant', id: a.tenantId }, details: { changes: body, before: { enforceGuardrails: before.enforceGuardrails, localLoginEnabled: before.localLoginEnabled, posture: before.posture } } });
-    const devicesRechecked = body.posture ? await recomputeAllPostures(db, audit, metrics, a.tenantId, req.id) : 0;
+    // Stored posture is refreshed only when the PROFILE actually changed, and in the background: access
+    // decisions already evaluate posture live against the current profile, so nothing waits on this,
+    // and a tenant with many devices doesn't hold the request (or time it out) while it runs.
+    let devicesRechecked = 0;
+    if (body.posture && canonical(next.posture) !== canonical(before.posture)) {
+      devicesRechecked = (await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]))?.n ?? 0;
+      const tenantId = a.tenantId; const log = req.log;
+      setImmediate(() => void dbScope.run({ system: true }, () => recomputeAllPostures(db, audit, metrics, tenantId, req.id))
+        .catch((e) => log.warn({ err: (e as Error).message }, 'background posture re-check failed')));
+    }
     return { ok: true, devicesRechecked };
   });
 

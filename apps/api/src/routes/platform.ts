@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { newId, newToken, safeEqual, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { route, safeName } from '../lib/http.ts';
+import { inviteUrl } from '../config.ts';
 import { createTenant, DOMAIN_RE, RESERVED_SLUGS, SLUG_RE } from '../services/tenant.ts';
 
 /**
@@ -53,7 +54,7 @@ export default async function platformRoutes(app: FastifyInstance) {
         [t.tenantId, d, newToken('dnbdv'), body.domainsVerified ? new Date() : null, body.domainsVerified ? 'platform operator' : null]);
     }
     reply.status(201);
-    return { id: t.tenantId, slug: body.slug, adminInviteUrl: `${config.webOrigin}/accept-invite?token=${t.inviteToken}`, loginUrl: `${config.webOrigin}/login?org=${body.slug}` };
+    return { id: t.tenantId, slug: body.slug, adminInviteUrl: inviteUrl(config, t.inviteToken), loginUrl: `${config.webOrigin}/login?org=${body.slug}` };
   });
 
   route(app, { method: 'GET', url: '/platform/v1/tenants', summary: 'List tenants with usage', tag: 'Platform', auth: 'none', rateLimit: rl }, async (req) => {
@@ -128,7 +129,7 @@ export default async function platformRoutes(app: FastifyInstance) {
     });
     await audit.record({ tenantId: t.id, actor, action: 'tenant.admin_invited', result: 'success', target: { type: 'user', id: userId, label: email }, sourceIp: req.clientIp, requestId: req.id, reason: 'Admin access recovery by the platform operator' });
     reply.status(201);
-    return { inviteUrl: `${config.webOrigin}/accept-invite?token=${inv}` };
+    return { inviteUrl: inviteUrl(config, inv) };
   });
 
   // ---- Key management ------------------------------------------------------------------------------

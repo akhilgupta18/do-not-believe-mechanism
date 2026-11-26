@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { ROLE_PERMISSIONS, type RoleKey } from '@dnb/shared';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, requirePerm, route, likeParam, safeName, safeText } from '../lib/http.ts';
+import { inviteUrl } from '../config.ts';
+import { auditBase, patchSchema, requirePerm, route, likeParam, safeName, safeText } from '../lib/http.ts';
 
 const ROLE_KEYS = Object.keys(ROLE_PERMISSIONS) as [RoleKey, ...RoleKey[]];
 const listQuery = z.object({ q: z.string().max(100).optional(), status: z.enum(['invited', 'active', 'disabled']).optional(), groupId: z.string().max(64).optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) });
@@ -34,18 +35,20 @@ export default async function directoryRoutes(app: FastifyInstance) {
   route(app, { method: 'GET', url: '/api/users', summary: 'List users', tag: 'Users', permission: 'users:read', query: listQuery }, async (req, _r, { query }) => {
     const a = requirePerm(req, 'users:read');
     const like = likeParam(query.q);
+    // The same filter for the page and for the total (pagination and "N of M" must agree).
+    const where = `u.tenant_id = $1 AND u.deleted_at IS NULL
+          AND ($2::text IS NULL OR lower(u.email) LIKE $2 OR lower(u.display_name) LIKE $2)
+          AND ($3::text IS NULL OR u.status = $3)
+          AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM group_memberships m WHERE m.user_id = u.id AND m.group_id = $4))`;
+    const filter = [a.tenantId, like, query.status ?? null, query.groupId ?? null];
     const rows = await db.query(
       `SELECT u.id, u.email, u.display_name, u.status, u.mfa_enrolled, u.last_login_at, u.created_at, u.idp_id,
               COALESCE((SELECT json_agg(json_build_object('id', g.id, 'name', g.name)) FROM group_memberships m JOIN groups g ON g.id = m.group_id AND g.deleted_at IS NULL WHERE m.user_id = u.id), '[]') AS groups,
               COALESCE((SELECT json_agg(r.role_key) FROM role_assignments r WHERE r.user_id = u.id), '[]') AS roles,
               (SELECT count(*)::int FROM devices d WHERE d.user_id = u.id AND d.deleted_at IS NULL) AS device_count
-         FROM users u
-        WHERE u.tenant_id = $1 AND u.deleted_at IS NULL
-          AND ($2::text IS NULL OR lower(u.email) LIKE $2 OR lower(u.display_name) LIKE $2)
-          AND ($3::text IS NULL OR u.status = $3)
-          AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM group_memberships m WHERE m.user_id = u.id AND m.group_id = $4))
-        ORDER BY u.display_name LIMIT $5 OFFSET $6`, [a.tenantId, like, query.status ?? null, query.groupId ?? null, query.limit, query.offset]);
-    const total = await db.one<{ n: number }>('SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL', [a.tenantId]);
+         FROM users u WHERE ${where}
+        ORDER BY u.display_name, u.id LIMIT $5 OFFSET $6`, [...filter, query.limit, query.offset]);
+    const total = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM users u WHERE ${where}`, filter);
     return { items: rows, total: total?.n ?? 0 };
   });
 
@@ -86,7 +89,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
       await audit.record({ ...auditBase(req), action: 'user.invited', result: 'success', target: { type: 'user', id, label: body.email }, details: { roles: body.roles, groupIds: body.groupIds } }, t);
     });
     reply.status(201);
-    return { id, inviteUrl: `${config.webOrigin}/accept-invite?token=${encodeURIComponent(token)}`, expiresInDays: 7, note: 'This link is shown once. Send it to the user over a trusted channel.' };
+    return { id, inviteUrl: inviteUrl(config, token), expiresInDays: 7, note: 'This link is shown once. Send it to the user over a trusted channel.' };
   });
 
   route(app, {
@@ -206,7 +209,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     return { id };
   });
 
-  route(app, { method: 'PATCH', url: '/api/groups/:id', summary: 'Rename or describe a group', tag: 'Groups', permission: 'groups:write', body: groupBody.partial() }, async (req, _r, { body }) => {
+  route(app, { method: 'PATCH', url: '/api/groups/:id', summary: 'Rename or describe a group', tag: 'Groups', permission: 'groups:write', body: patchSchema(groupBody) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'groups:write');
     const g = await db.one(`UPDATE groups SET name = COALESCE($3, name), description = COALESCE($4, description), updated_at = now() WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id, body.name ?? null, body.description ?? null]);
     if (!g) throw notFound('Group');

@@ -44,6 +44,9 @@ export async function createHarness(overrides: Partial<Config> = {}): Promise<Ha
   return { app, db, config, enrollmentToken: (seed as { enrollmentToken: string }).enrollmentToken, close: async () => { await app.close(); await drop(); } };
 }
 
+/** The token of an invitation link (carried in the URL fragment, never the query string). */
+export const inviteToken = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get('token');
+
 /** Minimal cookie-jar client that behaves like the browser console (CSRF header included). */
 export class Client {
   cookies = new Map<string, string>();

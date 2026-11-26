@@ -36,6 +36,7 @@ services:
     working_dir: /app
     environment:
       DNB_CONTROL_PLANE_URL: http://api:8080
+      DNB_ALLOW_INSECURE_CONTROL_PLANE: "true"   # private compose network only; real connectors use https
       DNB_STATE_DIR: /var/lib/dnb-connector
     volumes: [apidata:/app/.data:ro, connector:/var/lib/dnb-connector]
     # Note: demo private apps listen on 127.0.0.1 *inside* this container; seed data points apps at 127.0.0.1:910x,

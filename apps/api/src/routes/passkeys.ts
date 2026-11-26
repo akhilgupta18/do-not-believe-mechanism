@@ -107,7 +107,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
   // ---- Authentication (passwordless sign-in or step-up) --------------------------------------
   route(app, {
     method: 'POST', url: '/api/auth/passkeys/login/options', summary: 'Start signing in with a passkey', tag: 'Passkeys', auth: 'none',
-    rateLimit: { max: config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' },
+    rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
   }, async () => {
     // Discoverable credentials: the authenticator picks the account, so no username is revealed.
     const options = await generateAuthenticationOptions({ rpID: R.id, userVerification: 'required', allowCredentials: [] });
@@ -117,7 +117,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
 
   route(app, {
     method: 'POST', url: '/api/auth/passkeys/login/verify', summary: 'Finish signing in with a passkey (phishing-resistant session)', tag: 'Passkeys', auth: 'none',
-    rateLimit: { max: config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' },
+    rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
     body: z.object({ response: credSchema }),
   }, async (req, reply, { body }) => {
     const resp = body.response as unknown as AuthenticationResponseJSON;

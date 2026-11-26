@@ -61,10 +61,16 @@ export default async function authRoutes(app: FastifyInstance) {
   route(app, {
     method: 'GET', url: '/api/auth/providers', summary: 'Sign-in options for the login page (by organization or email domain)', tag: 'Auth', auth: 'none',
     // Discovery reveals which organization owns an email domain: slow down bulk enumeration.
-    rateLimit: { max: config.env === 'test' ? 1000 : 30, timeWindow: '1 minute' },
+    rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
     query: z.object({ org: z.string().max(40).optional(), email: z.string().max(254).optional() }),
-  }, async (_req, _r, { query }) => {
+  }, async (req, _r, { query }) => {
     const t = await resolveLoginTenant(db, { slug: query.org, email: query.email });
+    // Enumeration (which organization owns which domain or slug) is mostly MISSES; an office signing in
+    // through one NAT address looks up the same, existing organization (hits). So misses get a tight
+    // per-IP budget and hits only the office-sized per-route limit.
+    if (!t && (query.org || query.email) && !app.deps.limiter.take(`disc-miss:${req.clientIp}`, config.signInDiscoveryMissesPerMinute)) {
+      throw new AppError('RATE_LIMITED', 'Too many lookups. Wait a minute and try again.');
+    }
     if (!t) return { local: false, providers: [], organizationRequired: true, ...(query.org ? { organizationNotFound: true } : {}) };
     if (t.status !== 'active') return { local: false, providers: [], organization: { name: t.name, slug: t.slug }, suspended: true };
     const tenantId = t.id;
@@ -78,9 +84,14 @@ export default async function authRoutes(app: FastifyInstance) {
   {
     route(app, {
       method: 'POST', url: '/api/auth/login', summary: 'Sign in with the local identity provider', tag: 'Auth', auth: 'none',
-      rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute' },
+      // Per source IP: generous (a whole office or VPN signs in through one address at 9 am). The
+      // brute-force budget is per (IP, account), below; account lockout still applies on top.
+      rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
       body: z.object({ email: z.string().email().max(254), password: z.string().min(1).max(256), organization: z.string().max(40).optional() }),
     }, async (req, reply, { body }) => {
+      if (!app.deps.limiter.take(`login:${req.clientIp}:${sha256(body.email.toLowerCase())}`, config.signInAccountPerMinute)) {
+        throw new AppError('RATE_LIMITED', 'Too many sign-in attempts for this account. Wait a minute and try again.');
+      }
       const tenant = await resolveLoginTenant(db, { slug: body.organization, email: body.email });
       if (!tenant) {
         // Same answer for "unknown organization" and "unclaimed domain": no tenant enumeration beyond slugs.
@@ -135,7 +146,8 @@ export default async function authRoutes(app: FastifyInstance) {
 
   route(app, {
     method: 'POST', url: '/api/auth/mfa', summary: 'Complete the MFA challenge (TOTP)', tag: 'Auth',
-    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute' },
+    // Per half-signed-in session (not per IP); the account-wide failure counter bounds guessing.
+    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute', keyGenerator: (req) => `mfa:${sha256(req.cookies?.[SESSION_COOKIE] ?? req.ip)}` },
     body: z.object({ code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code from your authenticator app') }),
   }, async (req, reply, { body }) => {
     const a = req.auth;

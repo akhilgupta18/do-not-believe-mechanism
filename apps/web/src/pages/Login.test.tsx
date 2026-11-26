@@ -86,4 +86,18 @@ describe('Login', () => {
     expect(ssoErrorMessage('admin_link_refused')).toMatch(/Administrator accounts/);
     expect(ssoErrorMessage(null)).toBeNull();
   });
+
+  it('says so (with a retry) when the sign-in options cannot be loaded, instead of silently hiding SSO', async () => {
+    let fail = true;
+    mockFetch([
+      { path: '/api/auth/session', handler: () => session({ user: null, isAdmin: false }) },
+      { path: '/api/auth/providers', handler: () => (fail ? json(429, { error: { code: 'RATE_LIMITED', message: 'Too many requests.' } }) : { local: true, providers: [{ id: 'idp_okta', name: 'Okta', kind: 'oidc', startUrl: '/api/auth/oidc/idp_okta/start' }] }) },
+    ]);
+    renderWithProviders(<Routes><Route path="/login" element={<LoginPage />} /></Routes>, { route: '/login' });
+    expect(await screen.findByText('Sign-in options could not be loaded')).toBeInTheDocument();
+    fail = false;
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('link', { name: /Continue with Okta/ })).toBeInTheDocument();
+    expect(screen.queryByText('Sign-in options could not be loaded')).not.toBeInTheDocument();
+  });
 });

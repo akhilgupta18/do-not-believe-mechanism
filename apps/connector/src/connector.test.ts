@@ -88,6 +88,21 @@ describe('connector agent', () => {
     expect(t.body.ok).toBe(true);
   });
 
+  it('a connectivity test right after creating an app succeeds (no wait for the next heartbeat)', async () => {
+    const admin = new Client(h.app); await admin.login('admin');
+    const created = await admin.post('/api/apps', { name: 'Fresh app', appType: 'web', protocol: 'http', internalHost: '127.0.0.1', internalPort: upPort, publicAlias: 'fresh-app', connectorGroupId: 'cg_hq' });
+    expect(created.status).toBe(201);
+    expect(c.assignedApps.map((a) => a.id)).not.toContain(created.body.id); // heartbeat hasn't run since
+    const t = await admin.post(`/api/apps/${created.body.id}/test-connectivity`);
+    expect(t.body).toMatchObject({ ok: true });
+    expect(c.assignedApps.map((a) => a.id)).toContain(created.body.id);
+  });
+
+  it('allows plain http to a non-local control plane only with the explicit opt-in', () => {
+    expect(() => new Connector({ controlPlaneUrl: 'http://api:8080', stateDir: '/tmp/x' })).toThrow(/https/);
+    expect(() => new Connector({ controlPlaneUrl: 'http://api:8080', stateDir: '/tmp/x', allowInsecure: true })).not.toThrow();
+  });
+
   it('heartbeat loss marks the connector offline and audits it', async () => {
     await h.db.query(`UPDATE connectors SET last_heartbeat_at = now() - interval '10 minutes' WHERE id = $1`, [c.id]);
     const n = await connectorHealthSweep(h.app.deps);

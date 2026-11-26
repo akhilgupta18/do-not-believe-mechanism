@@ -75,9 +75,11 @@ export default function SettingsPage() {
         renamed = true;
       }
       const minOsVersions = Object.fromEntries(Object.entries(form.posture.minOsVersions).filter(([, v]) => v));
+      // The posture profile is sent only when it changed: a profile change re-checks every device.
+      const postureChanged = JSON.stringify(form.posture) !== JSON.stringify(initial!.posture);
       await http.patch('/api/settings', {
         enforceGuardrails: form.enforceGuardrails, supportContact: form.supportContact, localLoginEnabled: form.localLoginEnabled,
-        posture: { ...form.posture, minOsVersions },
+        ...(postureChanged ? { posture: { ...form.posture, minOsVersions } } : {}),
       });
       toast.success('Settings saved', `${changes.length} change(s) applied and recorded in the audit log.`);
       setConfirm(false);

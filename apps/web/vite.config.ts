@@ -14,7 +14,8 @@ export default defineConfig({
     proxy: Object.fromEntries(proxied.map((p) => [p, { target: API, changeOrigin: false, xfwd: false }])),
   },
   preview: { port: 4173, strictPort: true },
-  build: { outDir: 'dist', sourcemap: true },
+  // Source maps are not shipped by default (they would be served publicly with the console); opt in for debugging builds.
+  build: { outDir: 'dist', sourcemap: process.env.DNB_WEB_SOURCEMAP === 'true' },
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.tsx'],

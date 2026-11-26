@@ -30,6 +30,13 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_AGENT_DENY_THRESHOLD` |  | 20 | Behavioural policy denials in 5 minutes after which an agent is suspended automatically |
 | `DNB_RATE_LIMIT_PER_MINUTE` |  | 6000 | Per source IP (generous: offices share NAT addresses; sensitive routes have their own limits) |
 | `DNB_SESSION_RATE_PER_MINUTE` |  | 1200 | Per console session, cluster-wide |
+| `DNB_SIGNIN_IP_PER_MINUTE` |  | 300 | Sign-in endpoints (login, passkey, discovery, tunnel code exchange) per source IP: office-sized, since a whole office or VPN signs in through one address |
+| `DNB_SIGNIN_ACCOUNT_PER_MINUTE` |  | 10 | Password attempts per (source IP, account), cluster-wide; account lockout applies on top |
+| `DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE` |  | 30 | Sign-in discovery lookups that find no organization, per source IP (anti-enumeration) |
+| `DNB_IMPACT_MAX_EVALUATIONS` |  | 20000 | Upper bound of user × app pairs one policy impact analysis evaluates (larger tenants get a result marked partial) |
+| `DNB_AUDIT_EXPORT_BATCH` |  | 5000 | Rows per database batch while streaming an audit export (the export is always complete) |
+| `DNB_WEB_SOURCEMAP` |  | false | Build the console with source maps (not shipped by default) |
+| `DNB_ALLOW_INSECURE_CONTROL_PLANE` |  | false | Connector only: allow `http://` to a non-local control plane (the docker compose demo network); never in production |
 | `DNB_APP_SESSION_RATE_PER_MINUTE` |  | 6000 | Per app session (proxied traffic), cluster-wide |
 | `DNB_AUTH_CACHE_SECONDS` |  | 15 | Authorization cache TTL (changes still invalidate instantly via LISTEN/NOTIFY); 0 disables |
 | `DNB_GEO_HEADER` |  | (unset) | Name of a client-country header (e.g. `cf-ipcountry`). Only set it if your edge **sets and overwrites** that header on every request; otherwise clients can spoof their location. |

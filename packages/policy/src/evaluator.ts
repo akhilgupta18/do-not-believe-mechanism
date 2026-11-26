@@ -329,7 +329,9 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
   const { outcome, code } = outcomeForFailures(failures);
   return finish({
     outcome, code, matchedPolicyId: closest.p.id,
-    reasons: [groupNote, ...failures.map((f) => f.message)].filter(Boolean) as string[],
+    // Two conditions can fail for the same user-facing reason (device >= healthy AND managed device, both
+    // "not registered"): say it once.
+    reasons: [...new Set([groupNote, ...failures.map((f) => f.message)].filter(Boolean) as string[])],
     remediation: [...new Set(failures.map((f) => f.remediation).filter(Boolean) as string[]), 'Contact IT if the issue persists.'],
     obligations: {}, trace, monitor,
   });

@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import formbody from '@fastify/formbody';
 import { z } from 'zod';
+import { randomBytes } from 'node:crypto';
+import { sha256 } from '../lib/crypto.ts';
 import { hasPermission } from '@dnb/shared';
 import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
 import { AppError, notFound } from '../lib/errors.ts';
@@ -11,6 +13,21 @@ import { createUserSession } from './auth.ts';
 
 /** Redirect targets for federated sign-in land on the console origin. */
 export const toConsole = (webOrigin: string, path: string) => (path.startsWith('/') ? `${webOrigin.replace(/\/$/, '')}${path}` : path);
+
+/**
+ * Browser binding for SP-initiated SAML (login-CSRF defence, like the OIDC state cookie): /start sets a
+ * random nonce cookie and stores its hash with the AuthnRequest; the ACS only accepts a response posted
+ * by the browser holding that cookie. The IdP posts cross-site, so the cookie must be SameSite=None
+ * (which requires Secure: https, or http://localhost where browsers allow Secure cookies). On https it is
+ * a __Host- cookie (like every platform cookie): a sibling app origin can't plant one with a Domain
+ * attribute (cookie tossing), which would otherwise let an attacker supply their own nonce.
+ */
+const bindingCookie = (publicUrl: string) => {
+  const u = new URL(publicUrl);
+  const https = u.protocol === 'https:';
+  const secure = https || ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  return { name: `${https ? '__Host-' : ''}dnb_saml`, opts: { path: '/', httpOnly: true, secure, sameSite: (secure ? 'none' : 'lax') as 'none' | 'lax', maxAge: 600 } };
+};
 
 export default async function samlRoutes(app: FastifyInstance) {
   const { db, audit, config, metrics } = app.deps;
@@ -45,7 +62,10 @@ export default async function samlRoutes(app: FastifyInstance) {
     if (test && !(req.auth?.state === 'active' && hasPermission(req.auth.roles, 'idp:write') && req.auth.tenantId === idp.tenant_id)) throw new AppError('FORBIDDEN', 'Only identity administrators can run a test login.');
     if (!idp.enabled && !test) throw new AppError('NOT_FOUND', 'This sign-in option is not enabled.');
     const cache = new DbCacheProvider(db);
-    cache.pendingMeta = { idpId: idp.id, test };
+    const nonce = randomBytes(24).toString('base64url');
+    cache.pendingMeta = { idpId: idp.id, test, binding: sha256(nonce) };
+    const bc = bindingCookie(config.publicUrl);
+    reply.setCookie(bc.name, nonce, bc.opts);
     const url = await samlFor(db, config, idp, cache).getAuthorizeUrlAsync(idp.id, undefined, {});
     return reply.redirect(url);
   });
@@ -82,6 +102,14 @@ export default async function samlRoutes(app: FastifyInstance) {
         // A concurrent request answered the same AuthnRequest first: this one is a replay.
         await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: 'auth.login', result: 'failure', reason: 'SAML response replayed concurrently (InResponseTo already consumed)', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
         return fail('Sign-in request expired. Start again from the sign-in page.');
+      }
+      // The response must come back to the browser that started this sign-in (login CSRF).
+      const bc = bindingCookie(config.publicUrl);
+      const bound = req.cookies[bc.name];
+      reply.clearCookie(bc.name, { path: '/', secure: bc.opts.secure });
+      if (typeof meta.binding !== 'string' || !bound || sha256(bound) !== meta.binding) {
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: meta.test ? 'idp.test_login' : 'auth.login', result: 'failure', reason: 'SAML response posted by a browser that did not start this sign-in (possible login CSRF)', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+        return fail('Sign-in request mismatch. Start again from the sign-in page.');
       }
       const m = idp.claim_mappings ?? {};
       const emailRaw = attr(profile, m.email === 'email' ? 'email' : m.email) ?? profile.email ?? profile.mail ?? profile.nameID;

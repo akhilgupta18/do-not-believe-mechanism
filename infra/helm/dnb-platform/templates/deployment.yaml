@@ -64,12 +64,9 @@ metadata:
     nginx.ingress.kubernetes.io/auth-tls-secret: "{{ .Release.Namespace }}/{{ .Values.deviceMtls.caSecret }}"
     nginx.ingress.kubernetes.io/auth-tls-pass-certificate-to-upstream: "true"
     {{- end }}
-    # Belt and braces only: snippet annotations are disabled by default since ingress-nginx 1.9. The API
-    # itself refuses /internal/* arriving through the ingress (X-Forwarded-For) and /metrics without the
-    # metrics token or a private source address.
-    nginx.ingress.kubernetes.io/server-snippet: |
-      location ^~ /internal/ { deny all; return 404; }
-      location = /metrics { deny all; return 404; }
+    # No snippet annotations: ingress-nginx >= 1.9 rejects them by default (allow-snippet-annotations=false),
+    # which would refuse this whole Ingress. The API itself refuses /internal/* arriving through the ingress
+    # (X-Forwarded-For present) and answers /metrics only with DNB_METRICS_TOKEN or to private sources.
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   tls: [{ hosts: [{{ .Values.ingress.host }}, "*.{{ .Values.appsDomain }}"], secretName: {{ .Values.ingress.tlsSecret }} }]

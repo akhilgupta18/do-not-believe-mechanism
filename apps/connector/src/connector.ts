@@ -28,6 +28,8 @@ export interface ConnectorOptions {
   log?: (level: 'info' | 'warn' | 'error', msg: string, extra?: Record<string, unknown>) => void;
   fetchImpl?: typeof fetch;
   pollWaitSeconds?: number;
+  /** Allow plain http to a non-local control plane (container networks in local demos only). */
+  allowInsecure?: boolean;
 }
 
 interface State { connectorId: string; secret: string; connectorGroupId: string }
@@ -58,8 +60,8 @@ export class Connector {
     this.log = o.log ?? ((level, msg, extra) => console.log(JSON.stringify({ time: new Date().toISOString(), level, msg, ...extra })));
     this.f = o.fetchImpl ?? fetch;
     const u = new URL(o.controlPlaneUrl);
-    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '::1'].includes(u.hostname)) {
-      throw new Error('Control plane URL must use https:// (plain http is only allowed for localhost development).');
+    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname) && !o.allowInsecure) {
+      throw new Error('Control plane URL must use https:// (plain http is only allowed for localhost development, or with DNB_ALLOW_INSECURE_CONTROL_PLANE=true on a private container network).');
     }
   }
 
@@ -243,7 +245,11 @@ export class Connector {
   }
 
   async handle(j: Job): Promise<void> {
-    const deny = this.authorize(j) ?? await targetDenied(j.target.host);
+    let deny = this.authorize(j);
+    // The app may have been created or retargeted since the last heartbeat (e.g. "Test connectivity"
+    // right after saving it in the wizard): refresh the allowlist once before refusing.
+    if (deny) { await this.heartbeat(); deny = this.authorize(j); }
+    deny ??= await targetDenied(j.target.host);
     let result: Record<string, unknown>;
     if (deny) {
       this.stats.rejected++;
