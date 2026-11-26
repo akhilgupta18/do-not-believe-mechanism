@@ -2,7 +2,8 @@ FROM node:26-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/connector/package.json apps/connector/
-RUN npm install --no-fund --no-audit --omit=dev && mkdir -p /var/lib/dnb-connector && chown 10001 /var/lib/dnb-connector
+# Install runtime dependencies, then remove the package manager itself (not needed at runtime).
+RUN npm install --no-fund --no-audit --omit=dev && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack && mkdir -p /var/lib/dnb-connector && chown 10001 /var/lib/dnb-connector
 COPY apps/connector ./apps/connector
 ENV DNB_STATE_DIR=/var/lib/dnb-connector
 USER 10001

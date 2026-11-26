@@ -25,7 +25,9 @@ COPY package.json ./
 COPY packages ./packages
 COPY apps/api ./apps/api
 COPY --from=webbuild /app/apps/web/dist ./apps/web/dist
-RUN addgroup -S dnb && adduser -S -G dnb -u 10001 dnb && mkdir -p /app/.data && chown 10001 /app/.data
+# No package manager in the runtime image (the services never use it; it only adds attack surface and CVEs).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+ && addgroup -S dnb && adduser -S -G dnb -u 10001 dnb && mkdir -p /app/.data && chown 10001 /app/.data
 USER 10001
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
