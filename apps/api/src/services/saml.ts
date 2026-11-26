@@ -33,7 +33,8 @@ export class DbCacheProvider implements CacheProvider {
   consumedMeta: Record<string, unknown> | null = null;
   /** True only if THIS validation removed the request id (wins the race against a concurrent replay). */
   consumed = false;
-  constructor(private db: Db) {}
+  private db: Db;
+  constructor(db: Db) { this.db = db; }
   async saveAsync(key: string, value: string): Promise<CacheItem | null> {
     await this.db.query(`DELETE FROM saml_requests WHERE created_at < now() - interval '10 minutes'`);
     const r = await this.db.query(`INSERT INTO saml_requests (id, value) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id`, [key, JSON.stringify({ v: value, meta: this.pendingMeta })]);

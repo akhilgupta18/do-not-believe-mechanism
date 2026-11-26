@@ -167,7 +167,7 @@ export function LoginPage() {
             {idps.length > 0 && (
               <div className="mt-6 space-y-2">
                 {idps.map((p) => (
-                  <a key={p.id} href={p.startUrl} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white text-sm font-medium shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
+                  <a key={p.id} href={p.startUrl} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white text-sm font-medium shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
                     <KeyRound className="h-4 w-4" aria-hidden /> Continue with {p.name}
                   </a>
                 ))}

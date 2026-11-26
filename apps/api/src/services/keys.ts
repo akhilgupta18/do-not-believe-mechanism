@@ -67,7 +67,8 @@ export class LocalKeyProvider implements KeyProvider {
  */
 export class VaultTransitProvider implements KeyProvider {
   readonly name = 'vault-transit';
-  constructor(private o: { addr: string; token: string; key: string; mount?: string; namespace?: string; fetchImpl?: typeof fetch }) {}
+  private o: { addr: string; token: string; key: string; mount?: string; namespace?: string; fetchImpl?: typeof fetch };
+  constructor(o: { addr: string; token: string; key: string; mount?: string; namespace?: string; fetchImpl?: typeof fetch }) { this.o = o; }
   private async call(path: string, body: object) {
     const r = await (this.o.fetchImpl ?? fetch)(`${this.o.addr.replace(/\/$/, '')}/v1/${this.o.mount ?? 'transit'}/${path}`, {
       method: 'POST', headers: { 'x-vault-token': this.o.token, 'content-type': 'application/json', ...(this.o.namespace ? { 'x-vault-namespace': this.o.namespace } : {}) },
@@ -114,7 +115,10 @@ export class Keyring {
   private current = new Map<string, { id: string; at: number }>();
   private owners = new Map<string, string>();
   private static TTL = 10 * 60_000;
-  constructor(private db: Db, readonly provider: KeyProvider, private legacyKey: Buffer) {}
+  private db: Db;
+  readonly provider: KeyProvider;
+  private legacyKey: Buffer;
+  constructor(db: Db, provider: KeyProvider, legacyKey: Buffer) { this.db = db; this.provider = provider; this.legacyKey = legacyKey; }
 
   private ctx(scope: string, version: number) { return `dnb-dek|${scope}|${version}`; }
 

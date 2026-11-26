@@ -93,6 +93,9 @@ async function createPgliteDb(dataDir?: string): Promise<Db> {
 async function createPgDb(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
   const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10) });
+  // An idle pooled connection can be ended by the server (restart, failover, admin terminate). pg then
+  // emits 'error' on the pool; unhandled, that would crash the process. The pool replaces the client.
+  pool.on('error', (err) => console.error(JSON.stringify({ level: 'warn', msg: 'idle database connection lost; it will be replaced', code: (err as { code?: string }).code })));
   const wrap = (c: { query: (s: string, p?: unknown[]) => Promise<{ rows: any[] }> }): Pick<Db, 'query' | 'one' | 'exec' | 'ping'> => ({
     query: async (sql, params = []) => (await c.query(sql, params)).rows,
     one: async (sql, params = []) => (await c.query(sql, params)).rows[0],

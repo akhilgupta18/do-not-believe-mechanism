@@ -86,7 +86,7 @@ export function AuthenticatorCard({ onReauth }: { onReauth: () => void }) {
             <form onSubmit={confirm} className="min-w-[16rem] flex-1 space-y-3">
               <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
                 <li>Open your authenticator app and scan the QR code.</li>
-                <li>Can't scan? Enter this key: <code data-testid="totp-secret" className="break-all rounded bg-slate-100 px-1 font-mono text-xs dark:bg-slate-800">{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></li>
+                <li>Can't scan? Enter this key: <code data-testid="totp-secret" className="break-all rounded-sm bg-slate-100 px-1 font-mono text-xs dark:bg-slate-800">{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></li>
                 <li>Type the 6-digit code it shows (within 10 minutes).</li>
               </ol>
               <Field label="Code from the app" error={error}>

@@ -77,7 +77,7 @@ export function DomainsCard() {
         )}
         {canWrite && (
           <form onSubmit={add} className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-            <Field label="Domain" error={error} className="min-w-[14rem] flex-1">
+            <Field label="Domain" error={error} className="min-w-56 flex-1">
               <Input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="acme.com" maxLength={253} invalid={!!error} />
             </Field>
             <Button type="submit" loading={busy === 'add'} disabled={!domain.trim()} icon={<Plus className="h-4 w-4" aria-hidden />}>Add domain</Button>

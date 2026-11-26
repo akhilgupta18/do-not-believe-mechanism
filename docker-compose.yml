@@ -32,7 +32,7 @@ services:
   connector:
     build: { context: ., dockerfile: infra/docker/connector.Dockerfile }
     depends_on: [api]
-    command: ["node", "--import", "tsx", "apps/connector/src/cli.ts", "--demo"]
+    command: ["node", "apps/connector/src/cli.ts", "--demo"]
     working_dir: /app
     environment:
       DNB_CONTROL_PLANE_URL: http://api:8080

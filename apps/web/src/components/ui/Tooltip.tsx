@@ -10,7 +10,7 @@ export function Term({ children, tip, className }: { children: ReactNode; tip: s
   const id = useId();
   return (
     <span className={cx('group relative inline-flex', className)}>
-      <span tabIndex={0} title={tip} aria-describedby={id} className="cursor-help underline decoration-slate-400 decoration-dotted underline-offset-4 focus-visible:rounded">
+      <span tabIndex={0} title={tip} aria-describedby={id} className="cursor-help underline decoration-slate-400 decoration-dotted underline-offset-4 focus-visible:rounded-sm">
         {children}
       </span>
       <span id={id} role="tooltip" className="pointer-events-none invisible absolute bottom-full left-0 z-40 mb-2 w-64 rounded-lg bg-slate-900 px-3 py-2 text-xs font-normal normal-case leading-relaxed tracking-normal text-white opacity-0 shadow-lg transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100 dark:bg-slate-700">

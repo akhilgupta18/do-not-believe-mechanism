@@ -6,7 +6,7 @@ import { cx } from './cx';
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Traps Tab focus inside `ref`, closes on Escape and restores focus to the opener on unmount. */
-export function useFocusTrap(open: boolean, ref: React.RefObject<HTMLElement>, onClose: () => void) {
+export function useFocusTrap(open: boolean, ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {

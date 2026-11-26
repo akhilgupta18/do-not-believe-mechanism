@@ -80,7 +80,7 @@ export function AdminLayout() {
 
   return (
     <div className="min-h-screen">
-      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:shadow">Skip to content</a>
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-70 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:shadow-sm">Skip to content</a>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
         <div className="flex h-16 items-center border-b border-slate-200 px-5 dark:border-slate-800"><Link to="/admin" aria-label="Admin home"><Logo /></Link></div>
         <div className="flex-1 overflow-y-auto px-3 py-5"><Nav /></div>
@@ -92,7 +92,7 @@ export function AdminLayout() {
         <Nav onNavigate={() => setDrawer(false)} />
       </Drawer>
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/85 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/85 sm:px-6">
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/85 px-4 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/85 sm:px-6">
           <button type="button" className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden" onClick={() => setDrawer(true)} aria-label="Open navigation">
             <Menu className="h-5 w-5" aria-hidden />
           </button>

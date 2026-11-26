@@ -101,7 +101,7 @@ export default function AuditPage() {
       <PageHeader title="Audit log" description="Append-only, hash-chained record of every sign-in, access decision and admin change."
         actions={can('audit:read') && <>
           <Button variant="secondary" onClick={runVerify} loading={verifying} icon={<ShieldCheck className="h-4 w-4" aria-hidden />}>Verify integrity</Button>
-          <a href={exportHref} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"><Download className="h-4 w-4" aria-hidden />Export NDJSON</a>
+          <a href={exportHref} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"><Download className="h-4 w-4" aria-hidden />Export NDJSON</a>
         </>} />
       {verify && (verify.ok
         ? <Notice tone="success" title="Audit chain verified">All {verify.checked} events are intact — no tampering detected.</Notice>

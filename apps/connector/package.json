@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "tsx src/cli.ts --demo",
-    "start": "tsx src/cli.ts"
+    "start": "node src/cli.ts"
   },
   "dependencies": {
     "ws": "^8.23.0"

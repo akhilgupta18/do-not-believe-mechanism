@@ -27,8 +27,8 @@ export function UserMenu() {
         className="flex items-center gap-2 rounded-lg p-1 pr-2 hover:bg-slate-100 dark:hover:bg-slate-800">
         <Avatar name={u.displayName} />
         <span className="hidden text-left md:block">
-          <span className="block max-w-[10rem] truncate text-sm font-medium leading-tight">{u.displayName}</span>
-          <span className="block max-w-[10rem] truncate text-xs leading-tight text-slate-500 dark:text-slate-400">{roles.map((r) => ROLE_LABEL[r] ?? r).join(', ') || 'User'}</span>
+          <span className="block max-w-40 truncate text-sm font-medium leading-tight">{u.displayName}</span>
+          <span className="block max-w-40 truncate text-xs leading-tight text-slate-500 dark:text-slate-400">{roles.map((r) => ROLE_LABEL[r] ?? r).join(', ') || 'User'}</span>
         </span>
         <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden />
       </button>

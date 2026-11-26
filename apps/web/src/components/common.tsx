@@ -14,7 +14,7 @@ import { Badge, Button, cx, Term } from './ui';
 export function Logo({ compact }: { compact?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
-      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm" aria-hidden><ShieldCheck className="h-5 w-5" /></span>
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs" aria-hidden><ShieldCheck className="h-5 w-5" /></span>
       {!compact && <span className="text-[15px] tracking-tight">Do Not Believe Access</span>}
     </span>
   );
@@ -69,7 +69,7 @@ export function Notice({ tone = 'info', title, children, icon, className }: { to
       {icon && <span className="mt-0.5 shrink-0" aria-hidden>{icon}</span>}
       <div className="min-w-0 flex-1">
         {title && <p className="font-semibold">{title}</p>}
-        {children && <div className={cx(title && 'mt-1', 'space-y-1')}>{children}</div>}
+        {children && <div className={cx(!!title && 'mt-1', 'space-y-1')}>{children}</div>}
       </div>
     </div>
   );
@@ -139,7 +139,7 @@ export function KeyValue({ items }: { items: [ReactNode, ReactNode][] }) {
       {items.map(([k, v], i) => (
         <div key={i} className="contents">
           <dt className="font-medium text-slate-500 dark:text-slate-400">{k}</dt>
-          <dd className="min-w-0 break-words text-slate-900 dark:text-slate-100">{v}</dd>
+          <dd className="min-w-0 wrap-break-word text-slate-900 dark:text-slate-100">{v}</dd>
         </div>
       ))}
     </dl>

@@ -2,8 +2,11 @@ import { ERROR_CODES, type ErrorCode } from '@dnb/shared';
 
 /** Errors thrown anywhere in the API are rendered as the standard error envelope. */
 export class AppError extends Error {
-  constructor(public code: ErrorCode, message: string, public details?: unknown, public status: number = ERROR_CODES[code] ?? 500) {
-    super(message);
+  code: ErrorCode;
+  details?: unknown;
+  status: number;
+  constructor(code: ErrorCode, message: string, details?: unknown, status: number = ERROR_CODES[code] ?? 500) {
+    super(message); this.code = code; this.details = details; this.status = status;
   }
   /** Fastify-compatible status (used by encapsulated error handlers, e.g. SCIM). */
   get statusCode() { return this.status; }

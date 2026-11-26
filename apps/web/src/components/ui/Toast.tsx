@@ -31,7 +31,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={api}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[60] flex flex-col items-center gap-2 p-4 sm:items-end" aria-live="polite" aria-relevant="additions">
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-60 flex flex-col items-center gap-2 p-4 sm:items-end" aria-live="polite" aria-relevant="additions">
         {items.map((t) => {
           const Icon = t.variant === 'success' ? CheckCircle2 : t.variant === 'error' ? AlertCircle : Info;
           return (
@@ -43,7 +43,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 {t.description && <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">{t.description}</p>}
                 {t.requestId && <p className="mt-1 font-mono text-xs text-slate-500">Reference: {t.requestId}</p>}
               </div>
-              <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss notification" className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+              <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss notification" className="rounded-sm p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="h-4 w-4" aria-hidden />
               </button>
             </div>

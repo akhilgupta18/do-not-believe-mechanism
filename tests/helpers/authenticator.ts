@@ -26,7 +26,9 @@ const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest();
 
 export class SoftAuthenticator {
   private creds = new Map<string, { key: KeyObject; userHandle: string; counter: number; rpId: string }>();
-  constructor(private origin: string, private opts: { userVerified?: boolean; frozenCounter?: boolean } = {}) {}
+  private origin: string;
+  private opts: { userVerified?: boolean; frozenCounter?: boolean };
+  constructor(origin: string, opts: { userVerified?: boolean; frozenCounter?: boolean } = {}) { this.origin = origin; this.opts = opts; }
 
   private flags(extra: number) { return 0x01 | (this.opts.userVerified === false ? 0 : 0x04) | extra; }
 

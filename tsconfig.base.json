@@ -11,6 +11,9 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
     "declaration": false,
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "erasableSyntaxOnly": true
   }
 }

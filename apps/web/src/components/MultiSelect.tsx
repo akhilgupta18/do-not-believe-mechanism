@@ -25,7 +25,7 @@ export function MultiSelect({ options, value, onChange, label, emptyText = 'Noth
           return (
             <li key={o.value}>
               <label className={cx('flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-slate-800', on && 'bg-indigo-50/60 dark:bg-indigo-500/10')}>
-                <input type="checkbox" checked={on} onChange={() => toggle(o.value)} className="h-4 w-4 rounded border-slate-300 accent-indigo-600" />
+                <input type="checkbox" checked={on} onChange={() => toggle(o.value)} className="h-4 w-4 rounded-sm border-slate-300 accent-indigo-600" />
                 <span className="min-w-0 flex-1 truncate">{o.label}{o.hint && <span className="ml-2 text-xs text-slate-500">{o.hint}</span>}</span>
                 {on && <Check className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />}
               </label>

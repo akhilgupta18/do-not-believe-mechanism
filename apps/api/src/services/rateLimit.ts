@@ -15,7 +15,9 @@ export class SharedRateLimiter {
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private sweeps = 0;
-  constructor(private db: Db, private flushMs = 1000) {}
+  private db: Db;
+  private flushMs: number;
+  constructor(db: Db, flushMs: number = 1000) { this.db = db; this.flushMs = flushMs; }
 
   start() {
     if (this.timer) return;

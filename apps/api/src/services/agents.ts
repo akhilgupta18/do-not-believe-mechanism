@@ -104,7 +104,8 @@ export class AgentGuard {
   private denials = new Map<string, number[]>();
   readonly threshold = Number(process.env.DNB_AGENT_DENY_THRESHOLD ?? 20);
   private live = new Map<string, Set<() => void>>();
-  constructor(private d: Pick<AppDeps, 'db' | 'audit'>) {}
+  private d: Pick<AppDeps, 'db' | 'audit'>;
+  constructor(d: Pick<AppDeps, 'db' | 'audit'>) { this.d = d; }
 
   /** Per-agent budget (policy obligation), counted cluster-wide. */
   take(agentId: string, rpm?: number): boolean {

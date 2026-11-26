@@ -111,7 +111,9 @@ export async function createTenant(db: Db, p: { name: string; slug: string; admi
  */
 export class TenantLimiter {
   private quotas = new Map<string, { at: number; rpm?: number }>();
-  constructor(private db: Db, private shared: { take(key: string, limit: number): boolean }) {}
+  private db: Db;
+  private shared: { take(key: string, limit: number): boolean };
+  constructor(db: Db, shared: { take(key: string, limit: number): boolean }) { this.db = db; this.shared = shared; }
   async check(tenantId: string): Promise<void> {
     let q = this.quotas.get(tenantId);
     if (!q || Date.now() - q.at > 30_000) {

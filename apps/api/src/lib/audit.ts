@@ -56,7 +56,8 @@ export type AuditListener = (e: AuditInput) => void;
 
 export class AuditLog {
   private listeners: AuditListener[] = [];
-  constructor(private db: Db) {}
+  private db: Db;
+  constructor(db: Db) { this.db = db; }
   onEvent(l: AuditListener) { this.listeners.push(l); }
 
   /** Append an event. Pass a transaction handle to make the audit write atomic with the change. */

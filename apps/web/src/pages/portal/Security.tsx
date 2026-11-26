@@ -95,7 +95,7 @@ export default function SecurityPage() {
             <Notice tone="warning" title="Passkeys aren't available in this browser">Use a recent version of Chrome, Edge, Safari or Firefox.</Notice>
           ) : (
             <form onSubmit={onAdd} className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-              <Field label="Passkey name" hint="So you can recognise it later, e.g. “Work laptop”." className="min-w-[14rem] flex-1">
+              <Field label="Passkey name" hint="So you can recognise it later, e.g. “Work laptop”." className="min-w-56 flex-1">
                 <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="Work laptop" />
               </Field>
               <Button type="submit" loading={busy} icon={<Plus className="h-4 w-4" aria-hidden />}>Add a passkey</Button>

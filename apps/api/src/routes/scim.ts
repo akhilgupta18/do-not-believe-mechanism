@@ -24,7 +24,9 @@ const PATCHOP = 'urn:ietf:params:scim:api:messages:2.0:PatchOp';
 const ERR = 'urn:ietf:params:scim:api:messages:2.0:Error';
 
 class ScimError extends Error {
-  constructor(public status: number, message: string, public scimType?: string) { super(message); }
+  status: number;
+  scimType?: string;
+  constructor(status: number, message: string, scimType?: string) { super(message); this.status = status; this.scimType = scimType; }
 }
 
 interface ScimCtx { tenantId: string; tokenId: string; tokenName: string; base: string }

@@ -104,7 +104,7 @@ export default function OnboardingPage({ focusOrganization }: { focusOrganizatio
         <CardBody>
           {!d ? <Skeleton className="h-10" /> : (
             <div className="flex flex-wrap items-center gap-4">
-              <div className="min-w-[14rem] flex-1">
+              <div className="min-w-56 flex-1">
                 <p className="text-sm font-medium"><span className="text-2xl font-semibold tabular-nums">{d.percent}%</span> complete · {d.completed} of {d.total} steps</p>
                 <div className="mt-2"><ProgressBar value={d.percent} label="Onboarding progress" /></div>
               </div>

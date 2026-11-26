@@ -68,8 +68,8 @@ export function DecisionsChart({ decisions, now = Date.now() }: { decisions: Ove
         })}
       </svg>
       <figcaption className="mt-2 flex flex-wrap gap-4 text-xs text-slate-600 dark:text-slate-400">
-        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-emerald-500" aria-hidden />Allowed ({totalA})</span>
-        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-rose-500" aria-hidden />Denied or challenged ({totalD})</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-xs bg-emerald-500" aria-hidden />Allowed ({totalA})</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-xs bg-rose-500" aria-hidden />Denied or challenged ({totalD})</span>
       </figcaption>
     </figure>
   );
@@ -92,7 +92,7 @@ export default function Overview() {
         <Card className="border-indigo-200 dark:border-indigo-500/30">
           <CardBody className="flex flex-wrap items-center gap-4">
             <span className="rounded-xl bg-indigo-50 p-2.5 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300" aria-hidden><ListChecks className="h-5 w-5" /></span>
-            <div className="min-w-[12rem] flex-1">
+            <div className="min-w-48 flex-1">
               <p className="font-semibold">Finish setting up — {ob.data.completed} of {ob.data.total} steps done</p>
               <div className="mt-2 max-w-md"><ProgressBar value={ob.data.percent} label="Onboarding progress" /></div>
             </div>

@@ -67,8 +67,11 @@ class Stream extends EventEmitter implements TunnelStream {
   private channelPaused = false;
   private closeReason: string | undefined;
   private closedEarly = false;
-  constructor(readonly sid: number, readonly connectorId: string, private conn: ConnectorConn) {
-    super();
+  readonly sid: number;
+  readonly connectorId: string;
+  private conn: ConnectorConn;
+  constructor(sid: number, connectorId: string, conn: ConnectorConn) {
+    super(); this.sid = sid; this.connectorId = connectorId; this.conn = conn;
     this.on('newListener', (event: string) => {
       if (event === 'data' && this.queue.length) queueMicrotask(() => this.flush());
       if (event === 'close' && this.closedEarly && !this.queue.length) queueMicrotask(() => this.emit('close', this.closeReason));

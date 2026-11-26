@@ -70,12 +70,15 @@ export class TunnelSocket extends Duplex {
 type Opener = () => Promise<TunnelStream>;
 
 class TunnelHttpAgent extends http.Agent {
-  constructor(private opener: Opener, opts: http.AgentOptions) { super(opts); }
+  private opener: Opener;
+  constructor(opener: Opener, opts: http.AgentOptions) { super(opts); this.opener = opener; }
   override createConnection(): Socket { return new TunnelSocket(this.opener) as unknown as Socket; }
 }
 
 class TunnelHttpsAgent extends https.Agent {
-  constructor(private opener: Opener, private servername: string, opts: https.AgentOptions) { super(opts); }
+  private opener: Opener;
+  private servername: string;
+  constructor(opener: Opener, servername: string, opts: https.AgentOptions) { super(opts); this.opener = opener; this.servername = servername; }
   override createConnection(...args: unknown[]): Socket {
     const options = (args.find((a) => a && typeof a === 'object') ?? {}) as tls.ConnectionOptions;
     const servername = this.servername.match(/^[\d.]+$|:/) ? undefined : this.servername; // no SNI for IP literals
@@ -94,7 +97,9 @@ const AGENT_OPTS = { keepAlive: true, maxSockets: 256, maxFreeSockets: 32, timeo
 export class WebStreamAgents {
   private agents = new Map<string, { agent: http.Agent; used: number; target: string }>();
   private sweeper: NodeJS.Timeout;
-  constructor(private open: (groupId: string, appId: string, host: string, port: number) => Promise<TunnelStream>, private idleMs = 120_000) {
+  private open: (groupId: string, appId: string, host: string, port: number) => Promise<TunnelStream>;
+  private idleMs: number;
+  constructor(open: (groupId: string, appId: string, host: string, port: number) => Promise<TunnelStream>, idleMs: number = 120_000) { this.open = open; this.idleMs = idleMs;
     this.sweeper = setInterval(() => this.sweep(), 30_000); this.sweeper.unref?.();
   }
 

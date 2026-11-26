@@ -53,7 +53,8 @@ export class Connector {
   private log: NonNullable<ConnectorOptions['log']>;
   private f: typeof fetch;
 
-  constructor(private o: ConnectorOptions) {
+  private o: ConnectorOptions;
+  constructor(o: ConnectorOptions) { this.o = o;
     this.log = o.log ?? ((level, msg, extra) => console.log(JSON.stringify({ time: new Date().toISOString(), level, msg, ...extra })));
     this.f = o.fetchImpl ?? fetch;
     const u = new URL(o.controlPlaneUrl);

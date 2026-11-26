@@ -51,7 +51,9 @@ export class Cluster {
   private timers: NodeJS.Timeout[] = [];
   readonly key: Buffer;
 
-  constructor(private db: Db, encryptionKey: Buffer, public internalUrl: string | undefined) {
+  private db: Db;
+  internalUrl: string | undefined;
+  constructor(db: Db, encryptionKey: Buffer, internalUrl: string | undefined) { this.db = db; this.internalUrl = internalUrl;
     this.key = internalKey(encryptionKey);
   }
 
@@ -158,8 +160,9 @@ class RelayStream extends EventEmitter implements TunnelStream {
   private early: Buffer[] = [];
   private closed = false;
   private closeReason?: string;
-  constructor(private ws: WebSocket) {
-    super();
+  private ws: WebSocket;
+  constructor(ws: WebSocket) {
+    super(); this.ws = ws;
     this.on('newListener', (ev: string) => {
       if (ev === 'data' && this.early.length) queueMicrotask(() => { const q = this.early; this.early = []; for (const b of q) this.emit('data', b); });
       if (ev === 'close' && this.closed) queueMicrotask(() => this.emit('close', this.closeReason));

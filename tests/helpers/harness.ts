@@ -47,7 +47,8 @@ export async function createHarness(overrides: Partial<Config> = {}): Promise<Ha
 /** Minimal cookie-jar client that behaves like the browser console (CSRF header included). */
 export class Client {
   cookies = new Map<string, string>();
-  constructor(private app: FastifyInstance) {}
+  private app: FastifyInstance;
+  constructor(app: FastifyInstance) { this.app = app; }
 
   private absorb(setCookie: string | string[] | undefined) {
     for (const c of ([] as string[]).concat(setCookie ?? [])) {
@@ -122,7 +123,9 @@ export class FakeConnector {
   id = '';
   private gen = 0;
   served: { appId: string; path?: string; headers?: Record<string, string> }[] = [];
-  constructor(private app: FastifyInstance, private upstream: (job: any) => { ok: boolean; status?: number; headers?: Record<string, string>; body?: string; error?: string } = () => ({ ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: '<h1>hello from upstream</h1>' })) {}
+  private app: FastifyInstance;
+  private upstream: (job: any) => { ok: boolean; status?: number; headers?: Record<string, string>; body?: string; error?: string };
+  constructor(app: FastifyInstance, upstream: (job: any) => { ok: boolean; status?: number; headers?: Record<string, string>; body?: string; error?: string } = () => ({ ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: '<h1>hello from upstream</h1>' })) { this.app = app; this.upstream = upstream; }
   private auth() { return { authorization: `Bearer ${this.secret}` }; }
   async register(token: string) {
     const r = await this.app.inject({ method: 'POST', url: '/connector/v1/register', payload: { token, name: 'test-connector', hostname: 'test-host', version: '0.1.0' } });

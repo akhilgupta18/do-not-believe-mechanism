@@ -1,5 +1,5 @@
 # Control plane / broker image. Serves the built web console too (single origin).
-FROM node:22-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -13,10 +13,14 @@ FROM deps AS webbuild
 COPY . .
 RUN npm run build -w @dnb/web
 
-FROM node:22-alpine
+# Runtime dependencies only: no test/build tooling (vite, vitest, esbuild...) in the shipped image.
+FROM deps AS proddeps
+RUN npm ci --omit=dev --no-fund --no-audit
+
+FROM node:26-alpine
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 DNB_WEB_DIST=/app/apps/web/dist
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=proddeps /app/node_modules ./node_modules
 COPY package.json ./
 COPY packages ./packages
 COPY apps/api ./apps/api
@@ -25,4 +29,5 @@ RUN addgroup -S dnb && adduser -S -G dnb -u 10001 dnb && mkdir -p /app/.data && 
 USER 10001
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
-CMD ["node", "--import", "tsx", "apps/api/src/server.ts"]
+# Node runs the TypeScript sources directly (built-in type stripping): no runtime compiler.
+CMD ["node", "apps/api/src/server.ts"]

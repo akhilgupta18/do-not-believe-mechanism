@@ -240,7 +240,10 @@ test('AI agents: admin creates an agent (secret shown once) and grants an API su
   await expect(alice.getByRole('listitem').filter({ hasText: 'Support copilot' })).toContainText('GitLab');
   await shot(alice, 'portal-agents');
   await alice.getByRole('button', { name: 'Revoke' }).first().click();
-  await expect(alice.getByText('revoked')).toBeVisible();
+  await alice.getByRole('dialog').getByRole('button', { name: 'Revoke' }).click(); // confirm
+  await expect(alice.getByRole('dialog')).toHaveCount(0);
+  // The list reloads after the revocation: check the delegation's own row, allowing for the reload.
+  await expect(alice.getByRole('listitem').filter({ hasText: 'Support copilot' }).first()).toContainText('revoked', { timeout: 15_000 });
 });
 
 test('login page offers demo accounts and is usable on a phone', async ({ browser }) => {

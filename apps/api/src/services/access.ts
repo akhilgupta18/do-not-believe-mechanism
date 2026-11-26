@@ -16,7 +16,10 @@ export interface DecideInput {
 export interface DecideResult { decision: Decision; riskScore: number }
 
 export class AccessService {
-  constructor(private db: Db, private audit: AuditLog, private metrics: Metrics) {}
+  private db: Db;
+  private audit: AuditLog;
+  private metrics: Metrics;
+  constructor(db: Db, audit: AuditLog, metrics: Metrics) { this.db = db; this.audit = audit; this.metrics = metrics; }
 
   async evaluateOnly(i: DecideInput): Promise<DecideResult> {
     const settings = await getSettings(this.db, i.tenantId);

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "start": "tsx src/server.ts",
+    "start": "node src/server.ts",
     "migrate": "tsx src/db/cli.ts migrate",
     "seed": "tsx src/db/cli.ts seed"
   },
