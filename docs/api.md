@@ -281,6 +281,7 @@
 | GET | `/healthz` | public | Liveness probe |
 | GET | `/readyz` | public | Readiness probe (database reachable, schema migrated) |
 | GET | `/metrics` | public | Prometheus metrics (bearer DNB_METRICS_TOKEN, or private-network sources only) |
+| GET | `/tls/ask` | public | On-demand TLS: may a certificate be issued for this hostname? (reverse proxy only) |
 | GET | `/api/openapi.json` | public | OpenAPI 3 document |
 | GET | `/api/docs` | public | Interactive API documentation |
 

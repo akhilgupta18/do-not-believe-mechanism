@@ -9,7 +9,8 @@ import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { getSettings } from '../services/tenant.ts';
 import { canonical } from '../lib/audit.ts';
-import { dbScope } from '../db/scope.ts';
+import { asSystem, dbScope } from '../db/scope.ts';
+import { aliasFromHost } from '../config.ts';
 import { recomputeAllPostures } from '../services/posture.ts';
 
 /** Sessions, audit, risk signals, settings, overview dashboard, health/metrics/docs. */
@@ -38,6 +39,19 @@ export default async function opsRoutes(app: FastifyInstance) {
     if (!allowed) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
     reply.type(metrics.registry.contentType);
     return metrics.registry.metrics();
+  });
+  // On-demand TLS (single-server install: Caddy obtains each certificate the first time a hostname is
+  // visited). Caddy asks here first, so strangers can't make it request certificates for arbitrary names:
+  // only the console host and <alias>.<DNB_APPS_DOMAIN> of an existing app are approved. Answered only to
+  // direct private-network callers (the proxy itself), never through the proxy.
+  route(app, { method: 'GET', url: '/tls/ask', summary: 'On-demand TLS: may a certificate be issued for this hostname? (reverse proxy only)', tag: 'Health', auth: 'none', query: z.object({ domain: z.string().max(253) }) }, async (req, reply, { query }) => {
+    if (req.headers['x-forwarded-for'] !== undefined || !isInternalSource(req.ip)) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
+    const host = query.domain.toLowerCase().replace(/\.$/, '');
+    const consoleHosts = new Set([new URL(config.publicUrl).hostname.toLowerCase(), new URL(config.webOrigin).hostname.toLowerCase()]);
+    let ok = consoleHosts.has(host);
+    const alias = aliasFromHost(config, host);
+    if (!ok && alias) ok = !!(await asSystem(() => db.one(`SELECT 1 FROM applications WHERE lower(public_alias) = $1 AND app_type = 'web' AND deleted_at IS NULL AND status <> 'decommissioned'`, [alias])));
+    return reply.status(ok ? 200 : 403).send({ ok });
   });
   route(app, { method: 'GET', url: '/api/openapi.json', summary: 'OpenAPI 3 document', tag: 'Health', auth: 'none' }, async () => buildOpenApi(config.publicUrl));
   route(app, { method: 'GET', url: '/api/docs', summary: 'Interactive API documentation', tag: 'Health', auth: 'none' }, async (_req, reply) => {

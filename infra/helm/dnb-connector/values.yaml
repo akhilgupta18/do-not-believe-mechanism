@@ -1,4 +1,5 @@
-image: { repository: ghcr.io/your-org/dnb-connector, tag: "0.1.0" }
+# Published by .github/workflows/release.yml on every vX.Y.Z tag. Empty tag = the chart's appVersion.
+image: { repository: ghcr.io/akhilgupta18/dnb-connector, tag: "" }
 controlPlaneUrl: https://access.example.com
 enrollmentToken: ""        # from the admin console; generate it for the same number of replicas
 replicas: 2                # must not exceed the token's allowed registrations

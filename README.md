@@ -60,8 +60,15 @@ make help     # all targets
 | **Audit** | Every security-relevant event, append-only at the database level, SHA-256 hash chain with integrity verification, **signed real-time streaming to your SIEM** (Splunk HEC, NDJSON, JSON) and externally verifiable chain anchors. |
 | **Operations** | Prometheus metrics + alert rules, JSON logs with redaction, request IDs, W3C trace context, Kubernetes manifests and Helm charts. |
 
+## Install it for real
+Step by step, from an empty server or cluster to users opening private apps: **[Installation guide](docs/install.md)**.
+- **Single server** (Docker Compose, automatic HTTPS): `infra/single-server/`, about 20 minutes.
+- **Kubernetes** (Helm, high availability): `infra/helm/`.
+
+Images are published to `ghcr.io/akhilgupta18/dnb-api` and `ghcr.io/akhilgupta18/dnb-connector` (amd64 and arm64) for every release tag.
+
 ## Documentation
-**[Design document](docs/DESIGN.md)** · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Policy model](docs/policy-model.md) · [Connector model](docs/connector-model.md) · [Onboarding guide](docs/onboarding.md) · [Deployment](docs/deployment.md) · [Operations](docs/operations.md) · [API reference](docs/api.md) · [Developer guide](docs/developer-guide.md) · [Demo walkthrough](docs/demo-walkthrough.md) · [Task tracker](docs/TASKS.md)
+**[Installation guide](docs/install.md)** · **[Design document](docs/DESIGN.md)** · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Policy model](docs/policy-model.md) · [Connector model](docs/connector-model.md) · [Onboarding guide](docs/onboarding.md) · [Deployment](docs/deployment.md) · [Operations](docs/operations.md) · [API reference](docs/api.md) · [Developer guide](docs/developer-guide.md) · [Demo walkthrough](docs/demo-walkthrough.md) · [Task tracker](docs/TASKS.md)
 
 ## Status
 Milestones 1–8 are implemented, including browser end-to-end tests. Remaining roadmap items, each with its production path, are listed in [TASKS.md](docs/TASKS.md):

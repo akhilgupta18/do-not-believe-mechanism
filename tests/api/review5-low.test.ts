@@ -201,3 +201,17 @@ describe('audit group commit isolation', () => {
     expect((await audit.verify(T)).ok).toBe(true);
   });
 });
+
+describe('on-demand TLS approval (single-server install)', () => {
+  it('approves only the console host and existing web app hosts, and only for the private-network proxy', async () => {
+    const ask = (domain: string, ip = '172.18.0.5', headers: Record<string, string> = {}) => h.app.inject({ method: 'GET', url: `/tls/ask?domain=${encodeURIComponent(domain)}`, remoteAddress: ip, headers });
+    expect((await ask('localhost')).statusCode).toBe(200); // console host (PUBLIC_URL)
+    expect((await ask('wiki.apps.localhost')).statusCode).toBe(200); // existing app
+    expect((await ask('WIKI.apps.localhost.')).statusCode).toBe(200);
+    expect((await ask('pg-prod.apps.localhost')).statusCode).toBe(403); // not a web app
+    expect((await ask('nosuchapp.apps.localhost')).statusCode).toBe(403);
+    expect((await ask('evil.example.com')).statusCode).toBe(403);
+    expect((await ask('wiki.apps.localhost', '203.0.113.9')).statusCode).toBe(404); // public caller
+    expect((await ask('wiki.apps.localhost', '172.18.0.5', { 'x-forwarded-for': '203.0.113.9' })).statusCode).toBe(404); // via the proxy
+  });
+});

@@ -21,7 +21,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: connector
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           env: [{ name: DNB_CONTROL_PLANE_URL, value: {{ .Values.controlPlaneUrl | quote }} }]
           envFrom: [{ secretRef: { name: {{ .Release.Name }}-enrollment } }]
           resources: {{- toYaml .Values.resources | nindent 12 }}

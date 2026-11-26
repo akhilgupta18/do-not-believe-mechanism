@@ -1,0 +1,91 @@
+name: Release images
+# Push a tag vX.Y.Z (equal to the Helm charts' appVersion) to publish multi-architecture images:
+#   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y, latest) and ghcr.io/<owner>/dnb-connector:X.Y.Z (+ X.Y, latest)
+# The suites run first; each image is scanned (Trivy, HIGH/CRITICAL) before it is pushed.
+on:
+  push: { tags: ["v*.*.*"] }
+permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: false }
+
+jobs:
+  verify:
+    name: Version check and test suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the charts' appVersion
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          for c in infra/helm/dnb-platform/Chart.yaml infra/helm/dnb-connector/Chart.yaml; do
+            app=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$c")
+            [ "$app" = "$v" ] || { echo "::error file=$c::appVersion is '$app' but the tag is '$v'. Bump the charts first."; exit 1; }
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npx tsc -p tsconfig.check.json --noEmit
+      - run: npx vitest run
+      - run: npm test -w @dnb/web
+
+  images:
+    name: Build, scan and push ${{ matrix.image }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { contents: read, packages: write }
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [api, connector]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Image name and tags
+        id: meta
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          v="${GITHUB_REF_NAME#v}"
+          name="ghcr.io/${owner}/dnb-${{ matrix.image }}"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "version=${v}" >> "$GITHUB_OUTPUT"
+          echo "tags=${name}:${v},${name}:${v%.*},${name}:latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Build (amd64) for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: scan/dnb-${{ matrix.image }}:${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Scan (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "scan/dnb-${{ matrix.image }}:${{ steps.meta.outputs.version }}", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=dnb-${{ matrix.image }}
+      - name: Summary
+        run: |
+          {
+            echo "### Published ${{ steps.meta.outputs.name }}"
+            echo '```'; echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n'; echo '```'
+            echo "New GHCR packages are private: make them public (package settings) or give users pull access."
+          } >> "$GITHUB_STEP_SUMMARY"

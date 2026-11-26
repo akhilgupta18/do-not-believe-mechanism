@@ -1,0 +1,62 @@
+# Production on ONE server (VM or bare metal) with Docker Compose: Caddy (HTTPS with automatic
+# certificates) → API (console + broker) → PostgreSQL. See docs/install.md, path B.
+#
+#   cp .env.example .env    # then fill it in (every value marked REQUIRED)
+#   docker compose up -d
+#
+# Only Caddy is reachable from outside (ports 80 and 443). Connectors run inside your private
+# networks (infra/connector-docker) and connect OUT to https://$CONSOLE_HOST.
+name: dnb
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: postgres
+      DNB_DB_PASSWORD: "${DNB_DB_PASSWORD:?set DNB_DB_PASSWORD in .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-dnb.sh:ro
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d dnb"], interval: 5s, retries: 20 }
+    networks: [backend]
+
+  api:
+    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.0}"
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://dnb:${DNB_DB_PASSWORD}@postgres:5432/dnb
+      DNB_ENCRYPTION_KEY: "${DNB_ENCRYPTION_KEY:?generate with: openssl rand -base64 32}"
+      PUBLIC_URL: https://${CONSOLE_HOST:?set CONSOLE_HOST in .env}
+      DNB_APPS_DOMAIN: "${APPS_DOMAIN:?set APPS_DOMAIN in .env}"
+      TRUST_PROXY: "true"                 # exactly one proxy: Caddy
+      DNB_BOOTSTRAP_ADMIN_EMAIL: "${ADMIN_EMAIL:-}"
+      DNB_BOOTSTRAP_ORG_NAME: "${ORG_NAME:-My organization}"
+      DNB_METRICS_TOKEN: "${DNB_METRICS_TOKEN:-}"
+      DNB_PLATFORM_TOKEN: "${DNB_PLATFORM_TOKEN:-}"     # operator API (recovery, tenants); unset = disabled
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [backend]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      ACME_EMAIL: "${ACME_EMAIL:?set ACME_EMAIL in .env (Let's Encrypt account e-mail)}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data              # certificates and ACME account: back this up
+      - caddy_config:/config
+    networks: [backend]
+
+volumes: { pgdata: {}, caddy_data: {}, caddy_config: {} }
+networks: { backend: {} }

@@ -78,7 +78,22 @@ jobs:
         with: { image-ref: "dnb-connector:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
       - name: YAML manifests and alert rules parse
         run: |
-          python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in glob.glob('infra/kubernetes/*.yaml') + glob.glob('infra/observability/*.yaml') + ['docker-compose.yml']]"
+          python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in glob.glob('infra/kubernetes/*.yaml') + glob.glob('infra/observability/*.yaml') + ['docker-compose.yml', 'infra/single-server/docker-compose.yml', 'infra/connector-docker/docker-compose.yml']]"
+      - name: Single-server and connector Compose files resolve; Caddyfile is valid
+        run: |
+          cat > /tmp/ci.env <<'EOF'
+          CONSOLE_HOST=access.example.com
+          APPS_DOMAIN=apps.example.com
+          ACME_EMAIL=ci@example.com
+          ADMIN_EMAIL=admin@example.com
+          DNB_ENCRYPTION_KEY=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          POSTGRES_PASSWORD=ci-only
+          DNB_DB_PASSWORD=ci-only
+          DNB_CONTROL_PLANE_URL=https://access.example.com
+          EOF
+          docker compose -f infra/single-server/docker-compose.yml --env-file /tmp/ci.env config -q
+          docker compose -f infra/connector-docker/docker-compose.yml --env-file /tmp/ci.env config -q
+          docker run --rm -e ACME_EMAIL=ci@example.com -v "$PWD/infra/single-server/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Prometheus rules are valid
         run: docker run --rm -v "$PWD/infra/observability:/r:ro" --entrypoint promtool prom/prometheus:v2.55.1 check rules /r/prometheus-alerts.yaml
       - name: Helm charts render

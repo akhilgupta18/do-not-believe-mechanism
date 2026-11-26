@@ -28,7 +28,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: api
-          image: ghcr.io/your-org/dnb-api:0.1.0
+          image: ghcr.io/akhilgupta18/dnb-api:0.1.0
           ports: [{ name: http, containerPort: 8080 }]
           env:
             - { name: NODE_ENV, value: production }

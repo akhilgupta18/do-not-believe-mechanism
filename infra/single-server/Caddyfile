@@ -1,0 +1,30 @@
+# HTTPS for the console (CONSOLE_HOST) and every published web app (<alias>.APPS_DOMAIN).
+#
+# Certificates are obtained ON DEMAND (Let's Encrypt, HTTP-01/TLS-ALPN) the first time a hostname is
+# visited, so no wildcard certificate and no DNS-provider API key is needed: a wildcard DNS record
+# (*.APPS_DOMAIN → this server) is enough. Before asking for a certificate, Caddy checks with the API
+# (/tls/ask) that the hostname is the console or an existing app, so nobody can make it request
+# certificates for arbitrary names.
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		ask http://api:8080/tls/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	reverse_proxy api:8080 {
+		# Long-lived connections: connector stream channels and dnb TCP tunnels (WebSockets).
+		flush_interval -1
+		stream_timeout 24h
+		stream_close_delay 5m
+	}
+}
+
+http:// {
+	redir https://{host}{uri} permanent
+}

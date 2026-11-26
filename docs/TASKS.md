@@ -70,6 +70,12 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Low-severity follow-ups: `WEB_ORIGIN` production default; numeric env validation; connector exits on revocation; plain `node` shebangs; audit-sink lease renewal and forward-only cursor; per-tenant anchor heads; capped sink lag; onboarding EXISTS; `/internal/` rate-limit exemption only for signed pod-to-pod calls; atomic invite acceptance; `swk` = MFA; Vault KEK errors; rename duplicate checks; no credential hashes in device detail; atomic device enrollment; transactional demo seed; late stream "opened" closed; relay leak; cached tunnel re-checks tolerant of DB blips; cluster-wide agent kill; one device lookup per portal load; robust Location rewriting; explained upstream TLS failures; clearing a minimum OS version; no stale data across pages or on poll errors; MFA re-verification returns to the app
 - ✅ Audit group commit: concurrent events of one tenant are written in one transaction under one per-tenant lock (the hash chain stays linear; events inside a caller's transaction stay atomic with it)
 
+## Distribution (2026-11-26) ✅
+- ✅ Installation guide (`docs/install.md`): single server and Kubernetes, from DNS to the first user opening an app, troubleshooting, release procedure
+- ✅ Release workflow (`.github/workflows/release.yml`): on `vX.Y.Z`, tests, Trivy scan, multi-arch images with provenance and SBOM pushed to GHCR; charts default to their appVersion's image
+- ✅ Single-server production stack (`infra/single-server`: Caddy on-demand TLS approved by `/tls/ask`, PostgreSQL with a least-privilege app role, read-only API container) and Docker connector stack (`infra/connector-docker`); both validated in CI (`docker compose config`, `caddy validate`)
+- ⬜ First release: tag `v0.1.0` and make the two GHCR packages public
+
 ## Backlog (prioritised)
 1. ✅ Multiple control-plane replicas (Postgres presence + HMAC replica-to-replica forwarding + job leases; no Redis needed). Suite also runs on real PostgreSQL (`make test-pg`, CI job).
 2. Per-app subdomains for proxied apps (threat model R3)

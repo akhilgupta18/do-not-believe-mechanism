@@ -713,6 +713,7 @@ History and methodology: [perf/baseline.md](perf/baseline.md); re-run with `npm 
 
 ### 19.1 Topology
 
+- **Single server** (`infra/single-server`, Docker Compose): Caddy with on-demand Let's Encrypt certificates (approved per hostname by `GET /tls/ask`, answered only on the private network) → one API replica → PostgreSQL. Step by step in [install.md](install.md).
 - **Kubernetes** (Helm `infra/helm/dnb-platform`): N API replicas, ingress for the console host and the wildcard apps domain (long-lived WebSockets; no nginx snippet annotations, which ingress-nginx rejects by default: the API itself refuses `/internal/` and token-less `/metrics` arriving through the ingress), optional device mTLS on the ingress (`deviceMtls`).
 - **Database**: managed PostgreSQL with point-in-time recovery; migrations run at startup, serialized across replicas by an advisory lock (first-run bootstrap too); the app user must be able to `SET ROLE dnb_app`.
 - **Secrets**: `DNB_ENCRYPTION_KEY` (or Vault settings), `DATABASE_URL`, `DNB_PLATFORM_TOKEN`, `DNB_METRICS_TOKEN`.
@@ -934,7 +935,7 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
 | Webhooks | HMAC | `POST /hooks/v1/signals/:integrationId` |
 | Operator | `DNB_PLATFORM_TOKEN` | `/platform/v1/tenants` (+ domains, admin-invite, rotate-key, crypto-shred), `/platform/v1/keys` (+ rotate-kek), `/platform/v1/device-cas.pem` |
 | Internal | replica HMAC | `/internal/v1/dispatch`, `WS /internal/v1/stream` (blocked at the ingress) |
-| Health | none / metrics token | `/healthz`, `/readyz`, `/metrics` |
+| Health | none / metrics token | `/healthz`, `/readyz`, `/metrics`, `/tls/ask` (on-demand TLS approval; private network only) |
 
 Error envelope: `{"error": {"code": "...", "message": "...", "details"?: ..., "requestId": "..."}}`. 5xx responses never contain internals.
 

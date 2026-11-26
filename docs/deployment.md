@@ -1,5 +1,7 @@
 # Deployment
 
+> New installation? Start with the step-by-step **[installation guide](install.md)** (single server or Kubernetes). This page is the reference: every setting, plus runbooks.
+
 ## Topology
 
 ```
@@ -36,6 +38,7 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_IMPACT_MAX_EVALUATIONS` |  | 20000 | Upper bound of user × app pairs one policy impact analysis evaluates (larger tenants get a result marked partial) |
 | `DNB_AUDIT_EXPORT_BATCH` |  | 5000 | Rows per database batch while streaming an audit export (the export is always complete) |
 | `DNB_WEB_SOURCEMAP` |  | false | Build the console with source maps (not shipped by default) |
+| `DNB_CONNECTOR_IMAGE` |  | `ghcr.io/akhilgupta18/dnb-connector:0.1.0` | Connector image shown in the console's deploy commands (set it when you mirror images to your own registry) |
 | `DNB_ALLOW_INSECURE_CONTROL_PLANE` |  | false | Connector only: allow `http://` to a non-local control plane (the docker compose demo network); never in production |
 | `DNB_APP_SESSION_RATE_PER_MINUTE` |  | 6000 | Per app session (proxied traffic), cluster-wide |
 | `DNB_AUTH_CACHE_SECONDS` |  | 15 | Authorization cache TTL (changes still invalidate instantly via LISTEN/NOTIFY); 0 disables |

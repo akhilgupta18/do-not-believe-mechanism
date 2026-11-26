@@ -128,6 +128,7 @@ Method: STRIDE per trust boundary, reviewed with every milestone. Last review: 2
 | A72 | Invitation accepted twice concurrently (two sessions, two passwords) | S | The invite is consumed atomically with the password write (`WHERE invite_token_hash = …`); the loser gets "invalid or expired" | `review5-low.test.ts` |
 | A73 | Unthrottled requests to `/internal/*` (the rate-limit exemption for replica calls) | D | Only signed calls from a private source without a proxy hop are exempt; others count against the per-IP limit; relayed calls are refused | `review5-low.test.ts` |
 | A74 | Credential hashes in admin API responses; weak IdP assurance taken as phishing-resistant | I/E | Device detail drops `token_hash` and `browser_token_hash`; OIDC `amr=swk` (software key) maps to MFA, not phishing-resistant | `review5-low.test.ts` |
+| A75 | Abuse of on-demand TLS (single-server install): making the proxy request certificates for arbitrary hostnames (rate-limit exhaustion), or probing which app aliases exist | D/I | Caddy asks `GET /tls/ask` before every issuance; only the console host and existing web-app aliases are approved, and the endpoint answers only direct private-network callers (no `X-Forwarded-For`) | `review5-low.test.ts` |
 
 ## 6. Residual risks and planned work
 
