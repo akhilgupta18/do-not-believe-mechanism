@@ -74,7 +74,8 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Installation guide (`docs/install.md`): single server and Kubernetes, from DNS to the first user opening an app, troubleshooting, release procedure
 - ✅ Release workflow (`.github/workflows/release.yml`): on `vX.Y.Z`, tests, Trivy scan, multi-arch images with provenance and SBOM pushed to GHCR; charts default to their appVersion's image
 - ✅ Single-server production stack (`infra/single-server`: Caddy on-demand TLS approved by `/tls/ask`, PostgreSQL with a least-privilege app role, read-only API container) and Docker connector stack (`infra/connector-docker`); both validated in CI (`docker compose config`, `caddy validate`)
-- ⬜ First release: tag `v0.1.0` and make the two GHCR packages public
+- ✅ First release `v0.1.0` published (2026-11-26): `ghcr.io/akhilgupta18/dnb-api` and `dnb-connector` (`0.1.0`, `0.1`, `latest`; amd64 + arm64)
+- ⬜ Make the two GHCR packages public (package settings on GitHub), so users can pull without credentials
 
 ## Backlog (prioritised)
 1. ✅ Multiple control-plane replicas (Postgres presence + HMAC replica-to-replica forwarding + job leases; no Redis needed). Suite also runs on real PostgreSQL (`make test-pg`, CI job).
