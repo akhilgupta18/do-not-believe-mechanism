@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
-  type AuthenticationResponseJSON, type AuthenticatorTransportFuture, type RegistrationResponseJSON,
+  type AuthenticationResponseJSON, type AuthenticatorTransport, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
 import type { Config } from '../config.ts';
@@ -66,7 +66,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
   route(app, { method: 'POST', url: '/api/auth/passkeys/register/options', summary: 'Start adding a passkey (needs a recent MFA sign-in)', tag: 'Passkeys' }, async (req) => {
     const a = requireAuth(req);
     requireRecentStrongAuth(a);
-    const existing = await db.query<{ credential_id: string; transports: AuthenticatorTransportFuture[] }>(`SELECT credential_id, transports FROM webauthn_credentials WHERE user_id = $1`, [a.userId]);
+    const existing = await db.query<{ credential_id: string; transports: AuthenticatorTransport[] }>(`SELECT credential_id, transports FROM webauthn_credentials WHERE user_id = $1`, [a.userId]);
     if (existing.length >= 10) throw new AppError('CONFLICT', 'You already have 10 passkeys. Remove one before adding another.');
     const options = await generateRegistrationOptions({
       rpName: 'Do Not Believe Access', rpID: R.id, userName: a.email, userDisplayName: a.displayName,
@@ -129,7 +129,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
       throw new AppError('INVALID_CREDENTIALS', message);
     };
     if (!await consume(challenge, 'authenticate')) await fail('challenge expired or reused', undefined, undefined, 'This sign-in request expired. Try again.');
-    const cred = await db.one<{ id: string; user_id: string; tenant_id: string; credential_id: string; public_key: string; counter: string; transports: AuthenticatorTransportFuture[]; email: string; status: string; deleted_at: Date | null }>(
+    const cred = await db.one<{ id: string; user_id: string; tenant_id: string; credential_id: string; public_key: string; counter: string; transports: AuthenticatorTransport[]; email: string; status: string; deleted_at: Date | null }>(
       `SELECT c.*, u.email, u.status, u.deleted_at FROM webauthn_credentials c JOIN users u ON u.id = c.user_id WHERE c.credential_id = $1 AND c.tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [resp.id]);
     if (!cred) return fail('unknown credential');
     if (cred.status !== 'active' || cred.deleted_at) return fail('user not active', cred.user_id, cred.email, 'Your account is not active.');

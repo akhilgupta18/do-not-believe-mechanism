@@ -10,9 +10,9 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
-    "@simplewebauthn/browser": "^13.3.0",
     "@dnb/policy": "0.1.0",
     "@dnb/shared": "0.1.0",
+    "@simplewebauthn/browser": "^14.0.0",
     "lucide-react": "^1.79.0",
     "qrcode-generator": "2.0.4",
     "react": "^18.3.1",
