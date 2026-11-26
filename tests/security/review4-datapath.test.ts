@@ -28,7 +28,7 @@ const alice = async () => { const c = new Client(h.app); await c.login('alice');
 const fakeWs = () => Object.assign(new EventEmitter(), {
   OPEN: 1, readyState: 1, bufferedAmount: 0, paused: false, sent: [] as unknown[],
   send(d: unknown) { this.sent.push(d); },
-  close() { this.readyState = 2; setImmediate(() => { this.readyState = 3; this.emit('close'); }); },
+  close() { this.readyState = 2; setImmediate(() => { this.readyState = 3; (this as unknown as EventEmitter).emit('close'); }); },
   terminate() { this.readyState = 3; },
   pause() { this.paused = true; }, resume() { this.paused = false; },
 });

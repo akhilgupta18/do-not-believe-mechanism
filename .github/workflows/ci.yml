@@ -72,9 +72,9 @@ jobs:
           docker build -f infra/docker/api.Dockerfile -t dnb-api:ci .
           docker build -f infra/docker/connector.Dockerfile -t dnb-connector:ci .
       - name: Scan images (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
         with: { image-ref: "dnb-api:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
-      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
         with: { image-ref: "dnb-connector:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
       - name: YAML manifests and alert rules parse
         run: |

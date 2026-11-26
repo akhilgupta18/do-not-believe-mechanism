@@ -541,7 +541,7 @@ export default async function portalRoutes(app: FastifyInstance) {
 
       // 6a. Streaming data path (default): HTTP/1.1 over a flow-controlled tunnel stream.
       const group = ap.connector_group_id;
-      const streamable = streams.connected(group).length > 0 || (await d.cluster.owners(group, 'stream')).length > 0;
+      const streamable = streams.connected(group).length > 0 || (await d.cluster.ownersCached(group, 'stream')).length > 0;
       if (streamable) {
         // Per-principal pool: a person, or an agent (plus the user it acts for). Never shared.
         const principal = idn.principalType === 'agent' ? `a:${idn.agentId}:${idn.userId}` : `u:${idn.userId}`;

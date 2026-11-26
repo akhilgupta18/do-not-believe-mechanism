@@ -92,18 +92,20 @@ export class Cluster {
   }
 
   /** Other live replicas that currently hold a connector of `groupId` on `channel`. */
-  // Cached ~2 s per group: asked on every proxied request on replicas without a local connector.
+  // Cached ~2 s per group for the per-request "is any replica streaming this group?" check on the
+  // proxy hot path. owners() itself stays exact (forwarding decisions, presence expiry).
   private ownerCache = new Map<string, { at: number; v: Promise<{ replicaId: string; url: string }[]> }>();
-  async owners(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
+  async ownersCached(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
     if (!this.internalUrl) return [];
     const key = `${channel}:${groupId}`; const hit = this.ownerCache.get(key);
     if (hit && Date.now() - hit.at < 2000) return hit.v;
     if (this.ownerCache.size > 5000) this.ownerCache.clear();
-    const v = this.ownersFresh(groupId, channel).catch((e) => { this.ownerCache.delete(key); throw e; });
+    const v = this.owners(groupId, channel).catch((e) => { this.ownerCache.delete(key); throw e; });
     this.ownerCache.set(key, { at: Date.now(), v });
     return v;
   }
-  private async ownersFresh(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
+  async owners(groupId: string, channel: 'poll' | 'stream'): Promise<{ replicaId: string; url: string }[]> {
+    if (!this.internalUrl) return [];
     return (await this.db.query<{ replica_id: string; internal_url: string }>(
       `SELECT DISTINCT p.replica_id, r.internal_url FROM connector_presence p JOIN replicas r ON r.id = p.replica_id
         WHERE p.group_id = $1 AND p.channel = $2 AND p.replica_id <> $3
