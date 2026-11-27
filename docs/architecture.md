@@ -206,7 +206,10 @@ See [threat-model.md](threat-model.md) for the full analysis. Highlights:
 | zod | Single source for validation and the generated OpenAPI document. |
 | React + Vite + Tailwind | Standard, accessible and fast to iterate. |
 
-## Multi-tenancy (SaaS)
+## Multi-tenancy
+
+Used when one deployment serves several organizations (self-hosted groups of companies or business units, IT service providers, or later hosting by us).
+
 
 - **Tenants** are provisioned by the platform operator: `/platform/v1/*`, bearer `DNB_PLATFORM_TOKEN`, not registered at all when unset. Each tenant gets:
   - a plan and quotas: `maxUsers`, `maxApps`, `maxConnectors`, `maxDevices`, and `requestsPerMinute`, a per-tenant token bucket against noisy neighbours;

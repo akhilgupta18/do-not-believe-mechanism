@@ -134,7 +134,10 @@ Images are immutable and versioned. Take a backup, then `helm upgrade` (migratio
 - **SCIM tokens** can be bound to an identity provider (`idpId`): only then do emails of users provisioned by that token count as verified for sign-in through that IdP.
 - **Connector upgrades:** connectors from before the streaming data path still work, but web traffic through them uses the long-poll fallback (bodies ≤ 10 MiB, buffered). Upgrade connectors to get streaming, unlimited downloads and per-stream flow control. HTTPS apps must present a certificate the control plane trusts (`NODE_EXTRA_CA_CERTS` for an internal CA).
 
-## Multi-tenant (SaaS) operation
+## Several organizations in one deployment (operator API)
+
+Self-hosted installs usually serve one organization (created on first start from `DNB_BOOTSTRAP_ADMIN_EMAIL`). One deployment can also serve several (subsidiaries, business units, an IT service provider's clients, or later managed hosting), each isolated by row-level security. The operator API manages them and also recovers a locked-out admin.
+
 
 - Set `DNB_PLATFORM_TOKEN` (≥ 32 random characters, in your secret store) to enable the operator API. Create a tenant:
   `curl -H "Authorization: Bearer $DNB_PLATFORM_TOKEN" -d '{"name":"Acme","slug":"acme","adminEmail":"it@acme.com","domains":["acme.com"],"quotas":{"maxUsers":5000,"requestsPerMinute":60000}}' -H 'content-type: application/json' https://access.example.com/platform/v1/tenants`

@@ -38,7 +38,7 @@
 19. [Deployment and operations](#19-deployment-and-operations)
 
 **Part IV — Onboarding guides**
-20. [Platform operator: provisioning a customer](#20-platform-operator-provisioning-a-customer)
+20. [Platform operator: adding an organization](#20-platform-operator-adding-an-organization)
 21. [Customer administrator: first-week setup](#21-customer-administrator-first-week-setup)
 22. [Application owner](#22-application-owner)
 23. [End user](#23-end-user)
@@ -67,7 +67,7 @@ The platform is a **Do Not Believe network access** service: it gives people, an
 4. **verified continuously**: access is re-evaluated during the session, so revoking a user, a device or a policy takes effect on the next request;
 5. **recorded**: in a tamper-evident, hash-chained audit log that can be streamed to a SIEM.
 
-The platform is **multi-tenant SaaS**: one deployment serves many customer organizations, isolated by PostgreSQL row-level security, each with its own data-encryption key. It also runs single-tenant for self-hosting.
+The platform is **self-hosted**: each customer runs it in their own cloud account or data center ([install.md](install.md)), so their app traffic and data stay in their network. One deployment can also serve **many organizations** (subsidiaries, business units, IT service providers, and later managed or shared hosting by us), isolated by PostgreSQL row-level security, each with its own data-encryption key. Hosting stages: [future-work-and-dependencies.md §6](future-work-and-dependencies.md#6-hosting-stages).
 
 **What makes it different:**
 - **Explainability**: every decision says *why* in plain language and *what to do next* ("Turn on FileVault, then re-check your device").
@@ -91,7 +91,7 @@ In priority order:
 | Term | Meaning |
 |---|---|
 | **Tenant / organization** | A customer. Every row of customer data carries a `tenant_id`; PostgreSQL row-level security enforces isolation. |
-| **Platform operator** | The SaaS provider. Provisions tenants, sets plans and quotas, suspends, rotates keys. Uses the operator API, never tenant data. |
+| **Platform operator** | Whoever runs the deployment: the customer's IT team (self-hosted) or us (managed or shared hosting). Provisions tenants, sets plans and quotas, suspends, rotates keys. Uses the operator API, never tenant data. |
 | **User** | A person in a tenant. Signs in locally (password + MFA/passkey) or through the tenant's identity provider. |
 | **Group** | A set of users (local, SCIM-provisioned, or mapped from IdP groups). Policies are written against groups. |
 | **Role** | Platform permission set: `super_admin`, `security_admin`, `app_owner`, `auditor`, `user` (§4). |
@@ -133,7 +133,7 @@ In priority order:
 | **Security admin** | Define access policy, manage users, devices, agents, respond to incidents | Admin console (everything except super-admin powers) |
 | **Super admin** | Own the tenant: settings, identity providers, encryption, domains, everything | Admin console (all) |
 | **Auditor** | Read-only oversight: decisions, audit log, configuration | Admin console (read-only) |
-| **Platform operator** | Run the SaaS: provision tenants, quotas, suspension, keys, retention, DR | Operator API, CLIs, infrastructure |
+| **Platform operator** | Run the deployment: install and upgrade, provision tenants, quotas, suspension, keys, retention, DR | Operator API, CLIs, infrastructure |
 | **AI agent / service** | Call specific internal APIs, possibly on behalf of a user | OAuth token endpoint, app origins, TCP tunnels |
 
 ### 4.2 Roles and permissions
@@ -747,7 +747,9 @@ History and methodology: [perf/baseline.md](perf/baseline.md); re-run with `npm 
 
 # Part IV — Onboarding guides
 
-## 20. Platform operator: provisioning a customer
+## 20. Platform operator: adding an organization
+
+Only for deployments that serve several organizations. A typical self-hosted install has one, created on first start (see [install.md](install.md)).
 
 **Before you start**: the platform is deployed (§19), `DNB_PLATFORM_TOKEN` is set, and you know the customer's organization name, a short name (slug, e.g. `acme`), the first administrator's email and their email domain(s).
 
@@ -990,7 +992,7 @@ Agent (`dnb-agent`): `DNB_AGENT_STATE_DIR`, `DNB_AGENT_EDR_PROCESSES`. Connector
 | `FORBIDDEN` | 403 | Missing permission |
 | `REAUTH_REQUIRED` | 403 | Needs a fresh, stronger sign-in (e.g. passkey management, delegation) |
 | `ACCESS_DENIED` / `DEVICE_POSTURE_FAILED` | 403 | Policy decision (reasons and remediation in `details`) |
-| `TENANT_SUSPENDED` | 403 | Organization suspended by the provider |
+| `TENANT_SUSPENDED` | 403 | Organization suspended by the platform operator |
 | `QUOTA_EXCEEDED` | 403 | Plan limit (`details.quota`, `limit`, `current`) |
 | `NOT_FOUND` | 404 | Unknown or other-tenant object (indistinguishable by design) |
 | `CONFLICT` | 409 | Duplicate name/alias/domain, replayed webhook |

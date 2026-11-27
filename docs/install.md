@@ -275,7 +275,7 @@ helm upgrade --install dnb-connector ./infra/helm/dnb-connector -n dnb-connector
 | Connector logs `credential rejected` and exits with status 3 | The connector was revoked or deleted in the console. Remove its volume and enroll it again with a new token. |
 | Connector logs `Control plane URL must use https://` | Use the public `https://` console URL. Plain http is only allowed for localhost and the local demo. |
 | Opening an app shows "security certificate is not trusted" | The app uses an internal CA. Set `NODE_EXTRA_CA_CERTS` on the API (see step 4 above). |
-| The first-admin link expired, or you are locked out | Set `DNB_PLATFORM_TOKEN` (`.env` or the Kubernetes secret) and restart, then issue a new super-admin invitation: `GET /platform/v1/tenants` for the id, then `POST /platform/v1/tenants/<id>/admin-invite` with `{"email":"you@example.com"}` and `Authorization: Bearer <token>` ([platform API](deployment.md#multi-tenant-saas-operation)). |
+| The first-admin link expired, or you are locked out | Set `DNB_PLATFORM_TOKEN` (`.env` or the Kubernetes secret) and restart, then issue a new super-admin invitation: `GET /platform/v1/tenants` for the id, then `POST /platform/v1/tenants/<id>/admin-invite` with `{"email":"you@example.com"}` and `Authorization: Bearer <token>` ([platform API](deployment.md#several-organizations-in-one-deployment-operator-api)). |
 
 ---
 
