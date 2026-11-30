@@ -8,7 +8,7 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ PostgreSQL schema + migration runner (PGlite for zero-dependency local dev and tests)
 - ✅ API skeleton (Fastify), error envelope, request IDs, OpenAPI generation
 - ✅ Seed / demo data; `make dev`; Docker Compose
-- 🟡 Docker Compose and images written but **not yet built** here (no Docker on the build host)
+- ✅ Docker images built, scanned and published by CI (`release.yml`); Docker also available on the build host since 2026-11-28
 
 ## Milestone 2: Core identity and admin console ✅
 - ✅ Local IdP: scrypt passwords, TOTP MFA, lockout, invitations
@@ -37,7 +37,7 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Portal APIs: apps with live status, access request → session, sessions, termination
 - ✅ Identity-aware reverse proxy `/a/<alias>/`, continuous re-verification, signed identity headers
 - ✅ Access allowed/denied flows with plain-language reasons; audit for every decision
-- 🟡 Non-web protocols: real decision + session; `dnb connect` TCP client is roadmap
+- ✅ Non-web protocols: real decision + session; native TCP through `dnb connect` (signed native binaries remain)
 - 🟡 Browser isolation: decision/obligation only; RBI integration is roadmap
 
 ## Milestone 6: Device trust ✅
@@ -77,168 +77,75 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ First release `v0.1.0` published (2026-11-26): `ghcr.io/akhilgupta18/dnb-api` and `dnb-connector` (`0.1.0`, `0.1`, `latest`; amd64 + arm64)
 - ⬜ Make the two GHCR packages public (package settings on GitHub), so users can pull without credentials
 
-## First roadmap (proposed 2026-11-27)
-Ten items picked from the planned sections below, for the first self-hosted customers. Criteria: what a small or mid-size company needs to run DNB safely, what sets DNB apart, and what can be built and fully tested on one machine. Order matters: earlier items are prerequisites or the biggest risks.
+## Planned work (reviewed 2026-11-28)
+Only work that strengthens the product for its users **and** can be built and demonstrated end to end on the infrastructure we have today: one Linux machine (2 CPUs, 15 GB) with Node, PGlite and an unpacked PostgreSQL, headless Chromium, Python and, since 2026-11-28, Docker (test servers and privileged containers); no vendor or cloud accounts, no macOS or Windows. Everything else, with what it needs, is in [future-work-and-dependencies.md §8](future-work-and-dependencies.md#8-planned-work-that-needs-more-infrastructure).
+
+Deployment model: self-hosted by each customer first (decision 2026-11-27, see [future-work-and-dependencies.md §6](future-work-and-dependencies.md#6-hosting-stages)).
+
+### First roadmap
+In order: earlier items are prerequisites or the biggest risks.
 
 **Phase 1: safe to run (before the first customer)**
-1. ⬜ **Built-in backups and restore**: a self-hosted access product must survive a lost server.
-2. ⬜ **Break-glass access and an outage plan**: DNB guards every app, so it must not lock the company out when the identity provider or DNB is down.
-3. ⬜ **Email and notifications** (SMTP, Slack/Teams webhooks): prerequisite for alerts, break-glass warnings, access requests and helpdesk checks.
-4. ⬜ **Self-hosted support kit**: release notes, security advisories with a supported-versions policy, and the diagnostics bundle.
+1. ⬜ **Built-in backups and restore**: scheduled, encrypted database backups to a local disk or S3-compatible storage, an alert when a backup fails, and a one-command restore tested in CI. *Demo:* the single-server stack backing up to MinIO; wipe the database, restore, sign in.
+2. ⬜ **Break-glass access and an outage plan**:
+   - identity provider down: sealed emergency admin accounts that work without SSO, with a loud alert and an audit event on every use;
+   - DNB down: a recovery runbook, and an optional per-app *emergency mode* an admin enables in advance for critical apps (audited, expires automatically).
+
+   *Demo:* stop the mock IdP, sign in with the break-glass account, see the alert.
+3. ⬜ **Email and notifications**: SMTP (the customer's relay) plus Slack/Teams webhooks, for invites, enrollment links, lockouts, security alerts and approval requests. Prerequisite for items 2, 5 and 9. *Demo:* Mailpit (mail catcher) and a webhook receiver in Docker.
+4. ⬜ **Safe upgrades and diagnostics**: a diagnostics bundle (versions, redacted configuration, health, recent logs, migration state) in one command; an upgrade check that warns admins about outdated or vulnerable versions (works offline from an imported release manifest); migrations kept compatible with the previous version, tested by running old and new replicas side by side. *Demo:* two local replicas on different versions against one database.
 
 **Phase 2: close the attacks small companies actually suffer**
-5. ⬜ **Helpdesk identity checks, self-service recovery and "my laptop was stolen"**.
-6. ⬜ **Built-in protection checks and deeper posture** (endpoint step 1): Defender/XProtect on and current, patch level, screen lock, local admins.
-7. ⬜ **DPoP for agent tokens**: a stolen agent token becomes useless.
+
+5. ⬜ **Helpdesk identity checks, self-service recovery and "my laptop was stolen"**:
+   - before any MFA or passkey reset, the helpdesk verifies the caller: approval on an already-enrolled device, a manager's confirmation, or a one-time code through a second channel; resets are audited and followed by a cooling-off period with restricted access (helpdesk social engineering started several recent large breaches, e.g. MGM Resorts, 2023);
+   - users recover a lost passkey through a verified flow, and can report a device lost, which revokes its certificate and ends its sessions at once.
+6. ⬜ **Deeper device posture and lightweight detections**: server-side rules for built-in protection (Microsoft Defender on and current, macOS XProtect/Gatekeeper/SIP, Linux security updates), patch level, screen lock, local admin accounts, required/forbidden software; report-only detections (known-bad file hashes, suspicious startup/persistence entries) → device unhealthy and a risk signal. Collectors for Linux here; macOS/Windows collectors are future work. Boundary: no kernel sensor, no blocking; DNB responds through access, not on the machine.
+7. ⬜ **DPoP for agent tokens (RFC 9449)**: a stolen agent token is useless without the agent's private key (closes the token-theft part of threat model R12).
+   - `/oauth2/token` binds the token to the key thumbprint in the agent's DPoP proof (`cnf.jkt`).
+   - The app proxy verifies a fresh proof on every request: signature, `htm`/`htu` match, `iat` freshness, single-use `jti` (cluster-wide), `ath` = hash of the token; the proof is stripped before forwarding.
+   - TCP tunnels: proof checked once when the WebSocket connects.
+   - Per-agent "require DPoP" (on by default for new agents; bearer only during migration).
 
 **Phase 3: reasons to choose DNB**
-8. ⬜ **Security baseline and score**: one-click policy packs and concrete next steps for companies without a security team.
-9. ⬜ **Just-in-time access requests**: time-boxed, approved, automatically expiring access.
-10. ⬜ **MCP gateway**: per-tool authorization and audit for AI agents, where DNB can lead.
 
-**Next in line**: no standing credentials and session recording, device trust for SaaS apps, the CrowdStrike Falcon adapter (needs a vendor sandbox), the per-request access log, guest and partner access.
+8. ⬜ **Security baseline and score**: ready-made policy packs ("Small company baseline", "Strict for finance apps") applied in one click; an organization security score with concrete next steps ("12 users have no passkey", "3 apps allow unmanaged devices", "backups are failing"); a scheduled report (device compliance, risky users, unused apps and access, agent activity).
+9. ⬜ **Just-in-time access requests**: a user requests an app for a stated reason and duration ("4 h of prod DB, incident #123"); the app owner or a security admin approves in the console or from a notification; access expires automatically; everything is audited.
+10. ⬜ **MCP gateway**: DNB in front of MCP (Model Context Protocol) servers: per-tool authorization with argument rules ("read-only SQL only", "only these repositories"), delegation limits, an audit record for every tool call, and the existing kill switch and auto-suspension. *Demo:* a local MCP server and an agent.
 
-**In parallel, outside the code** (owner: you):
+### Next
+- ⬜ **Guest and partner access**: outsiders sign in with their own company's identity provider or a passkey; an internal sponsor vouches for them; access expires automatically; restricted mode by default; no device enrollment.
+- ⬜ **Four-eyes approval for risky admin actions**: disabling guardrails, deleting policies, granting super admin, crypto-shredding need a second admin's approval.
+- ⬜ **Access reviews**: periodic campaigns to managers or app owners ("does Bob still need GitLab?"); unconfirmed access is removed at the deadline; results exported as compliance evidence.
+- ⬜ **No standing credentials**: short-lived database credentials injected by the connector (the user never learns the password), then SSH certificates valid for minutes. *Demo:* PostgreSQL and `sshd` test containers.
+- ⬜ **Session recording**: with DNB injecting database logins or issuing SSH certificates, log database queries and record SSH sessions per user.
+- ⬜ **Human approval for agent actions**: an agent acting for a user asks for a sensitive write; the user approves, and only then does the request continue.
+- ⬜ **Behaviour baselines for AI agents**: learn each agent's normal apps, endpoints, request volume and hours; raise risk or suspend automatically on deviation (catches a hijacked or prompt-injected agent acting within its permissions).
+- ⬜ **PKCE-style binding for `dnb connect` and device-enrollment codes**: the CLI or agent starts the flow with the hash of its own secret and redeems the code with the secret, so a leaked code is useless to anyone else.
+- ⬜ **Sign-in anomaly detection**: impossible travel, new country, new device, unusual hours, mass downloads from one app → risk signals policies already react to (country from `DNB_GEO_HEADER`).
+- ⬜ **Faster reaction to device changes**: event-driven agent check-ins on change (today every 5 minutes), so a finding cuts access in seconds.
+- ⬜ **"Is it down, or am I blocked?" in the portal**: app health next to each app (up, unreachable, connector offline).
+- ⬜ **Per-request access log for people**: who, app, method, path, status, bytes, duration and `x-dnb-request-id` for every proxied request (today: launch decisions and denials; agents are already per request); a separate high-volume stream next to the audit log, streamed to the SIEM, retention per organization.
+- ⬜ **Read auditing for sensitive views**: user and device details, user lists, audit-log searches, access reviews; configurable per organization.
+- ⬜ **Complete operator audit**: audit records for instance-wide key rotation, key status, CA bundle download, the key and audit CLIs and the key-destruction job; a deployment-level, hash-chained log for events with no organization (unknown-organization sign-ins, invalid connector/agent credentials, CSRF failures, rate-limited requests, operator API calls).
+
+**Docker-based (added 2026-11-28)**
+- ⬜ **Run the real single-server stack end to end**: `infra/single-server` with Caddy, PostgreSQL and the published images on this machine (local certificates instead of Let's Encrypt), a connector from `infra/connector-docker`, and the e2e suite run against it. Proves the install path customers follow (today only validated in CI).
+- ⬜ **Helm chart on a real Kubernetes cluster**: kind or k3d in Docker, 2 API replicas, rolling upgrade, NetworkPolicy and PodDisruptionBudget checked; becomes a CI job.
+- ⬜ **One-line installer for the single server**: checks prerequisites, generates secrets and `.env`, starts the stack, prints the first-admin link; tested on fresh Ubuntu and Debian containers.
+- ⬜ **Offline installs**: image bundle and mirroring to a private registry, install verified with outbound networking cut off (for regulated and air-gapped customers).
+- ⬜ **Browser-based SSH and database consoles**: clientless access for contractors and unmanaged devices (no `dnb connect`), using the short-lived credentials above; tested against `sshd` and PostgreSQL containers. RDP stays future work.
+- ⬜ **Windows sign-in for intranet apps (Kerberos)**: the connector obtains tickets for the user (constrained delegation). *Demo:* a Samba Active Directory domain controller and a Kerberos-protected site in containers.
+- ⬜ **Access for services without stored secrets (Kubernetes)**: workloads authenticate with their Kubernetes service-account tokens, a third identity type next to people and AI agents. *Demo:* the kind cluster; GitHub Actions OIDC in CI.
+- ⬜ **AWS KMS key provider**: `KeyProvider` implementation tested against LocalStack (a final check on a real AWS account later).
+- ⬜ **Database-level auditing**: verify and document pgaudit for direct DBA changes that bypass DNB, using a PostgreSQL image with the extension.
+- Test infrastructure: add Keycloak (a full OIDC/SAML identity provider) to the e2e environment, so SSO, guest access and sign-in anomaly work is tested against a real provider, not only the mock one.
+
+### Outside the code (owner: you)
 - Make the GHCR packages public; decide whether the repository (or at least `infra/` and `docs/`) becomes public, so outsiders can install.
 - Book an external penetration test once phase 1 is done.
-- Request vendor sandboxes (CrowdStrike, Intune) and apply for Apple Developer ID and a Windows code-signing certificate, which have long lead times.
+- Request vendor sandboxes (CrowdStrike, Intune) and apply for an Apple Developer ID and a Windows code-signing certificate (long lead times); they unlock items in future-work §8.
 - Find two or three design-partner companies to install DNB and confirm or reorder this list.
-
-## Token and code protection (planned 2026-11-27)
-- ⬜ **DPoP for agent tokens (RFC 9449)**: sender-constrained tokens, so a stolen agent token is useless without the agent's private key (closes the token-theft part of threat model R12).
-  - `/oauth2/token` binds the issued token to the key thumbprint in the agent's DPoP proof (`cnf.jkt`).
-  - The app proxy verifies a fresh proof on every request: signature, `htm`/`htu` match the request, `iat` freshness, single-use `jti` (cluster-wide), `ath` = hash of the token. The proof is stripped before forwarding to the app.
-  - TCP tunnels: proof checked once when the WebSocket connects.
-  - Per-agent setting to require DPoP (on by default for new agents; bearer only during migration).
-- ⬜ **mTLS-bound agent tokens (RFC 8705)** as an option, for agents that can present a client certificate end to end.
-- ⬜ **PKCE-style binding for `dnb connect` and device-enrollment codes**: the CLI or agent starts the flow with the hash of its own secret (verifier) and redeems the code with the verifier, so a code leaked through terminal history, a screen share or chat can't be redeemed by anyone else. Keep today's 5/10-minute expiry and single use.
-- ⬜ **Device Bound Session Credentials (DBSC)** for browser sessions, as browser support matures: binds console and app sessions to a device key without requiring ingress mTLS (today: *Require browsers to present the device certificate*).
-- Note: PKCE (S256) is already used for OIDC sign-in to identity providers. It protects authorization codes, not issued tokens, so it is not a token-protection mechanism for agents (client credentials have no authorization code).
-
-## Endpoint posture and hygiene (planned 2026-11-27)
-Direction: two sources of evidence, one decision. Build the light DNB layer and the EDR adapters side by side; both feed the same device health and risk score, and the same policies decide access. Respond through access (unhealthy device → sessions ended, apps refused), never on the machine.
-
-| | Customers with an EDR (Falcon, Defender, SentinelOne) | Customers without one (most small companies) |
-|---|---|---|
-| Protects the laptop | Their EDR | The OS's built-in protection, which DNB requires to be on |
-| DNB adds | Adapter: EDR alert → access cut within seconds | Light layer: posture and hygiene findings → access cut |
-| DNB does not | Replace or duplicate the EDR | Block malware or stop ransomware |
-
-Boundary (do not cross): no kernel sensor, no execution blocking, no "own Falcon". DNB judges devices and controls access; it does not fight malware on them.
-
-Order:
-1. ⬜ **Built-in protection checks**: Microsoft Defender (real-time protection on, signatures fresh), macOS XProtect/Gatekeeper/SIP, Linux unattended security updates.
-   ⬜ **Deeper posture**: OS and browser patch level against known-vulnerability feeds, screen lock, local admin accounts, required/forbidden software.
-   Buildable and testable here; the foundation the other items plug into.
-2. ⬜ **EDR/MDM adapters**: CrowdStrike Falcon first, then Microsoft Defender for Endpoint, SentinelOne, Intune and Jamf. Vendor verdicts and alerts → device posture and risk within seconds. Written against the vendors' published APIs; needs vendor sandbox tenants before it can be trusted.
-3. ⬜ **Lightweight detections (report only)**: known-bad file hashes, suspicious startup/persistence entries, risky configuration changes → device unhealthy + risk signal.
-   ⬜ **Faster reaction**: event-driven agent check-ins on change (today: every 5 minutes), so a finding cuts access in seconds.
-   ⬜ **osquery integration** (optional): reuse customers' osquery checks as posture inputs.
-
-Prerequisite for real rollout: signed native agent builds (see future-work-and-dependencies.md). Positioning until then: access control and device trust for small companies, used together with their OS's built-in protection and tested offline backups, not a complete security stack.
-
-## Deployment model (decision 2026-11-27)
-Self-hosted first; hosting-ready; run it ourselves only when we have the people for it. The code supports all stages already (multi-tenancy, operator API); what changes between them is who operates it. Details: [future-work-and-dependencies.md §6](future-work-and-dependencies.md#6-hosting-stages).
-
-1. **Now: self-hosted.** Each customer runs DNB in their own cloud account or data center (single server or Kubernetes, see install.md). App traffic stays in their network; no 24/7 operations, SOC 2 or global points of presence needed on our side.
-2. **Kept ready:** multi-tenancy and the operator API stay (also useful self-hosted: subsidiaries, business units, IT service providers).
-3. **On demand: managed dedicated instances.** For customers who can't run servers: a separate single-customer install operated by us, in our cloud or in the customer's cloud account. Same software and install as self-hosted.
-4. **Later: shared multi-tenant SaaS**, only with an operations team, SOC 2 Type II, regional brokers (DNB is in the data path: hosting carries all customer app traffic) and enough demand.
-
-What a self-hosted product needs:
-- ⬜ **Offline / disconnected installs**: documented image mirroring to a private registry, no runtime calls to the internet (already true for the API), offline install bundle.
-- ⬜ **Diagnostics bundle**: one command that collects versions, configuration (secrets redacted), health, recent logs and migration state for a support ticket.
-- ⬜ **Release notes and security advisories**: changelog per release, a security-advisory channel (GitHub Security Advisories), a supported-versions and upgrade policy.
-- ⬜ **Upgrade check**: the console tells admins when they run an outdated or vulnerable version (opt-in, works offline by importing a release manifest).
-- ⬜ **License keys** (only if licensed per user/organization): signed, offline-verifiable license files; no phone-home required.
-
-## New features (planned 2026-11-27)
-⭐ = recommended first. All are buildable and testable on one machine unless noted.
-
-**Temporary and approved access**
-- ⬜ ⭐ **Just-in-time access requests**: a user requests an app they aren't entitled to, for a stated reason and duration ("4 h of prod DB, incident #123"). The app owner or a security admin approves in the console (or Slack/Teams once notifications exist). Access expires automatically and everything is audited. Complements today's policy requests by app owners.
-- ⬜ **Four-eyes approval for risky admin actions**: disabling guardrails, deleting policies, granting super admin, crypto-shredding etc. need a second admin's approval before they take effect.
-- ⬜ **Access reviews**: periodic campaigns ("does Bob still need GitLab?") sent to managers or app owners; access not confirmed by the deadline is removed automatically; results exported as compliance evidence (SOC 2 / ISO). Builds on the existing "who has access" view.
-
-**Privileged access (SSH, databases, Kubernetes)**
-- ⬜ ⭐ **No standing credentials**: DNB issues short-lived credentials at connect time, so people never hold SSH keys or database passwords: an SSH certificate authority (minutes-long certificates), database credentials injected by the connector, per-session Kubernetes tokens.
-- ⬜ **Session recording**: with DNB issuing SSH credentials or injecting database logins, record SSH sessions and log database queries per user, for privileged-access audits (today these connections are relayed end-to-end encrypted, so DNB can't see inside).
-- ⬜ **Browser-based SSH, RDP and database consoles**: clientless access for contractors and unmanaged devices (no `dnb connect`). Adds **RDP** as an application type (not supported today).
-
-**AI agents**
-- ⬜ ⭐ **MCP gateway**: DNB in front of MCP (Model Context Protocol) servers. Per-tool authorization with argument rules ("read-only SQL only", "only these repositories"), delegation limits, an audit record for every tool call, and the existing kill switch and auto-suspension.
-- ⬜ **Human approval for agent actions**: an agent acting for a user asks for a sensitive write; the user gets a prompt to approve, and the request continues only once they do. Extends delegations.
-
-**Threat detection native to DNB**
-- ⬜ **Sign-in anomaly detection**: impossible travel, sign-ins from a new country or a new device, unusual hours, mass downloads from one app → risk signals that policies already react to. Country detection needs an IP-to-location database.
-- ⬜ **Data-loss controls in the proxy**: per-app limits on downloads by file type or size; watermarking, no copy/paste and no printing in restricted (isolated) mode.
-
-**Operating DNB**
-- ⬜ **Configuration as code**: a Terraform provider for DNB resources, plus a "policies in git" workflow with dry-run and impact checks in CI before changes go live.
-- ⬜ **Self-service privacy tools**: per-tenant retention settings in the UI, a complete data export, and a "delete this organization" flow (crypto-shredding already exists).
-
-**Larger, later**
-- ⬜ **Network mode for legacy apps**: policy-governed WireGuard-style access to a network segment for apps that need more than one host and port (file shares, legacy desktop software). Large, and it pulls toward being a VPN: only if customers need it.
-
-## End-to-end audit trail (planned 2026-11-27)
-Today every security-relevant action is in the tamper-evident audit log (sign-ins, access decisions, sessions, TCP tunnels, every agent request, admin changes with before/after, devices, operator actions on a tenant, exports and integrity checks). Gaps to close so every action is traceable:
-- ⬜ **Per-request access log for people**: who, app, method, path, status, bytes, duration and `x-dnb-request-id` for every proxied request (today: launch decisions and denials only; agents are already per request). A separate high-volume stream next to the audit log, streamed to the SIEM, with retention set per organization.
-- ⬜ **Read auditing for sensitive views**: user and device details, user lists, audit-log searches, access reviews ("who viewed what"). Configurable per organization so it doesn't flood the log.
-- ⬜ **Audit records for every operator and maintenance action**: instance-wide key rotation, key status, device-CA bundle download, the key and audit CLIs, the background key-destruction job (today: service logs only).
-- ⬜ **Deployment-level audit log** for events with no organization: sign-ins for unknown organizations, invalid connector/agent credentials, CSRF failures, rate-limited requests, every operator API call. Hash-chained like the tenant logs and streamable to a SIEM.
-- ⬜ **Database-level auditing (docs)**: recommend and document pgaudit on the customer's PostgreSQL, so direct changes by a DBA that bypass DNB are recorded (the audit table itself is already append-only, chained and anchored).
-- Session recording for SSH and databases: see *No standing credentials* / *Session recording* under New features.
-
-## More features (planned 2026-11-27, round 2)
-⭐ = recommended first.
-
-**Keeping a self-hosted install alive**
-- ⬜ ⭐ **Built-in backups and restore**: scheduled, encrypted database backups to the customer's storage (S3-compatible, Azure Blob or local disk), an alert when a backup fails, and a one-command restore tested in CI. The single-server stack has no backup service today.
-- ⬜ ⭐ **Break-glass access and an outage plan**:
-  - Identity provider down: sealed emergency admin accounts that work without SSO, with a loud alert (and an audit event) on every use.
-  - DNB down: a documented recovery runbook, and an optional per-app *emergency mode* an admin enables in advance for critical apps (fully audited, expires automatically).
-- ⬜ **Upgrades without downtime**: rolling upgrades on Kubernetes, a short predictable restart on the single server, and migrations compatible with the previous version, so old and new run side by side and an upgrade can be rolled back.
-
-**Who gets access**
-- ⬜ ⭐ **Guest and partner access**: contractors, auditors and partner companies sign in with their own company's identity provider or a passkey; an internal sponsor vouches for them; access expires automatically; restricted mode by default; no device enrollment required. Today every user must exist in the customer's own identity provider.
-- ⬜ **Automatic access from HR attributes**: rules such as "department = Finance gets the finance apps" (birthright access), updated automatically when someone changes team. When someone leaves, their sessions end the moment the identity provider disables them, not at the next check. Builds on SCIM.
-
-**Apps that are hard to put behind DNB**
-- ⬜ **Windows sign-in for intranet apps (Kerberos)**: the connector obtains Kerberos tickets on the user's behalf (constrained delegation), so internal sites that expect the Windows login work through DNB unchanged.
-- ⬜ **Sign-in for legacy apps with their own login form**: DNB fills in the login from a stored credential; the user never sees the password. Pairs with *No standing credentials*.
-- ⬜ **Finding internal apps**: connectors list the services reachable in their network (opt-in, rate-limited) and suggest them as apps, so onboarding becomes "confirm these" instead of "list every app".
-
-**Working with the rest of the security stack**
-- ⬜ **Shared Signals (CAEP / RISC)**: receive standard security signals ("session revoked", "account compromised") from Okta, Entra, Google and others, so an identity-provider alert cuts access at once; send DNB's own signals to them. The standards-based counterpart of the EDR adapters.
-- ⬜ **Identity-header verification libraries**: small libraries for Node, Python, Go, Java and .NET (today: one example verifier), so internal apps can confirm a request came through DNB, with the same request-signature checks.
-
-**Visibility and procurement**
-- ⬜ **Security reports**: a dashboard plus scheduled PDF/CSV reports: device compliance across the fleet, risky users, unused apps and unused access (input for access reviews), agent activity.
-- ⬜ **Translations and accessibility**: translated console and portal; an accessibility statement against WCAG 2.2. Often required in European and public-sector procurement.
-
-**Later**
-- ⬜ **Quantum-safe encryption**: hybrid post-quantum key exchange for TLS and connector tunnels once the runtime and browsers support it by default. Track now, build later.
-
-## More features (planned 2026-11-27, round 3)
-⭐ = recommended first.
-
-**Gaps attackers actually use**
-- ⬜ ⭐ **Helpdesk identity checks**: a helpdesk screen that verifies a caller before any MFA or passkey reset (approval on an already-enrolled device, a manager's confirmation, or a one-time code via a second channel). Resets are fully audited and followed by a cooling-off period with restricted access. Helpdesk social engineering started several recent large breaches (e.g. MGM Resorts, 2023).
-- ⬜ **Self-service account recovery and "my laptop was stolen"**: users recover a lost passkey through a verified flow instead of calling an admin, and can report a device lost, which immediately revokes its certificate and ends its sessions.
-
-**Reaching beyond private apps**
-- ⬜ ⭐ **Device trust for SaaS apps** (Salesforce, Slack, Microsoft 365): DNB sits between the customer's identity provider and their SaaS apps (SAML/OIDC), so the same device and risk policies apply to SaaS sign-ins. One policy for every app, internal or SaaS.
-- ⬜ **Access for scripts and pipelines without stored secrets**: CI jobs, scheduled tasks and Kubernetes services authenticate with the identity their platform already issues (GitHub Actions/GitLab OIDC tokens, Kubernetes service accounts, cloud workload identities). A third identity type next to people and AI agents; no long-lived API keys.
-- ⬜ **Browser-only device checks for unmanaged devices**: a small browser extension reporting basic facts (OS and browser version, screen lock, known device) where the agent can't be installed (contractors, personal laptops). Weaker than the agent; pairs with guest access.
-
-**Making it easy for small companies**
-- ⬜ ⭐ **Security baseline and score**: ready-made policy packs ("Small company baseline", "Strict for finance apps") applied in one click, and an organization security score with concrete next steps ("12 users have no passkey", "3 apps allow unmanaged devices", "backups are failing").
-- ⬜ **Easier installs**: VM images in the AWS, Azure and Google Cloud marketplaces, a one-line installer for the single server, the Helm chart listed on Artifact Hub.
-- ⬜ **"Is it down, or am I blocked?" in the portal**: app health next to each app (up, unreachable, connector offline), so outages aren't reported as access problems.
-
-**AI agents and compliance**
-- ⬜ **Behaviour baselines for AI agents**: learn each agent's normal pattern (apps, endpoints, request volume, hours) and raise risk or suspend it automatically when it deviates. Catches a hijacked or prompt-injected agent acting within its permissions.
-- ⬜ **Legal hold for audit data**: freeze an organization's or a user's audit records so retention and crypto-shredding can't delete them during an investigation or lawsuit.
 
 ## Backlog (prioritised)
 1. ✅ Multiple control-plane replicas (Postgres presence + HMAC replica-to-replica forwarding + job leases; no Redis needed). Suite also runs on real PostgreSQL (`make test-pg`, CI job).

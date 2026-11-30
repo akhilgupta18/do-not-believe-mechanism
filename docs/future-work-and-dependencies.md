@@ -27,8 +27,8 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 |---|---|---|
 | Identity provider (SSO) | Okta, Microsoft Entra ID, Google Workspace, Ping | ✅ OIDC and SAML sign-in. |
 | User provisioning | Okta / Entra SCIM | ✅ SCIM 2.0. Tested against our own suite only: validate with Okta's SCIM validator and a real Entra tenant during the first deployments. |
-| Device management (MDM) | Microsoft Intune, Jamf, Kandji | ⚠️ The platform accepts **signed webhooks**, but these vendors don't send that format. **Adapters are needed** (poll the Intune Graph API or Jamf API → signed webhook). Planned in TASKS.md (endpoint posture). |
-| Endpoint protection (EDR) | CrowdStrike Falcon, Defender for Endpoint, SentinelOne | ⚠️ Same: **an adapter is needed** for alerts and risk. The device agent already detects whether they are *running*. Planned in TASKS.md. |
+| Device management (MDM) | Microsoft Intune, Jamf, Kandji | ⚠️ The platform accepts **signed webhooks**, but these vendors don't send that format. **Adapters are needed** (poll the Intune Graph API or Jamf API → signed webhook). See §8 (needs vendor sandboxes). |
+| Endpoint protection (EDR) | CrowdStrike Falcon, Defender for Endpoint, SentinelOne | ⚠️ Same: **an adapter is needed** for alerts and risk. The device agent already detects whether they are *running*. See §8. |
 | SIEM | Splunk, Microsoft Sentinel, Datadog, Elastic | ✅ Audit streaming (JSON, NDJSON, Splunk HEC). |
 | Private app networks | Their data centers or VPCs | ✅ **Connectors**: 2 per site or VPC for redundancy, small VMs or containers, outbound HTTPS only. |
 | Device agent rollout | Through their MDM | ⚠️ The agent runs on Node and is unsigned: see §3. |
@@ -39,8 +39,8 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 |---|---|
 | Versioned releases: multi-arch images with provenance and SBOM, Helm charts, single-server and connector stacks | ✅ (GHCR, `release.yml`). The packages still have to be made public. |
 | Installation, operations and onboarding documentation | ✅ ([install.md](install.md), [deployment.md](deployment.md), [operations.md](operations.md), [onboarding.md](onboarding.md)) |
-| Security fixes and advisories, supported-versions policy, release notes | ⚠️ Fixes ship as releases; advisories, policy and changelog are planned (TASKS.md, deployment model). |
-| Support tooling: diagnostics bundle, upgrade check, offline installs | ❌ Planned (TASKS.md, deployment model). |
+| Security fixes and advisories, supported-versions policy, release notes | ⚠️ Fixes ship as releases; advisories and changelog are a process to set up (§8); a supported-versions check is part of *Safe upgrades and diagnostics* in TASKS.md. |
+| Support tooling: diagnostics bundle, upgrade check, offline installs | ❌ Planned in TASKS.md (*Safe upgrades and diagnostics*, *Offline installs*). |
 | Signed native device agent | ❌ See §4. |
 | Independent security evidence | ❌ External penetration test (needed now); SOC 2 / ISO 27001 for our own operations only once we host (§6). |
 
@@ -50,7 +50,7 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 2. **Email and notifications.** Invites, device-agent enrollment commands and security alerts are shown in the console, not emailed. With SSO plus SCIM most users never need an invite, but admins need alert and lockout emails, and optionally Slack or Teams. Self-hosted, this sends through the customer's own SMTP relay.
 3. **Signed native device agent.** Rolling out to 1,000 laptops through an MDM realistically needs signed builds: an Apple Developer ID with notarization (macOS), a code-signing certificate (Windows). Production keys should live in the TPM / Secure Enclave.
 4. **Procurement evidence.** An external penetration test report and a security whitepaper (how the software protects data, what it stores, where). Self-hosted, customers assess the *software*; SOC 2 / ISO 27001 cover a vendor's own operations, so they become necessary only when we host (§6).
-5. **Cloud KMS adapters.** AWS KMS and GCP KMS `KeyProvider` implementations, to be tested against real accounts.
+5. **Cloud KMS adapters.** AWS KMS (planned in TASKS.md, tested with LocalStack, then a real account) and GCP KMS (§8) `KeyProvider` implementations.
 6. **Scale validation.** A load test on real multi-node infrastructure (all measurements so far come from one 2-vCPU VM).
 7. **Support process.** A support channel, response targets and an escalation path for customers' admins.
 
@@ -80,8 +80,50 @@ What would bring stage 3 forward: first customers that are small companies witho
 |---|---|---|
 | Intune / Jamf / CrowdStrike adapters | ✅ (needs sandbox credentials) | Vendor sandbox tenants |
 | Email / Slack notifications | ✅ | An SMTP relay or provider account to send for real |
-| AWS / GCP KMS providers | ✅ (code; AWS testable with LocalStack in CI) | Cloud accounts to test |
+| AWS / GCP KMS providers | ✅ (code; AWS testable here with LocalStack) | Cloud accounts for a final check; GCP has no emulator |
 | Signed native agent builds | Partially (build pipeline) | Apple / Windows signing certificates, real devices |
 | Penetration test | Preparation only | Pentest firm |
 | SOC 2 / ISO 27001 | Preparation only, and only once we host (stages 3–4) | Auditor |
 | Multi-node load test, regional brokers | IaC and scripts | Cloud budget |
+
+## 8. Planned work that needs more infrastructure
+
+Moved here from TASKS.md on 2026-11-28. TASKS.md keeps only work that can be built **and demonstrated** on the infrastructure we have today (one Linux machine with Docker since 2026-11-28; no vendor or cloud accounts, no macOS or Windows). Each item below names what it is waiting for; it moves back to TASKS.md once that exists.
+
+### Needs vendor, identity-provider or cloud accounts
+| Item | What it is | Waiting for |
+|---|---|---|
+| **EDR/MDM adapters** (CrowdStrike Falcon first, then Defender for Endpoint, SentinelOne, Intune, Jamf) | Vendor verdicts and alerts → device posture and risk within seconds. Customers with an EDR keep it; DNB adds the access response. Customers without one rely on their OS's built-in protection, which DNB requires (TASKS.md, posture). No Falcon clone: no kernel sensor, no blocking. | Vendor sandbox tenants |
+| **Device trust for SaaS apps** (Salesforce, Slack, Microsoft 365) | DNB between the customer's identity provider and their SaaS apps (SAML/OIDC), so device and risk policies apply to SaaS sign-ins too | SaaS developer tenants and a real IdP |
+| **Shared Signals (CAEP / RISC)** | Receive and send standard security signals ("session revoked", "account compromised") with Okta, Entra, Google | IdP tenants that transmit signals |
+| **Cloud workload identities** (AWS, Azure, GCP) and GitLab OIDC | The Kubernetes service-account and GitHub Actions parts moved back to TASKS.md (Docker) | Cloud and GitLab accounts |
+| **GCP KMS provider** (AWS moved back to TASKS.md, tested with LocalStack) | `KeyProvider` implementation | A GCP project (no local emulator) |
+| **Marketplace images and Artifact Hub listing** (the one-line installer moved back to TASKS.md) | VM images in the AWS, Azure and Google Cloud marketplaces | Marketplace accounts; a public repository |
+
+### Needs other operating systems, hardware or browser support
+| Item | Waiting for |
+|---|---|
+| **macOS and Windows posture collectors** (Defender, XProtect/Gatekeeper/SIP, screen lock) | Real Macs and Windows machines (CI runners only for smoke tests) |
+| **Signed native agent, hardware-backed device keys** (TPM / Secure Enclave) | Signing certificates, real devices (see §4) |
+| **osquery integration** | Docker available here: ready when prioritised (lower value for now) |
+| **Browser-only device checks** (extension for unmanaged devices) | A desktop browser to build and test extensions |
+| **Device Bound Session Credentials** (browser sessions bound to a device key) | Broad browser support |
+| **Network mode for legacy apps** (WireGuard-style access to a network segment) | Docker with WireGuard available here: ready when prioritised; large and pulls toward a VPN, so only on customer demand |
+| **Browser-based RDP** (SSH and database consoles moved back to TASKS.md) | An `xrdp` container works for a demo; Windows RDP hosts for real validation |
+| **Quantum-safe encryption** (hybrid post-quantum key exchange for TLS and tunnels) | Default support in Node and browsers |
+| **Mobile devices** | See §4 |
+
+### Buildable here, but lower value for now
+Kept out of the near-term list so it stays focused; revisit when a customer asks.
+- **mTLS-bound agent tokens (RFC 8705)**: DPoP covers the same threat with simpler deployment.
+- **Data-loss controls in the proxy**: download limits by type or size, watermarking, no copy/paste or printing in restricted mode.
+- **Sign-in for legacy apps with their own login form** (DNB fills in a stored credential).
+- **Finding internal apps** (connectors suggest reachable services as apps).
+- **Automatic access from HR attributes** (birthright rules; immediate session end on deprovisioning).
+- **Configuration as code** (Terraform provider, "policies in git" with dry-run in CI).
+- **Self-service privacy tools** (retention UI, full export, delete an organization); self-hosted customers already own the database.
+- **Legal hold for audit data.**
+- **Identity-header verification libraries** (Node, Python, Go, Java, .NET; one example verifier exists).
+- **Translations and accessibility statement** (WCAG 2.2).
+- **License keys** (only if DNB is licensed per user or organization).
+- **Release notes and security advisories** as a process (see §3).
