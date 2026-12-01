@@ -376,7 +376,7 @@ export default function PolicyBuilderPage() {
                     {c.timeWindow && (
                       <FieldGroup legend="Allowed time window" error={err('conditions.timeWindow')} className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
                         <div className="flex flex-wrap gap-3">
-                          {DAYS.map((dname, i) => <Checkbox key={dname} label={dname} checked={c.timeWindow!.days.includes(i)} onChange={(v) => cond({ timeWindow: { ...c.timeWindow!, days: v ? [...c.timeWindow!.days, i].sort() : c.timeWindow!.days.filter((x) => x !== i) } })} />)}
+                          {DAYS.map((dname, i) => <Checkbox key={dname} label={dname} checked={c.timeWindow!.days.includes(i)} onChange={(v) => cond({ timeWindow: { ...c.timeWindow!, days: v ? [...c.timeWindow!.days, i].sort((a, b) => a - b) : c.timeWindow!.days.filter((x) => x !== i) } })} />)}
                         </div>
                         <div className="grid gap-3 sm:grid-cols-3">
                           <Field label="From hour"><Input type="number" min={0} max={23} value={c.timeWindow.startHour} step={1} onChange={(e) => cond({ timeWindow: { ...c.timeWindow!, startHour: Math.min(23, Math.max(0, Math.trunc(Number(e.target.value) || 0))) } })} /></Field>

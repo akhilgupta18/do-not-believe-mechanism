@@ -83,6 +83,11 @@ describe('SCIM 2.0 provisioning', () => {
     expect((await scim('GET', `/Users?filter=${encodeURIComponent('userName co "a"')}`)).body.scimType).toBe('invalidFilter');
     expect((await scim('PATCH', `/Users/${uid}`, { Operations: [{ op: 'move' }] })).body.scimType).toBe('invalidSyntax');
     expect((await scim('POST', '/Users', { userName: 'not-an-email' })).body.scimType).toBe('invalidValue');
+    // A huge userName is rejected by length before the email regex can backtrack on it.
+    const t0 = performance.now();
+    const big = await scim('POST', '/Users', { userName: 'a@' + '.'.repeat(400_000) + '@' });
+    expect(big.status).toBe(400); expect(big.body.scimType).toBe('invalidValue');
+    expect(performance.now() - t0).toBeLessThan(2000);
   });
 
   it('paginates', async () => {

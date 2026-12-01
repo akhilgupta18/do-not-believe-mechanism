@@ -80,6 +80,13 @@ describe('CIDR', () => {
     expect(ipInCidr('10.1.2.3', '10.0.0.0/8')).toBe(true);
     expect(ipInCidr('11.1.2.3', '10.0.0.0/8')).toBe(false);
     expect(ipInCidr('::ffff:10.1.2.3', '10.0.0.0/8')).toBe(true);
+    expect(ipInCidr('[2001:db8::1]', '2001:db8::/32')).toBe(true);
+    // Oversized input (e.g. a forged X-Forwarded-For) is rejected up front, not run through the regexes.
+    const t0 = performance.now();
+    expect(ipInCidr('1'.repeat(16_000) + 'x', '10.0.0.0/8')).toBe(false);
+    expect(ipInCidr(':' + '1'.repeat(16_000) + '.1.1.1', '::/0')).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(ipInCidr('::ffff:10.1.2.3', '10.0.0.0/8')).toBe(true);
     expect(ipInCidr('2001:db8::1', '2001:db8::/32')).toBe(true);
     expect(ipInCidr('2001:db9::1', '2001:db8::/32')).toBe(false);
     expect(ipInCidr('192.168.1.1', '192.168.1.1')).toBe(true);

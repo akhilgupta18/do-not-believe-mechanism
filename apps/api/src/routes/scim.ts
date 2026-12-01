@@ -135,7 +135,7 @@ export default async function scimRoutes(app: FastifyInstance) {
       const display = noCtl(String(body.displayName ?? body.name?.formatted ?? [given, family].filter(Boolean).join(' ') ?? '').trim()) || email;
       return { email, display, active: body.active === undefined ? true : bool(body.active), externalId: body.externalId ? String(body.externalId).slice(0, 200) : null };
     };
-    const assertEmail = (email: string) => { if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new ScimError(400, 'userName must be an email address.', 'invalidValue'); };
+    const assertEmail = (email: string) => { if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ScimError(400, 'userName must be an email address.', 'invalidValue'); };
 
     const setActive = async (c: ScimCtx, req: FastifyRequest, u: UserRow, active: boolean) => {
       if ((u.status === 'active') === active) return;

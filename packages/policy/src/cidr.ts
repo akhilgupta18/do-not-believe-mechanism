@@ -8,7 +8,7 @@ function v4(ip: string): bigint | null {
 }
 function v6(ip: string): bigint | null {
   let s = ip.toLowerCase().replace(/^\[|\]$/g, '');
-  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  const tail = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(s);
   if (tail) { const n = v4(tail[1]!); if (n === null) return null; s = s.slice(0, -tail[1]!.length) + ((n >> 16n) & 0xffffn).toString(16) + ':' + (n & 0xffffn).toString(16); }
   const halves = s.split('::');
   if (halves.length > 2) return null;
@@ -20,6 +20,7 @@ function v6(ip: string): bigint | null {
   return groups.reduce((acc, g) => (acc << 16n) + BigInt(parseInt(g, 16)), 0n);
 }
 function parse(ip: string): { n: bigint; bits: number } | null {
+  if (ip.length > 47) return null; // longest valid form: [xxxx:…:255.255.255.255]; also bounds the regexes on header-derived input
   const a = v4(ip); if (a !== null) return { n: a, bits: 32 };
   const b = v6(ip); if (b === null) return null;
   // IPv4-mapped IPv6 (::ffff:a.b.c.d) compares as IPv4.

@@ -112,7 +112,7 @@ function decision(outcome: DecisionOutcome, code: ReasonCode, reasons: string[],
 
 export function evaluateAgent(policies: Policy[], ctx: AgentContext): Decision {
   const start = performance.now(); const now = ctx.now ?? new Date();
-  const pre = (code: ReasonCode, msg: string, rem: string[] = []) => decision(code === 'CONNECTOR_UNAVAILABLE' ? 'DENY' : 'DENY', code, [msg], rem, [], null, start, now);
+  const pre = (code: ReasonCode, msg: string, rem: string[] = []) => decision('DENY', code, [msg], rem, [], null, start, now);
   if (ctx.tenantAgentsSuspended) return pre('AGENTS_SUSPENDED', 'All agent access is suspended for this organization (kill switch).', ['A security admin can lift the kill switch.']);
   if (ctx.agent.disabled) return pre('AGENT_DISABLED', `The agent "${ctx.agent.name}" is disabled.`, ['A security admin can re-enable it.']);
   if (!ctx.application.published) return pre('APP_NOT_PUBLISHED', `${ctx.application.name} is not published.`);
