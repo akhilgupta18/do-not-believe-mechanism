@@ -1,4 +1,6 @@
 FROM node:26-alpine
+# Pick up Alpine security fixes released after the node base image was built.
+RUN apk upgrade --no-cache
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/connector/package.json apps/connector/

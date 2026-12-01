@@ -18,6 +18,8 @@ FROM deps AS proddeps
 RUN npm ci --omit=dev --no-fund --no-audit
 
 FROM node:26-alpine
+# Pick up Alpine security fixes released after the node base image was built.
+RUN apk upgrade --no-cache
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 DNB_WEB_DIST=/app/apps/web/dist
 WORKDIR /app
 COPY --from=proddeps /app/node_modules ./node_modules
