@@ -5,5 +5,7 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 60000,
     pool: 'forks',
+    // `vitest run --coverage` (CI) writes coverage/lcov.info for SonarQube.
+    coverage: { provider: 'v8', reporter: ['lcov', 'text-summary'], include: ['apps/*/src/**/*.ts', 'packages/*/src/**/*.ts'], exclude: ['apps/web/**', '**/*.test.ts'] },
   },
 });

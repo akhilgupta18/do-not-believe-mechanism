@@ -22,5 +22,7 @@ export default defineConfig({
     setupFiles: ['src/test/setup.ts'],
     css: false,
     restoreMocks: true,
+    // `vitest run --coverage` (CI) writes apps/web/coverage/lcov.info for SonarQube.
+    coverage: { provider: 'v8', reporter: [['lcov', { projectRoot: '../..' }], 'text-summary'], include: ['src/**/*.{ts,tsx}'], exclude: ['src/**/*.test.tsx', 'src/test/**'] },
   },
 });
