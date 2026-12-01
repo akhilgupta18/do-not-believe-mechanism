@@ -9,3 +9,7 @@ coverage/
 .data-e2e/
 test-results/
 playwright-report/
+
+# SonarQube local check (scripts/sonar-check.sh): scanner work dir and the token file
+.scannerwork/
+.sonar-token

@@ -3,7 +3,7 @@
 NODE_BIN ?= $(HOME)/.local/node/bin
 export PATH := $(NODE_BIN):$(PATH)
 
-.PHONY: help install dev api web connector test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps
+.PHONY: help install dev api web connector test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps backup-drill sonar
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -54,6 +54,9 @@ docker-up: ## Full stack in containers (Postgres + API + web + connector simulat
 
 docker-down:
 	docker compose down -v
+
+sonar: ## SonarQube check of your unpushed + uncommitted changes before committing (same rules and gate as CI; needs SONAR_TOKEN or .sonar-token)
+	scripts/sonar-check.sh
 
 backup-drill: ## Backup and restore drill in Docker: back up, destroy the database, restore from S3, sign in
 	docker build -q -f infra/docker/api.Dockerfile -t dnb-api:local .

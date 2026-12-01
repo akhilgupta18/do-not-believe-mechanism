@@ -56,7 +56,7 @@ api() {
       .then(async (r) => { process.stdout.write(r.status + " " + await r.text()); });' "$1" "$2" "${3:-}"
 }
 backup_tool() { # extra docker args..., -- tool args...
-  local args=(); while [ "$1" != -- ]; do args+=("$1"); shift; done; shift
+  local args=(); while [[ "$1" != -- ]]; do args+=("$1"); shift; done; shift
   # Read-only root filesystem and scratch space on the backup volume, exactly as in the Compose stack.
   # Per-step arguments come last: with repeated -e, docker keeps the last value, so a step can override.
   docker run --rm --network "$NET" --read-only --cap-drop ALL --security-opt no-new-privileges:true -e TMPDIR=/backups/.tmp \
@@ -74,7 +74,7 @@ start_api
 
 step "Bootstrap admin accepts the invitation and sets a password"
 TOKEN="$(docker logs "$P-api" 2>&1 | grep -o '"inviteUrl":"[^"]*"' | head -1 | sed -E 's/.*[#=]([A-Za-z0-9_-]{20,})".*/\1/')"
-[ -n "$TOKEN" ] || { docker logs "$P-api" | tail -20; echo "no invite link in the API log"; exit 1; }
+[[ -n "$TOKEN" ]] || { docker logs "$P-api" | tail -20; echo "no invite link in the API log"; exit 1; }
 r="$(api POST /api/auth/accept-invite "{\"token\":\"$TOKEN\",\"password\":\"$PASSWORD\"}")"
 case "$r" in 200*) echo "invitation accepted" ;; *) echo "accept-invite failed: $r"; exit 1 ;; esac
 
@@ -82,16 +82,16 @@ step "Key pair; check; backup to the local volume and the bucket"
 docker run --rm "$BACKUP_IMAGE" keygen > "$KEYDIR/key.txt" 2>/dev/null
 chmod 600 "$KEYDIR/key.txt"     # as an operator would keep it: the restore reads it on stdin, never mounted
 PUBKEY="$(grep -o 'age1[0-9a-z]*' "$KEYDIR/key.txt" | head -1)"
-[ -n "$PUBKEY" ] || { echo "keygen produced no public key"; exit 1; }
+[[ -n "$PUBKEY" ]] || { echo "keygen produced no public key"; exit 1; }
 backup_tool -v "$P-backups:/backups" -- check
 backup_tool -v "$P-backups:/backups" -- backup
 backup_tool -v "$P-backups:/backups" -- list
 echo "the private key never left this script: the backup tool only had the public key"
 runs="$(docker exec "$P-pg" psql -U postgres -d dnb -Atc "SELECT count(*) FROM backup_runs WHERE ok AND size_bytes > 0")"
-[ "$runs" = 1 ] || { echo "expected 1 successful run in backup_runs, found $runs"; exit 1; }
+[[ "$runs" = 1 ]] || { echo "expected 1 successful run in backup_runs, found $runs"; exit 1; }
 echo "recorded in backup_runs (the console and /metrics read this)"
 left="$(docker run --rm -v "$P-backups:/backups" --entrypoint sh "$BACKUP_IMAGE" -c 'find /backups/.tmp -type f 2>/dev/null | wc -l')"
-[ "$left" = 0 ] || { echo "$left scratch file(s) left behind in /backups/.tmp"; exit 1; }
+[[ "$left" = 0 ]] || { echo "$left scratch file(s) left behind in /backups/.tmp"; exit 1; }
 echo "no scratch files left behind"
 
 step "A failed backup is recorded with its reason and leaves nothing behind"
@@ -101,7 +101,7 @@ fi
 err="$(docker exec "$P-pg" psql -U postgres -d dnb -Atc "SELECT error FROM backup_runs WHERE NOT ok ORDER BY id DESC LIMIT 1")"
 case "$err" in *"upload to bucket drill failed"*) echo "recorded: ...${err: -60}" ;; *) echo "unexpected recorded error: $err"; exit 1 ;; esac
 left="$(docker run --rm -v "$P-backups:/backups" --entrypoint sh "$BACKUP_IMAGE" -c 'find /backups/.tmp -type f 2>/dev/null | wc -l')"
-[ "$left" = 0 ] || { echo "$left scratch file(s) (possibly an unencrypted dump) left after a failure"; exit 1; }
+[[ "$left" = 0 ]] || { echo "$left scratch file(s) (possibly an unencrypted dump) left after a failure"; exit 1; }
 echo "no scratch files left behind"
 
 step "Bad retention settings are refused (they must never prune every backup)"
@@ -111,7 +111,7 @@ if backup_tool -v "$P-backups:/backups" -e DNB_BACKUP_KEEP_DAILY=0 -e DNB_BACKUP
 fi
 grep -q "must be at least 1" "$KEYDIR/err" && echo "refused: $(tail -1 "$KEYDIR/err" | cut -c22-)"
 n="$(backup_tool -v "$P-backups:/backups" -- list | grep -c '^local')"
-[ "$n" = "$before" ] || { echo "local backups went from $before to $n"; exit 1; }
+[[ "$n" = "$before" ]] || { echo "local backups went from $before to $n"; exit 1; }
 echo "all $n local backups kept"
 
 step "Scheduled mode backs up at once when the last good backup is over 24 hours old"
@@ -127,7 +127,7 @@ step "Retention: 60 days of daily backups keep 7 daily + 4 weekly"
 kept="$(docker run --rm --entrypoint sh "$BACKUP_IMAGE" -c '
   for i in $(seq 0 59); do date -u -d "@$(( $(date -u -d 2026-12-01 +%s) - i*86400 ))" +dnb-%Y%m%dT023000Z.dump.age; done > /tmp/all
   dnb-backup expired < /tmp/all > /tmp/exp; grep -vxF -f /tmp/exp /tmp/all | cut -c5-12 | tr "\n" " "')"
-[ "$kept" = "20261201 20261130 20261129 20261128 20261127 20261126 20261125 20261122 20261115 " ] || { echo "unexpected retention: $kept"; exit 1; }
+[[ "$kept" = "20261201 20261130 20261129 20261128 20261127 20261126 20261125 20261122 20261115 " ]] || { echo "unexpected retention: $kept"; exit 1; }
 echo "kept: $kept"
 
 step "Wrong key cannot read the backup"
