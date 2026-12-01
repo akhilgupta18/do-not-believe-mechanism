@@ -68,3 +68,19 @@ groups:
         annotations:
           summary: "Audit events are not reaching the SIEM (tamper-evidence gap)"
           runbook: "docs/operations.md#audit-stream-failing"
+      - alert: DNBBackupMissing
+        # Only exported when backup monitoring is on (DNB_BACKUP_MAX_AGE_HOURS); 0 = never succeeded.
+        expr: time() - max(dnb_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful database backup in the last 26 hours"
+          runbook: "docs/operations.md#backup-and-restore"
+      - alert: DNBBackupFailed
+        expr: max(dnb_backup_last_run_ok) == 0 and max(dnb_backup_last_success_timestamp_seconds) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The latest database backup failed (an older backup exists)"
+          runbook: "docs/operations.md#backup-and-restore"

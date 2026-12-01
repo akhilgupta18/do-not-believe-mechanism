@@ -108,11 +108,8 @@ Continue with [Connectors on a Docker host](#connectors-on-a-docker-host) when y
 
 ### A6. Operate the single server
 
-- **Backups** (daily, off-site):
-  - the database: `docker compose exec -T postgres pg_dump -U postgres -Fc dnb > dnb-$(date +%F).dump`;
-  - the `caddy_data` volume (certificates and ACME account);
-  - `DNB_ENCRYPTION_KEY`, stored separately from both.
-- **Upgrade:** take a backup, set `DNB_VERSION` in `.env` to the new release, then `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
+- **Backups:** the `backup` service backs up the database daily, encrypted. Before the first start, run `docker compose run --rm backup keygen`, put the public key in `.env` as `BACKUP_AGE_RECIPIENTS` and store the private key offline. Set `BACKUP_S3_*` for an off-site copy. The console warns when backups stop. Restore with one command: see [Backup and restore](operations.md#backup-and-restore). Also keep a copy of `DNB_ENCRYPTION_KEY`, stored separately from the backups.
+- **Upgrade:** take a backup (`docker compose run --rm backup backup`), set `DNB_VERSION` in `.env` to the new release, then `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
 - **Roll back:** set the previous `DNB_VERSION` and run `docker compose up -d`. If a migration must be undone, restore the pre-upgrade dump.
 - **Logs:** `docker compose logs -f api` (structured JSON lines).
 - **Metrics:** set `DNB_METRICS_TOKEN`, then scrape `https://access.example.com/metrics` with that bearer token.

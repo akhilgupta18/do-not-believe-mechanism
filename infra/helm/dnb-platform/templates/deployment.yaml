@@ -29,6 +29,9 @@ spec:
             - { name: DNB_GEO_HEADER, value: {{ .Values.geoHeader | quote }} }
             {{- end }}
             - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
+            {{- if .Values.backup.enabled }}
+            - { name: DNB_BACKUP_MAX_AGE_HOURS, value: {{ .Values.backup.maxAgeHours | quote }} }
+            {{- end }}
             {{- if .Values.deviceMtls.enabled }}
             # ingress-nginx forwards the (URL-encoded) client certificate in this header and overwrites any client-supplied value.
             - { name: DNB_CLIENT_CERT_HEADER, value: "ssl-client-cert" }

@@ -176,7 +176,7 @@ Self-hosted installs usually serve one organization (created on first start from
 
 - **Partitions.** Created automatically ahead of time. Run `npm run audit -- partitions` from a monthly cron for safety. Events that land in the default partition are still safe, but can't be retained by month.
 - **Retention**, as the database owner: `npm run audit -- retain --months 13 --archive-dir /secure/archive`. It refuses if a SIEM destination is behind (`--force` to override) or if a chain is broken. Copy the archives to WORM storage (e.g. S3 Object Lock). Prove one later with `npm run audit -- verify-archive <file>`.
-- **Backups.** Use continuous WAL archiving / point-in-time recovery (managed Postgres: enable PITR) for an RPO of minutes; `pg_dump -Fc` is a nightly logical copy. **Never** store `DNB_ENCRYPTION_KEY` (or Vault tokens) with the backups: a backup without the KEK reveals no secrets.
+- **Backups.** Use continuous WAL archiving / point-in-time recovery (managed Postgres: enable PITR) for an RPO of minutes. For a nightly, encrypted, provider-independent copy in an S3-compatible bucket, set `backup.enabled=true` in the Helm chart (a `dnb-backup` CronJob; secret keys listed in `templates/backup-cronjob.yaml`; restore as in [operations.md](operations.md#backup-and-restore)). **Never** store `DNB_ENCRYPTION_KEY` (or Vault tokens) with the backups: a backup without the KEK reveals no secrets.
 - **Drill** (quarterly): `DNB_DR_PG_URL=postgres://…/postgres npm run dr-drill`. Record the timings in your BCP; the last result is in `docs/perf/dr-drill-latest.json`.
 
 ## Browser ↔ device proof (mTLS on app domains)

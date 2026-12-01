@@ -114,7 +114,10 @@ export interface Overview {
   topDenials: { code: string | null; n: number }[];
   recent: { id: string; occurred_at: string; action: string; actor_label: string | null; target_label: string | null; result: string; reason: string | null }[];
   unhealthyApps: { id: string; name: string }[];
+  /** Super admins only, and only when the installation monitors backups (DNB_BACKUP_MAX_AGE_HOURS). */
+  backup?: BackupStatus | null;
 }
+export interface BackupStatus { maxAgeHours: number; lastSuccessAt: string | null; lastRun: { finishedAt: string; ok: boolean; error: string | null } | null; stale: boolean }
 export interface OnboardingStep { key: string; title: string; description: string; href: string; help: string; status: 'todo' | 'complete' | 'skipped'; automatic: boolean }
 export interface Onboarding { steps: OnboardingStep[]; completed: number; total: number; percent: number; nextStep: string | null; organization: { name: string; domain: string | null } | null }
 export interface IdpRow {

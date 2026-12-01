@@ -41,6 +41,8 @@ export interface Config {
   appSessionRatePerMinute: number;
   /** Unauthenticated sign-in endpoints, per source IP (an office or VPN shares one address). */
   signInIpPerMinute: number;
+  /** Warn (console, /metrics) when the last successful backup is older than this; 0 = backups not monitored. */
+  backupMaxAgeHours: number;
   /** Password sign-in attempts per (source IP, account): the brute-force budget. Lockout still applies. */
   signInAccountPerMinute: number;
   /** Sign-in discovery lookups that find NO organization, per source IP (anti-enumeration). */
@@ -154,6 +156,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     rateLimitPerMinute: envNumber('DNB_RATE_LIMIT_PER_MINUTE', (env === 'test' ? 10_000 : 6000)),
     sessionRatePerMinute: envNumber('DNB_SESSION_RATE_PER_MINUTE', 1200),
     appSessionRatePerMinute: envNumber('DNB_APP_SESSION_RATE_PER_MINUTE', 6000),
+    backupMaxAgeHours: envNumber('DNB_BACKUP_MAX_AGE_HOURS', 0, { min: 0 }),
     signInIpPerMinute: envNumber('DNB_SIGNIN_IP_PER_MINUTE', (env === 'test' ? 10_000 : 300)),
     signInAccountPerMinute: envNumber('DNB_SIGNIN_ACCOUNT_PER_MINUTE', (env === 'test' ? 1000 : 10)),
     signInDiscoveryMissesPerMinute: envNumber('DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE', (env === 'test' ? 1000 : 30)),

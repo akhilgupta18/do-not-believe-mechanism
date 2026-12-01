@@ -12,6 +12,7 @@ import { canonical } from '../lib/audit.ts';
 import { asSystem, dbScope } from '../db/scope.ts';
 import { aliasFromHost } from '../config.ts';
 import { recomputeAllPostures } from '../services/posture.ts';
+import { backupStatus, updateBackupMetrics } from '../services/backups.ts';
 
 /** Sessions, audit, risk signals, settings, overview dashboard, health/metrics/docs. */
 export default async function opsRoutes(app: FastifyInstance) {
@@ -37,6 +38,7 @@ export default async function opsRoutes(app: FastifyInstance) {
     // refused even if TRUST_PROXY is misconfigured and req.ip is the ingress's private address.
     const allowed = token ? safeEqual(auth, `Bearer ${token}`) : (req.headers['x-forwarded-for'] === undefined && isInternalSource(req.ip));
     if (!allowed) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
+    await updateBackupMetrics(db, metrics, config.backupMaxAgeHours).catch((e) => req.log.warn({ err: e }, 'backup status unavailable'));
     reply.type(metrics.registry.contentType);
     return metrics.registry.metrics();
   });
@@ -232,6 +234,8 @@ export default async function opsRoutes(app: FastifyInstance) {
       connectors: Object.fromEntries(connectors.map((c) => [c.status, c.n])),
       devices: Object.fromEntries(devices.map((d) => [d.posture_status, d.n])),
       decisions, topDenials, recent, unhealthyApps,
+      // Installation-wide, so only for super admins (in a self-hosted install: the operators).
+      backup: a.roles.includes('super_admin') ? await backupStatus(db, config.backupMaxAgeHours) : null,
     };
   });
 }

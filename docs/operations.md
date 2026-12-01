@@ -100,9 +100,28 @@ Audit log → **Verify integrity**. If `ok=false`, the response names the first 
 ## Backup and restore
 State lives entirely in PostgreSQL, plus secrets in your secret manager.
 
-- **Backups:** managed Postgres with PITR (7–35 days), or `pg_dump -Fc "$DATABASE_URL" > dnb-$(date +%F).dump` daily, encrypted, stored off-site. Also stream the audit log to a SIEM: **Audit log → Stream to your SIEM** (JSON, NDJSON or Splunk HEC; HMAC-signed with `X-DNB-Signature = v1=HMAC_SHA256(secret, "<X-DNB-Timestamp>.<body>")`; ordered and at-least-once, so deduplicate on `id` or `seq`). Hourly `audit.anchor` events let you later run **Verify against an anchor from your SIEM**.
+### Built-in backups (`dnb-backup`)
+The single-server stack runs a `backup` service (Helm: `backup.enabled`, a CronJob). Every day at `BACKUP_SCHEDULE_UTC` (and at start-up when the last good backup is over 24 hours old) it takes a `pg_dump -Fc`, checks that the archive is readable, encrypts it with [age](https://age-encryption.org) and writes it to the `backups` volume and, if configured, an S3-compatible bucket. It keeps the newest backup of each of the last 7 days plus one per week for 4 weeks (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`).
+
+- **Encryption:** backups are encrypted to an age **public** key. The server can write backups but cannot read them, so a stolen server or bucket does not expose the database. The **private** key is needed only to restore: keep it offline (password manager, safe), never on the server. Losing it makes every backup unreadable.
+- **Set up:** `docker compose run --rm backup keygen` prints a key pair (generated in memory; nothing is written to the server). Put the public key in `.env` as `BACKUP_AGE_RECIPIENTS` (several keys, comma separated, let more than one person restore), store the private key, then `docker compose up -d`. Check with `docker compose run --rm backup check`, and take a first backup with `docker compose run --rm backup backup`.
+- **Off-site:** set `BACKUP_S3_BUCKET` (plus `BACKUP_S3_ENDPOINT` for anything but AWS) and an access key that can only write and delete in that bucket. Without a bucket, the backups are on the same disk as the database: copy the `backups` volume elsewhere.
+- **Monitoring:** each run is recorded. The console overview warns super admins when no backup has succeeded in `BACKUP_MAX_AGE_HOURS` (default 26) or the last one failed. `/metrics` exports `dnb_backup_last_success_timestamp_seconds` and `dnb_backup_last_run_ok`, and the alerts `DNBBackupMissing` and `DNBBackupFailed` are in `infra/observability/prometheus-alerts.yaml`. When a backup fails, `docker compose logs backup` says why.
+- **List:** `docker compose run --rm backup list`.
+- **What is not in the backup:** `DNB_ENCRYPTION_KEY` (keep a copy, separately) and, on the single server, the `caddy_data` volume (certificates are re-issued automatically if lost).
+
+**Restore (single server):**
+1. `docker compose stop api`. The restore refuses while the API is connected.
+2. `docker compose run --rm -T backup restore latest --yes < private-key.txt` (the key is piped in, never copied onto the server). You can name a backup from `list` instead of `latest`. If the server was rebuilt, `latest` also finds backups that exist only in the bucket. The restore decrypts the backup, checks it, then replaces the `dnb` database. Roles are recreated if the PostgreSQL server is new.
+3. `docker compose start api` with the same `DNB_ENCRYPTION_KEY`. Migrations newer than the backup apply automatically.
+4. Sign in, then **Audit log → Verify integrity**.
+
+`make backup-drill` (and CI, on every change) runs the whole thing: back up to a bucket, destroy the database and the local copy, restore onto a new PostgreSQL, sign in with the old password.
+
+### Other setups
+- **Backups:** managed Postgres with PITR (7–35 days) is the primary recovery path on Kubernetes or in the cloud; `dnb-backup` adds portable, provider-independent copies. Otherwise `pg_dump -Fc` daily, encrypted, stored off-site. Also stream the audit log to a SIEM: **Audit log → Stream to your SIEM** (JSON, NDJSON or Splunk HEC; HMAC-signed with `X-DNB-Signature = v1=HMAC_SHA256(secret, "<X-DNB-Timestamp>.<body>")`; ordered and at-least-once, so deduplicate on `id` or `seq`). Hourly `audit.anchor` events let you later run **Verify against an anchor from your SIEM**.
 - **Keys:** back up `DNB_ENCRYPTION_KEY` separately from database backups. Without it, IdP client secrets, TOTP seeds and app signing secrets cannot be decrypted. Users would then need to re-enroll MFA and admins would need to re-enter IdP secrets.
-- **Restore:**
+- **Restore (manual `pg_dump` files):**
   1. Provision Postgres and run `pg_restore -d "$DATABASE_URL" --clean --if-exists dnb-YYYY-MM-DD.dump`.
   2. Start the API with the same `DNB_ENCRYPTION_KEY`. Migrations newer than the backup apply automatically.
   3. Call `GET /api/audit/verify` and record the result.

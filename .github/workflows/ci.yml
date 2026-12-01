@@ -74,11 +74,16 @@ jobs:
         run: |
           docker build -f infra/docker/api.Dockerfile -t dnb-api:ci .
           docker build -f infra/docker/connector.Dockerfile -t dnb-connector:ci .
+          docker build -f infra/docker/backup.Dockerfile -t dnb-backup:ci .
       - name: Scan images (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
         with: { image-ref: "dnb-api:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
         with: { image-ref: "dnb-connector:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "dnb-backup:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - name: Backup and restore drill (back up, destroy the database, restore from S3, sign in)
+        run: DNB_API_IMAGE=dnb-api:ci DNB_BACKUP_IMAGE=dnb-backup:ci scripts/backup-drill.sh
       - name: YAML manifests and alert rules parse
         run: |
           python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in glob.glob('infra/kubernetes/*.yaml') + glob.glob('infra/observability/*.yaml') + ['docker-compose.yml', 'infra/single-server/docker-compose.yml', 'infra/connector-docker/docker-compose.yml']]"

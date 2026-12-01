@@ -38,9 +38,39 @@ services:
       DNB_BOOTSTRAP_ORG_NAME: "${ORG_NAME:-My organization}"
       DNB_METRICS_TOKEN: "${DNB_METRICS_TOKEN:-}"
       DNB_PLATFORM_TOKEN: "${DNB_PLATFORM_TOKEN:-}"     # operator API (recovery, tenants); unset = disabled
+      DNB_BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-26}" # console warning + metric when the last good backup is older; 0 = off
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     read_only: true
     tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [backend]
+
+  # Encrypted daily database backups (docs/operations.md#backup-and-restore). Holds only the age PUBLIC key:
+  # it can write backups but not read them. Restore (the private key is piped in, never stored here):
+  #   docker compose stop api && docker compose run --rm -T backup restore latest --yes < private-key.txt
+  backup:
+    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.0}"
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      DNB_BACKUP_AGE_RECIPIENTS: "${BACKUP_AGE_RECIPIENTS:-}"
+      DNB_BACKUP_SCHEDULE_UTC: "${BACKUP_SCHEDULE_UTC:-02:30}"
+      DNB_BACKUP_KEEP_DAILY: "${BACKUP_KEEP_DAILY:-7}"
+      DNB_BACKUP_KEEP_WEEKLY: "${BACKUP_KEEP_WEEKLY:-4}"
+      DNB_BACKUP_S3_BUCKET: "${BACKUP_S3_BUCKET:-}"
+      DNB_BACKUP_S3_PREFIX: "${BACKUP_S3_PREFIX:-dnb}"
+      DNB_BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      DNB_BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      AWS_ACCESS_KEY_ID: "${BACKUP_S3_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${BACKUP_S3_SECRET_ACCESS_KEY:-}"
+      TMPDIR: /backups/.tmp             # dump scratch space on disk, not in memory
+    volumes:
+      - backups:/backups                # local copies; also copy them off this server (or set BACKUP_S3_*)
+    read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     networks: [backend]
@@ -58,5 +88,5 @@ services:
       - caddy_config:/config
     networks: [backend]
 
-volumes: { pgdata: {}, caddy_data: {}, caddy_config: {} }
+volumes: { pgdata: {}, backups: {}, caddy_data: {}, caddy_config: {} }
 networks: { backend: {} }

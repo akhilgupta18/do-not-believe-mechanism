@@ -21,3 +21,16 @@ ingress:
 deviceMtls: { enabled: false, caSecret: dnb-device-cas }
 # Restrict who can reach the API pods (recommended; set the namespaces of your ingress controller and monitoring).
 networkPolicy: { enabled: true, ingressNamespace: ingress-nginx, monitoringNamespace: monitoring }
+# Encrypted daily backups to an S3-compatible bucket (CronJob). With managed PostgreSQL, also turn on its
+# point-in-time recovery: that is the primary recovery path; these are portable, provider-independent copies.
+backup:
+  enabled: false
+  image: { repository: ghcr.io/akhilgupta18/dnb-backup, tag: "" }
+  schedule: "30 2 * * *"         # UTC
+  keepDaily: 7
+  keepWeekly: 4
+  maxAgeHours: 26                # console warning + metric when the last good backup is older
+  existingSecret: dnb-backup     # see templates/backup-cronjob.yaml for the keys
+  timeoutSeconds: 3600
+  workSize: 4Gi                  # scratch space for one dump (size it to ~2x the compressed database)
+  resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 512Mi, ephemeral-storage: 4Gi } }

@@ -86,7 +86,7 @@ Deployment model: self-hosted by each customer first (decision 2026-11-27, see [
 In order: earlier items are prerequisites or the biggest risks.
 
 **Phase 1: safe to run (before the first customer)**
-1. ⬜ **Built-in backups and restore**: scheduled, encrypted database backups to a local disk or S3-compatible storage, an alert when a backup fails, and a one-command restore tested in CI. *Demo:* the single-server stack backing up to MinIO; wipe the database, restore, sign in.
+1. ✅ **Built-in backups and restore**: scheduled, encrypted database backups to a local disk or S3-compatible storage, an alert when a backup fails, and a one-command restore tested in CI. *Demo:* the single-server stack backing up to MinIO; wipe the database, restore, sign in.
 2. ⬜ **Break-glass access and an outage plan**:
    - identity provider down: sealed emergency admin accounts that work without SSO, with a loud alert and an audit event on every use;
    - DNB down: a recovery runbook, and an optional per-app *emergency mode* an admin enables in advance for critical apps (audited, expires automatically).

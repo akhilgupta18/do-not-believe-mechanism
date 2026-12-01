@@ -55,5 +55,10 @@ docker-up: ## Full stack in containers (Postgres + API + web + connector simulat
 docker-down:
 	docker compose down -v
 
+backup-drill: ## Backup and restore drill in Docker: back up, destroy the database, restore from S3, sign in
+	docker build -q -f infra/docker/api.Dockerfile -t dnb-api:local .
+	docker build -q -f infra/docker/backup.Dockerfile -t dnb-backup:local .
+	scripts/backup-drill.sh
+
 audit-deps: ## Dependency vulnerability scan
 	npm audit --omit=dev

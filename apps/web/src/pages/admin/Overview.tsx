@@ -4,7 +4,7 @@ import { useApiQuery, useDocumentTitle } from '../../lib/hooks';
 import { useSession } from '../../lib/session';
 import { auditActionLabel, CONNECTOR_STATUS_LABEL, GLOSSARY, POSTURE_LABEL, reasonLabel } from '../../lib/labels';
 import { formatHour, timeAgo } from '../../lib/format';
-import type { Onboarding, Overview as OverviewData } from '../../lib/types';
+import type { BackupStatus, Onboarding, Overview as OverviewData } from '../../lib/types';
 import { ButtonLink, Card, CardBody, CardHeader, EmptyState, ProgressBar, Skeleton, StatCard, Term } from '../../components/ui';
 import { ErrorBanner, Notice, PageHeader, ResultBadge } from '../../components/common';
 
@@ -101,6 +101,8 @@ export default function Overview() {
         </Card>
       )}
 
+      {d?.backup && <BackupNotice s={d.backup} />}
+
       {d && d.unhealthyApps.length > 0 && (
         <Notice tone="warning" icon={<ShieldAlert className="h-5 w-5" />} title={`${d.unhealthyApps.length} published app${d.unhealthyApps.length === 1 ? ' has' : 's have'} no healthy connector`}>
           <p>Users can't reach these apps until a connector in their group is online:{' '}
@@ -170,5 +172,29 @@ export default function Overview() {
         </Card>
       </div>
     </div>
+  );
+}
+
+/** Shown to super admins when backups are monitored and something is wrong; nothing when they are healthy. */
+export function BackupNotice({ s }: { s: BackupStatus }) {
+  const failed = s.lastRun && !s.lastRun.ok;
+  if (!s.stale && !failed) return null;
+  const help = <p>Check the backup logs (<code>docker compose logs backup</code>, or the <code>dnb-backup</code> CronJob's jobs on Kubernetes) and see “Backup and restore” in docs/operations.md.</p>;
+  if (!s.lastSuccessAt) {
+    return (
+      <Notice tone="danger" icon={<ShieldAlert className="h-5 w-5" />} title="No database backup has completed yet">
+        <p>If this server's disk fails, every user, app, policy and audit record is lost. Set up backups: run <code>docker compose run --rm backup keygen</code>, put the public key in <code>.env</code> as <code>BACKUP_AGE_RECIPIENTS</code> and keep the private key offline.</p>
+        {failed && <p>Last attempt {timeAgo(s.lastRun!.finishedAt)} failed: <code>{s.lastRun!.error}</code></p>}
+        {help}
+      </Notice>
+    );
+  }
+  return (
+    <Notice tone={s.stale ? 'danger' : 'warning'} icon={<ShieldAlert className="h-5 w-5" />}
+      title={s.stale ? `The last successful database backup was ${timeAgo(s.lastSuccessAt)}` : 'The latest database backup failed'}>
+      {failed && <p>Failed {timeAgo(s.lastRun!.finishedAt)}: <code>{s.lastRun!.error}</code></p>}
+      {s.stale && <p>Backups are expected at least every {s.maxAgeHours} hours.</p>}
+      {help}
+    </Notice>
   );
 }

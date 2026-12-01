@@ -18,6 +18,10 @@ export function createMetrics() {
     connectors: new client.Gauge({ name: 'dnb_connectors', help: 'Connectors by status', labelNames: ['status'], registers: [registry] }),
     tunnelRequests: new client.Counter({ name: 'dnb_tunnel_requests_total', help: 'Requests proxied through connectors', labelNames: ['result'], registers: [registry] }),
     auditSinkDeliveries: new client.Counter({ name: 'dnb_audit_sink_deliveries_total', help: 'Audit stream batches delivered to external sinks', labelNames: ['result'], registers: [registry] }),
+    // Not registered up front: an unset gauge still exports 0, which would read as "never backed up" and fire
+    // DNBBackupMissing on installs that don't monitor backups. updateBackupMetrics registers them on first use.
+    backupLastSuccess: new client.Gauge({ name: 'dnb_backup_last_success_timestamp_seconds', help: 'Finish time of the last successful database backup (0 = never); only when backup monitoring is on', registers: [] }),
+    backupLastRunOk: new client.Gauge({ name: 'dnb_backup_last_run_ok', help: '1 if the most recent database backup succeeded, 0 if it failed or none ran', registers: [] }),
     auditEvents: new client.Counter({ name: 'dnb_audit_events_total', help: 'Audit events written', labelNames: ['action', 'result'], registers: [registry] }),
   };
   return m;
