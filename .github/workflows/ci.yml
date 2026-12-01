@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: npm }
-      - run: npm ci
+      - run: npm ci --ignore-scripts   # no dependency lifecycle scripts: only esbuild has one, and its binary ships as an optional dependency
       - run: npx tsc -p tsconfig.check.json --noEmit
       - run: npx vitest run --coverage
       - run: npm test -w @dnb/web -- --coverage
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: npm }
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npx vitest run
         env: { DNB_TEST_PG_URL: "postgres://dnb:dnb-ci-only@127.0.0.1:5432/postgres" }
 
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: npm }
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium   # CI runners have root; locally use `make e2e`
       - run: npx playwright test
       - if: failure()
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: npm }
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: npm audit (production dependencies, high and above)
         run: npm audit --omit=dev --audit-level=high
       - name: Build images

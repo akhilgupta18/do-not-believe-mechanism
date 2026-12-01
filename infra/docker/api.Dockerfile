@@ -7,7 +7,7 @@ COPY packages/policy/package.json packages/policy/
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
 COPY apps/connector/package.json apps/connector/
-RUN npm ci --no-fund --no-audit
+RUN npm ci --ignore-scripts --no-fund --no-audit
 
 FROM deps AS webbuild
 COPY . .
@@ -15,7 +15,7 @@ RUN npm run build -w @dnb/web
 
 # Runtime dependencies only: no test/build tooling (vite, vitest, esbuild...) in the shipped image.
 FROM deps AS proddeps
-RUN npm ci --omit=dev --no-fund --no-audit
+RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit
 
 FROM node:26-alpine
 # Pick up Alpine security fixes released after the node base image was built.

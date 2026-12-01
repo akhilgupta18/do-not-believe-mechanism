@@ -43,7 +43,7 @@ spec:
           envFrom: [{ secretRef: { name: dnb-control-plane } }]   # DATABASE_URL, DNB_ENCRYPTION_KEY, DNB_BOOTSTRAP_ADMIN_EMAIL
           readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
-          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 512Mi } }
+          resources: { requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 128Mi }, limits: { memory: 512Mi, ephemeral-storage: 1Gi } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           volumeMounts: [{ name: tmp, mountPath: /tmp }, { name: data, mountPath: /app/.data }]
       volumes: [{ name: tmp, emptyDir: {} }, { name: data, emptyDir: {} }]

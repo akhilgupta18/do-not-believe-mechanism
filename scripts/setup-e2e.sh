@@ -24,10 +24,10 @@ declare -A PKG=(
 TMP=$(mktemp -d)
 for round in 1 2 3 4; do
   missing=$( { ldd "$CHROME"; for s in "$(dirname "$CHROME")"/*.so; do ldd "$s"; done; } 2>/dev/null | awk '/not found/{print $1}' | sort -u)
-  [ -z "$missing" ] && break
+  [[ -z "$missing" ]] && break
   pkgs=""
   for m in $missing; do
-    if [ -n "${PKG[$m]:-}" ]; then pkgs="$pkgs ${PKG[$m]}"; else echo "No package mapping for $m — add it to scripts/setup-e2e.sh" >&2; exit 1; fi
+    if [[ -n "${PKG[$m]:-}" ]]; then pkgs="$pkgs ${PKG[$m]}"; else echo "No package mapping for $m — add it to scripts/setup-e2e.sh" >&2; exit 1; fi
   done
   (cd "$TMP" && apt-get download $pkgs fontconfig-config fonts-dejavu-core >/dev/null)
   for f in "$TMP"/*.deb; do dpkg -x "$f" "$L"; done

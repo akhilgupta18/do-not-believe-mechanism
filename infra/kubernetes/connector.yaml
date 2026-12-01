@@ -23,7 +23,7 @@ spec:
             - { name: DNB_CONTROL_PLANE_URL, value: "https://access.example.com" }
             - { name: DNB_ENROLLMENT_TOKEN, valueFrom: { secretKeyRef: { name: dnb-connector-enrollment, key: DNB_ENROLLMENT_TOKEN } } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }
+          resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 256Mi, ephemeral-storage: 256Mi } }
           volumeMounts: [{ name: state, mountPath: /var/lib/dnb-connector }]
   volumeClaimTemplates:
     - metadata: { name: state }

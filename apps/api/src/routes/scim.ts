@@ -154,8 +154,8 @@ export default async function scimRoutes(app: FastifyInstance) {
       return { col: allowed[m[1]!.toLowerCase()]!, value: m[2]!.replace(/\\(.)/g, '$1') };
     };
     const paging = (q: Record<string, string>) => {
-      const startIndex = Math.max(1, parseInt(q.startIndex ?? '1', 10) || 1);
-      const count = Math.min(200, Math.max(0, parseInt(q.count ?? '100', 10) || 100));
+      const startIndex = Math.max(1, Number.parseInt(q.startIndex ?? '1', 10) || 1);
+      const count = Math.min(200, Math.max(0, Number.parseInt(q.count ?? '100', 10) || 100));
       return { startIndex, count };
     };
 

@@ -17,7 +17,7 @@ function v6(ip: string): bigint | null {
   const fill = halves.length === 2 ? 8 - head.length - rest.length : 0;
   const groups = [...head, ...Array(Math.max(fill, 0)).fill('0'), ...rest];
   if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
-  return groups.reduce((acc, g) => (acc << 16n) + BigInt(parseInt(g, 16)), 0n);
+  return groups.reduce((acc, g) => (acc << 16n) + BigInt(Number.parseInt(g, 16)), 0n);
 }
 function parse(ip: string): { n: bigint; bits: number } | null {
   if (ip.length > 47) return null; // longest valid form: [xxxx:…:255.255.255.255]; also bounds the regexes on header-derived input

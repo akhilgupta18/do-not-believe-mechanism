@@ -62,8 +62,8 @@ export interface PostureResult {
 
 /** Compare dotted version strings numerically. Returns -1, 0, 1. */
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split(/[.\-]/).map((x) => parseInt(x, 10) || 0);
-  const pb = b.split(/[.\-]/).map((x) => parseInt(x, 10) || 0);
+  const pa = a.split(/[.\-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = b.split(/[.\-]/).map((x) => Number.parseInt(x, 10) || 0);
   const n = Math.max(pa.length, pb.length);
   for (let i = 0; i < n; i++) {
     const d = (pa[i] ?? 0) - (pb[i] ?? 0);

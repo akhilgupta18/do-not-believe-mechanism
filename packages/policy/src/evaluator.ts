@@ -62,7 +62,7 @@ export function localTime(now: Date, timezone: string): { day: number; hour: num
   try {
     const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(now);
     const wd = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
-    const hour = parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10);
+    const hour = Number.parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10);
     return { day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(wd), hour };
   } catch {
     return { day: now.getUTCDay(), hour: now.getUTCHours() };

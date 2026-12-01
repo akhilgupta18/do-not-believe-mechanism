@@ -52,7 +52,7 @@ export function canonicalAgentPath(raw: string): string | null {
   const path = raw.split('?')[0]!;
   if (!path.startsWith('/') || path.includes('\\')) return null;
   const decoded = path.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => {
-    const ch = String.fromCharCode(parseInt(hex, 16));
+    const ch = String.fromCharCode(Number.parseInt(hex, 16));
     return /[A-Za-z0-9\-._~]/.test(ch) ? ch : `%${hex.toUpperCase()}`;
   });
   if (/%2F|%5C|%00/i.test(decoded) || decoded.includes('//')) return null;

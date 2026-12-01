@@ -9,7 +9,7 @@ logLevel: info
 # Name of an existing Secret with DATABASE_URL, DNB_ENCRYPTION_KEY, (first install) DNB_BOOTSTRAP_ADMIN_EMAIL
 # and optionally DNB_METRICS_TOKEN (Prometheus bearer token; without it /metrics answers private source IPs only).
 existingSecret: dnb-control-plane
-resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 512Mi } }
+resources: { requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 128Mi }, limits: { memory: 512Mi, ephemeral-storage: 1Gi } }
 ingress:
   enabled: true
   className: nginx

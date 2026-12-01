@@ -4,4 +4,4 @@ controlPlaneUrl: https://access.example.com
 enrollmentToken: ""        # from the admin console; generate it for the same number of replicas
 replicas: 2                # must not exceed the token's allowed registrations
 stateStorage: 64Mi         # holds the connector credential (0600)
-resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }
+resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 256Mi, ephemeral-storage: 256Mi } }

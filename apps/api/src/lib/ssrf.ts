@@ -29,7 +29,7 @@ export function embeddedIPv4(ip: string): string | null {
   let m = /^(?:0{0,4}:){0,5}(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(v.replace(/^::/, '0::'));
   if (m && (v.startsWith('::') || v.includes('ffff:'))) return m[1]!;
   m = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v);
-  if (m) { const hi = parseInt(m[1]!, 16), lo = parseInt(m[2]!, 16); return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`; }
+  if (m) { const hi = Number.parseInt(m[1]!, 16), lo = Number.parseInt(m[2]!, 16); return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`; }
   return null;
 }
 
