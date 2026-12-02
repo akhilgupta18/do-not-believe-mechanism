@@ -21,7 +21,7 @@
     "@fastify/static": "^10.1.12",
     "@fastify/websocket": "^11.3.7",
     "@node-saml/node-saml": "^5.2.0",
-    "@peculiar/x509": "^1.14.3",
+    "@peculiar/x509": "^3.1.0",
     "@simplewebauthn/server": "^14.1.0",
     "fast-xml-parser": "^5.12.1",
     "fastify": "^5.12.8",

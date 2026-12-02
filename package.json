@@ -28,7 +28,7 @@
     "dr-drill": "node --import tsx tools/dr/drill.ts"
   },
   "devDependencies": {
-    "@peculiar/x509": "^1.14.3",
+    "@peculiar/x509": "^3.1.0",
     "@playwright/test": "^1.65.1",
     "@types/node": "^22.9.0",
     "@types/ws": "^8.18.2",
