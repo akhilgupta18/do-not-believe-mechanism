@@ -30,7 +30,7 @@
   "devDependencies": {
     "@peculiar/x509": "^1.14.3",
     "@playwright/test": "^1.65.1",
-    "@types/node": "^22.9.0",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.19.2",
