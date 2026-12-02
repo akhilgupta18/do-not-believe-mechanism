@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Siren } from 'lucide-react';
 import { http } from '../lib/api';
 import { useApiQuery } from '../lib/hooks';
 import { formatDateTime, timeAgo } from '../lib/format';
@@ -16,11 +16,11 @@ const name = (x: { account: string; label: string | null }) => (x.label ? `${x.l
 
 /**
  * Shown on every admin page: an emergency (break-glass) account is signed in right now, or one was used and
- * still needs new credentials. Loud on purpose: emergency access must never go unnoticed.
+ * still needs new credentials; and which apps are in emergency mode (relaxed device checks). Loud on purpose:
+ * emergency access must never go unnoticed.
  */
 export function EmergencyBanner() {
   const { session, can } = useSession();
-  const toast = useToast();
   const q = useApiQuery<EmergencyStatus>(can('apps:read') ? '/api/emergency-access/status' : null, undefined, { pollMs: 60_000 });
   const { reload } = q;
   useEffect(() => {
@@ -30,10 +30,32 @@ export function EmergencyBanner() {
   }, [reload]);
   const s = q.data;
   if (!s) return null;
-  const isSuper = !!session?.user?.roles.includes('super_admin');
+  const apps = s.emergencyApps ?? [];
+  const accounts = <AccountNotice s={s} isSuper={!!session?.user?.roles.includes('super_admin')} userId={session?.user?.id} reload={q.reload} />;
+  return (
+    <>
+      {accounts}
+      {apps.length > 0 && (
+        <Notice tone="danger" className="mb-6" icon={<Siren className="h-5 w-5" />} title={apps.length === 1 ? 'An app is in emergency mode' : `${apps.length} apps are in emergency mode`}>
+          <p>Device checks for these apps are relaxed to a registered device, and emergency accounts can open them.</p>
+          <ul className="mt-1 space-y-1">
+            {apps.map((x) => (
+              <li key={x.id}>
+                <Link className="link font-medium" to={`/admin/apps/${x.id}`}>{x.name}</Link> until {formatDateTime(x.until)}
+                {x.startedBy ? `, turned on by ${x.startedBy}` : ''}{x.reason ? `: "${x.reason}"` : ''}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+    </>
+  );
+}
 
+function AccountNotice({ s, isSuper, userId, reload }: { s: EmergencyStatus; isSuper: boolean; userId?: string; reload: () => Promise<unknown> }) {
+  const toast = useToast();
   if (s.currentSessionIsEmergency) {
-    const mine = s.activeSessions.find((x) => x.accountId === session?.user?.id);
+    const mine = s.activeSessions.find((x) => x.accountId === userId);
     return (
       <Notice tone="danger" className="mb-6" icon={<ShieldAlert className="h-5 w-5" />} title="You are signed in with an emergency account">
         <p>Everything you do is recorded and every administrator has been alerted.{mine ? ` This session ends at ${formatDateTime(mine.expiresAt)}.` : ''} Once single sign-on works again, sign in normally and reseal this account (Settings → Emergency access).</p>
@@ -48,7 +70,7 @@ export function EmergencyBanner() {
             <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span><strong>{name(x)}</strong> signed in {timeAgo(x.startedAt)}{x.ip ? ` from ${x.ip}` : ''}, until {formatDateTime(x.expiresAt)}.</span>
               {isSuper && <Button size="sm" variant="secondary" onClick={async () => {
-                try { await http.post(`/api/emergency-access/sessions/${x.id}/end`); toast.success('Emergency session ended'); await q.reload(); } catch (e) { toast.error(e); }
+                try { await http.post(`/api/emergency-access/sessions/${x.id}/end`); toast.success('Emergency session ended'); await reload(); } catch (e) { toast.error(e); }
               }}>End it now</Button>}
             </li>
           ))}

@@ -46,6 +46,10 @@ This auto-instruments HTTP, Fastify and pg.
 | `dnb_http_errors_total` | counter | route | 5xx responses |
 | `dnb_audit_events_total` | counter | action, result | Audit throughput |
 | `dnb_audit_sink_deliveries_total` | counter | result | Audit batches delivered to SIEM destinations |
+| `dnb_database_up` | gauge | | 1 if this replica reached PostgreSQL at the last scrape (3 s timeout) |
+| `dnb_break_glass_sign_ins_total` | counter | result | Emergency (break-glass) sign-in attempts |
+| `dnb_emergency_mode_apps` | gauge | | Apps currently in emergency mode |
+| `dnb_emergency_access_total` | counter | via | App access granted under emergency mode (`relaxed_device`, `break_glass`) |
 
 ### Suggested dashboard (Grafana)
 - **Row "Access":**
@@ -73,6 +77,9 @@ Ready-to-load rules live in [`infra/observability/prometheus-alerts.yaml`](../in
 - API 5xx > 2%
 - API p95 > 500 ms
 - posture failures rising
+- API down, database unreachable (see the [outage runbook](#outage-runbook))
+- emergency (break-glass) sign-in, repeated failed emergency sign-ins
+- an app in emergency mode
 
 ## Runbooks
 
@@ -84,7 +91,7 @@ Ready-to-load rules live in [`infra/observability/prometheus-alerts.yaml`](../in
 
 ### Deny spike
 1. Overview → "Top denial reasons".
-2. `DEVICE_POSTURE_FAILED` spike → check the EDR/MDM rollout (e.g. EDR agent update).
+2. `DEVICE_POSTURE_FAILED` spike → check the EDR/MDM rollout (e.g. EDR agent update). If EDR or MDM itself is down, put the critical apps in [emergency mode](#emergency-mode).
 3. `NOT_ENTITLED` spike → recent policy change? Audit log, filter `policy.`, then compare with the impact preview.
 4. `CONNECTOR_UNAVAILABLE` → see "Connector offline".
 
@@ -106,6 +113,109 @@ Sealed emergency admin accounts for when single sign-on is down (identity provid
 - **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys.
 - **After an emergency:** sign in normally and **Reseal** the account (new credentials; the opened envelope stops working). Until then, admins see "needs new credentials". Review the audit log for what the emergency session did.
 - **Test every 90 days:** sign in with each account, check the alert reached you, then reseal it.
+
+## Emergency mode
+For when something access decisions depend on is down, per app, for a few hours at a time:
+
+| What is down | Symptom | What emergency mode changes |
+|---|---|---|
+| EDR, or the device agent's check-ins | `DEVICE_POSTURE_FAILED` spike for people whose devices are fine | Device posture requirements relax to *a device registered with DNB* |
+| MDM | `DEVICE_UNMANAGED` / "requires a managed device" | The managed-device requirement relaxes to *a registered device* |
+| Identity provider | Nobody can sign in | Break-glass sessions (see above) can open the app; they cannot open any other app |
+
+Everything else still applies: sign-in strength (MFA or security key), entitlement (groups and policies), location, time windows and risk. DNB itself being down is not covered here; see the outage runbook.
+
+- **Set up (ahead of time):** on each critical app's page, **Emergency mode → Eligible for emergency mode**. Super admins only, from a normal sign-in with MFA in the last 30 minutes. Only eligible apps can ever be put in emergency mode (the database enforces it too).
+- **Turn on:** app page → **Turn on emergency mode**, with what is down and for how long (30 minutes to 4 hours, the maximum). Security admins and super admins, with a recent MFA sign-in; or an emergency (break-glass) session, when the identity provider is the problem. Turning it on again extends it, up to 4 hours from now.
+- **What you see:** a red banner on every admin page listing the apps, who turned it on, why, and until when; audit events `app.emergency_mode_started` / `extended` / `ended` / `expired`; every access that got in *because of* it (a device that would otherwise fail, or a break-glass session) is audited with `details.emergency` (`relaxed_device` or `break_glass`) and counted in `dnb_emergency_access_total`. The `DNBEmergencyModeOn` alert fires while any app is in emergency mode (`dnb_emergency_mode_apps`).
+- **Ending:** **End now** on the app page, or it ends by itself at its end time (access decisions stop relaxing at that moment; the sweep then records `app.emergency_mode_expired`). Web sessions are re-checked on every request and tunnels at their next re-check, so access that relied on emergency mode stops with it. Removing eligibility also ends it.
+- **Afterwards:** review the audit log for `details.emergency`, and check the devices that got in with relaxed checks once EDR/MDM report again.
+
+## Outage runbook
+DNB is in the path of every app it publishes: browsers and `dnb connect` tunnels reach apps *through* the API and the connectors. When DNB is down, nobody reaches those apps through it, admins included. This section is the plan for that. Print it and keep a copy outside DNB (see [Prepare now](#prepare-now-before-an-outage)).
+
+### First five minutes: what is down?
+From a machine outside the affected network:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://access.example.com/healthz   # the API process (through the proxy)
+curl -sS https://access.example.com/readyz                                     # the API can use the database
+```
+
+| What you see | Most likely | Go to |
+|---|---|---|
+| `healthz` times out, connection refused, or 502/503/504 | Proxy (Caddy / ingress), the API, or the server itself | [A. API or proxy down](#a-api-or-proxy-down) |
+| `healthz` is 200, `readyz` is 503 `not_ready` | PostgreSQL unreachable, or disk full | [B. Database down](#b-database-down) |
+| Both OK; one or more apps show "currently unavailable" | No healthy connector for those apps | [Connector offline](#connector-offline) |
+| Both OK; people are denied with device posture or "managed device" reasons they didn't have yesterday | EDR or MDM down or misreporting | [Emergency mode](#emergency-mode) |
+| Both OK; nobody can sign in, SSO errors | Identity provider down | [Break-glass access](#break-glass-access), then [Emergency mode](#emergency-mode) |
+| Nothing answers, including SSH to the server | Server or its network is gone | [C. Server lost](#c-server-lost) |
+
+Alerts that point here: `DNBApiDown` (expects the API scraped as job `dnb-api`; with pod-annotation discovery, change the job name in the rule), `DNBDatabaseDown` (from `dnb_database_up`), `DNBConnectorGroupDown`, `DNBApiErrors`.
+
+### What stops working, and when
+
+| Failure | Sign-in | Open apps / app pages | Running tunnels (`dnb connect`) |
+|---|---|---|---|
+| API or proxy down | Fails | Fail at once | Drop at once; the client must reconnect later |
+| Database down | Fails | Fail within about 15 s (the authorization cache, `DNB_AUTH_CACHE_SECONDS`) | Close after 3 failed re-checks, about 90 s (`DNB_REVERIFY_SECONDS` × 3) |
+| All connectors of a group down | Works | Those apps fail (`CONNECTOR_UNAVAILABLE`); others work | Those tunnels drop |
+| Identity provider down | Fails for SSO users; break-glass works | Existing sessions keep working until they expire (12 h, `SESSION_TTL_MINUTES`, or 60 min idle) | Keep working |
+| EDR / MDM down | Works | Posture-gated apps deny | Close at the next re-check if posture now fails |
+
+DNB fails closed: when it cannot check, it denies. There is no "open everything" switch, by design.
+
+### A. API or proxy down
+**Single server** (`cd dnb/infra/single-server`):
+1. `docker compose ps`: which of `postgres`, `api`, `caddy` is not running or restarting?
+2. `docker compose logs --tail 100 api` and `... caddy`. Common causes:
+   - **The API exits at start.** The log names the reason: an unreachable database (go to B), a missing or wrong `DNB_ENCRYPTION_KEY` (restore `.env` from your offline copy; a *different* key cannot decrypt stored secrets), or a failed migration after an upgrade (roll back: set the previous `DNB_VERSION` in `.env`, `docker compose up -d`).
+   - **Disk full:** `df -h`, then `docker system prune` (old images) and check `docker compose exec postgres du -sh /var/lib/postgresql/data`.
+   - **Certificates:** Caddy logs `on-demand` or ACME errors. It asks the API before issuing (`/tls/ask`), so if the API is down, *new* app hostnames can't get certificates, but existing ones keep working. Check that ports 80 and 443 are open and DNS still points at the server.
+3. `docker compose up -d` brings stopped services back. `docker compose restart api` if it is up but unresponsive.
+4. Still down after 30 minutes, and the cause is not obvious? Rebuild on a new server from backup ([C](#c-server-lost)) while you keep investigating.
+
+**Kubernetes:**
+1. `kubectl -n do-not-believe get pods,ingress` and `kubectl -n do-not-believe describe pod <api pod>` (CrashLoopBackOff? Pending? OOMKilled?).
+2. `kubectl -n do-not-believe logs deploy/dnb-api --previous` for the reason it exited (same causes as above).
+3. Bad release: `helm -n do-not-believe rollback dnb`. Migrations are additive, so the previous version runs on the newer schema.
+4. Ingress: check the ingress controller's pods and logs, the wildcard certificate secret (`dnb-tls`) expiry, and the load balancer.
+
+### B. Database down
+1. **Single server:** `docker compose logs --tail 100 postgres`. Disk full is the most common cause (`df -h`); free space, then `docker compose restart postgres api`.
+2. **Managed PostgreSQL:** check the provider's status page and the instance's events; trigger a failover to the standby if one exists.
+3. **Data is damaged or gone:** restore the latest backup ([Backup and restore](#backup-and-restore)). With the built-in daily backups you lose up to a day of changes (users, policies, audit events since the last backup); with PITR, minutes. Then run the smoke checks in [deployment.md](deployment.md#post-deploy-smoke-checks).
+
+### C. Server lost
+Rebuild on a new server. It takes about as long as the install plus a restore, so practise it (`make backup-drill` covers the restore part).
+1. New server, Docker, the same `DNB_VERSION`, and `.env` from your offline copy: **the same `DNB_ENCRYPTION_KEY`**, or stored secrets (identity provider credentials, app signing secrets) cannot be decrypted.
+2. `docker compose up -d postgres`, then restore from the bucket: `docker compose run --rm -T backup restore latest --yes < private-key.txt` (`latest` finds backups that exist only in the bucket).
+3. `docker compose up -d`, point DNS (`access.example.com`, `*.apps.example.com`) at the new server, and run the smoke checks.
+4. Connectors reconnect on their own (they retry with backoff); their credentials are in the restored database. Device agents and users need nothing.
+
+### Prepare now (before an outage)
+- **Out-of-band admin access.** Don't put the access path to DNB's own server, its database, or your DNS behind DNB. Keep a separate way in: the cloud provider's console or serial console, AWS SSM / Azure Bastion / GCP IAP, or a small WireGuard VPN with hardware-key MFA. Limit it to two or three people, log it, and test it every quarter.
+- **The same for critical systems.** For each app you would need during a DNB outage (production databases, the hypervisor, the firewall), write down how admins reach it without DNB, and test it.
+- **Keep offline, outside DNB, in two places:** this runbook, `.env` (with `DNB_ENCRYPTION_KEY`), the backup private key, the break-glass envelopes, the DNS registrar and cloud account recovery details, and the names and phone numbers of who decides what.
+- **Monitoring from outside.** Run Prometheus/Alertmanager (or an external uptime check on `/healthz` and `/readyz`) somewhere that doesn't fail together with DNB, and page through a channel that doesn't need DNB.
+- **Test:** quarterly, a restore drill (`make backup-drill`, or a restore into staging) and a 30-minute tabletop walk through A–C.
+
+### High availability
+A single server has no high availability: its recovery time is the time to fix or rebuild it. To remove single points of failure:
+
+| Part | Recommendation |
+|---|---|
+| API | Kubernetes, 2 or more replicas (chart default), spread across nodes or zones; the chart includes a PodDisruptionBudget |
+| Database | Managed PostgreSQL with a standby and automatic failover, plus point-in-time recovery (RPO minutes); keep the built-in encrypted backups as a provider-independent copy |
+| Connectors | 2 or more per group, on different hosts (ideally different hypervisors or zones) |
+| Ingress and DNS | A load balancer across zones; DNS TTL of 5 minutes or less so a rebuild can be pointed at quickly |
+| Monitoring | Outside the cluster that runs DNB |
+
+### After the outage
+1. End any [emergency mode](#emergency-mode) still on, and check its audit trail (`details.emergency`).
+2. Reseal every break-glass account that was used.
+3. Audit log → **Verify integrity**; check that SIEM delivery caught up (Audit page) and backups resumed (`DNBBackupMissing` clears).
+4. Write down what happened, how long each step took, and what to change in this runbook.
 
 ## Backup and restore
 State lives entirely in PostgreSQL, plus secrets in your secret manager.

@@ -29,7 +29,7 @@ const WS_CLOSE = { unauthorized: 4401, denied: 4403, unavailable: 4503, ended: 4
 
 interface TunnelSession {
   id: string; tenant_id: string; user_id: string; user_session_id: string; device_id: string | null; application_id: string;
-  email: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date;
+  email: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date; break_glass: boolean;
 }
 /** Consecutive failed re-checks (database unreachable) tolerated before a tunnel fails closed. */
 export const RECHECK_FAILURES_TOLERATED = 3;
@@ -39,7 +39,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
   const recheckMs = Math.max(1, config.reverifySeconds) * 1000;
 
   const loadSession = (tokenHash: string) => db.one<TunnelSession>(
-    `SELECT s.id, s.tenant_id, s.user_id, s.user_session_id, s.device_id, s.application_id, u.email, us.auth_strength, us.created_at AS us_created,
+    `SELECT s.id, s.tenant_id, s.user_id, s.user_session_id, s.device_id, s.application_id, u.email, us.auth_strength, us.break_glass, us.created_at AS us_created,
             s.expires_at AS s_exp, us.expires_at AS us_exp
        FROM access_sessions s JOIN users u ON u.id = s.user_id JOIN user_sessions us ON us.id = s.user_session_id
        JOIN tenants tn ON tn.id = s.tenant_id AND tn.status = 'active'
@@ -60,7 +60,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     const user = await loadUserFacts(db, s.tenant_id, s.user_id);
     if (!user) return null;
     const device = s.device_id ? (await authCache(db).get(`dev:${s.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [s.device_id]), (v) => v.tenant_id)) ?? null : null;
-    const input = { tenantId: s.tenant_id, user, app: ap, device, authStrength: s.auth_strength as AuthStrength, sessionStartedAt: new Date(s.us_created).toISOString(), ip: req.clientIp, action: 'connect' as const, requestId: req.id };
+    const input = { tenantId: s.tenant_id, user, app: ap, device, authStrength: s.auth_strength as AuthStrength, sessionStartedAt: new Date(s.us_created).toISOString(), ip: req.clientIp, action: 'connect' as const, requestId: req.id, breakGlass: !!s.break_glass };
     return (audited ? await access.decide(input) : await access.evaluateOnly(input)).decision;
   };
 

@@ -89,11 +89,15 @@
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/emergency-access` | `users:read` | Break-glass accounts and active emergency sessions |
-| GET | `/api/emergency-access/status` | `apps:read` | Emergency access banner: active break-glass sessions and accounts to reseal |
+| GET | `/api/emergency-access/status` | `apps:read` | Emergency access banner: active break-glass sessions, accounts to reseal, apps in emergency mode |
 | POST | `/api/emergency-access` | signed in | Create a break-glass account (credentials are returned once) |
 | POST | `/api/emergency-access/:id/reseal` | signed in | Reseal a break-glass account: new credentials (returned once); its sessions end |
 | DELETE | `/api/emergency-access/:id` | signed in | Delete a break-glass account; its sessions end |
 | POST | `/api/emergency-access/sessions/:id/end` | signed in | End an active emergency session now |
+| GET | `/api/apps/:id/emergency` | `apps:read` | Emergency mode of an application |
+| PUT | `/api/apps/:id/emergency/eligible` | `settings:write` | Mark an application eligible (or not) for emergency mode |
+| POST | `/api/apps/:id/emergency` | `policies:write` | Turn on (or extend) emergency mode: relaxed device checks, break-glass sessions allowed; ends by itself |
+| DELETE | `/api/apps/:id/emergency` | `policies:write` | End emergency mode now |
 
 ### Groups
 

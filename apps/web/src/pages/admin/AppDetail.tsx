@@ -10,6 +10,7 @@ import { formatDateTime, timeAgo } from '../../lib/format';
 import type { AppAccess, AppDetail, AuditEvent } from '../../lib/types';
 import { Badge, Button, ButtonLink, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Modal, SecretField, Skeleton, SkeletonRows, TabPanel, Tabs, Table, TBody, TD, TH, THead, TR, Term, useToast } from '../../components/ui';
 import { EditAppModal } from '../../components/EditAppModal';
+import { EmergencyModeCard } from '../../components/EmergencyModeCard';
 import { AppHealthBadge, AppStatusBadge, ConnectorStatusBadge, ErrorBanner, KeyValue, Notice, PageHeader, ResultBadge, SensitivityBadge } from '../../components/common';
 
 export default function AppDetailPage() {
@@ -116,6 +117,7 @@ export default function AppDetailPage() {
               </ul>
             )}
           </Card>
+          {a.status === 'published' && canAny('settings:write', 'policies:write') && <EmergencyModeCard appId={a.id} appName={a.name} />}
           {edit && (
             <Card className="lg:col-span-3">
               <CardHeader title="Danger zone" description="Sensitive operations for this application." />

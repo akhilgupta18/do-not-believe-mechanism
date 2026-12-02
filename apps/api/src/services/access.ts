@@ -9,6 +9,8 @@ import { getSettings } from './tenant.ts';
 export interface DecideInput {
   tenantId: string; user: UserFacts; app: AppFacts; device: DeviceRow | null | undefined; authStrength: AuthStrength;
   sessionStartedAt: string; ip: string; country?: string; action?: AccessAction; requestId?: string;
+  /** The session was opened with a break-glass account (reaches only apps in emergency mode). */
+  breakGlass?: boolean;
   /** Simulation inputs never write sessions; they are audited as policy.simulated by the caller. */
   policies?: Policy[]; riskOverride?: number;
 }
@@ -37,6 +39,7 @@ export class AccessService {
     const granted = d.outcome === 'ALLOW' || d.outcome === 'ALLOW_READ_ONLY' || d.outcome === 'BROWSER_ISOLATION';
     this.metrics.accessRequests.inc({ outcome: d.outcome, sensitivity: i.app.sensitivity });
     if (!granted) this.metrics.accessDenies.inc({ code: d.code });
+    if (granted && d.emergency) this.metrics.emergencyAccess.inc({ via: d.emergency });
     await this.audit.record({
       tenantId: i.tenantId,
       actor: { type: 'user', id: i.user.id, label: i.user.email },
@@ -45,7 +48,7 @@ export class AccessService {
       result: granted ? 'success' : 'denied',
       sourceIp: i.ip, deviceId: i.device?.id ?? null, requestId: i.requestId,
       reason: explain(d),
-      details: { outcome: d.outcome, code: d.code, policyId: d.matchedPolicyId, action: i.action ?? 'connect', monitor: d.monitor, durationMs: d.durationMs, obligations: d.obligations },
+      details: { outcome: d.outcome, code: d.code, policyId: d.matchedPolicyId, action: i.action ?? 'connect', monitor: d.monitor, durationMs: d.durationMs, obligations: d.obligations, ...(d.emergency ? { emergency: d.emergency } : {}), ...(i.breakGlass ? { breakGlass: true } : {}) },
       riskContext: { riskScore: r.riskScore, authStrength: i.authStrength, devicePosture: i.device?.posture_status ?? 'unregistered', country: i.country ?? null, sensitivity: i.app.sensitivity },
     });
     for (const m of d.monitor) {

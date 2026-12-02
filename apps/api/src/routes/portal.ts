@@ -129,7 +129,7 @@ export default async function portalRoutes(app: FastifyInstance) {
     const user = await loadUserFacts(db, a.tenantId, a.userId);
     if (!user) throw new AppError('UNAUTHENTICATED', 'Please sign in again.');
     const device = deviceOverride !== undefined ? deviceOverride : await currentDevice(d, req, a.userId);
-    const input = { tenantId: a.tenantId, user, app: appRow, device, authStrength: a.authStrength, sessionStartedAt: a.sessionCreatedAt, ip: req.clientIp, country: country(d, req), action, requestId: req.id };
+    const input = { tenantId: a.tenantId, user, app: appRow, device, authStrength: a.authStrength, sessionStartedAt: a.sessionCreatedAt, ip: req.clientIp, country: country(d, req), action, requestId: req.id, breakGlass: !!a.breakGlass };
     return { ...(audited ? await d.access.decide(input) : await d.access.evaluateOnly(input)), device };
   };
 
@@ -394,8 +394,8 @@ export default async function portalRoutes(app: FastifyInstance) {
         // Cached per app session (authCache): termination, logout, user/role/tenant changes invalidate it
         // instantly; both expiries are still checked on every request.
         const loaded = tok ? await authCache(db).get(`as:${sha256(tok)}:${ap.id}`, async () => {
-          const row = await db.one<{ id: string; device_id: string | null; tenant_id: string; user_id: string; user_session_id: string; email: string; display_name: string; status: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date }>(
-            `SELECT s.id, s.device_id, s.tenant_id, s.user_id, s.user_session_id, u.email, u.display_name, u.status, us.auth_strength, us.created_at AS us_created, s.expires_at AS s_exp, us.expires_at AS us_exp
+          const row = await db.one<{ id: string; device_id: string | null; tenant_id: string; user_id: string; user_session_id: string; email: string; display_name: string; status: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date; break_glass: boolean }>(
+            `SELECT s.id, s.device_id, s.tenant_id, s.user_id, s.user_session_id, u.email, u.display_name, u.status, us.auth_strength, us.break_glass, us.created_at AS us_created, s.expires_at AS s_exp, us.expires_at AS us_exp
                FROM access_sessions s JOIN users u ON u.id = s.user_id JOIN user_sessions us ON us.id = s.user_session_id
                JOIN tenants tn ON tn.id = s.tenant_id AND tn.status = 'active'
               WHERE s.token_hash = $1 AND s.application_id = $2 AND s.terminated_at IS NULL AND s.expires_at > now()
@@ -416,7 +416,7 @@ export default async function portalRoutes(app: FastifyInstance) {
           return relaunch(reply, alias, rest + qs);
         }
         const roles = loaded!.roles;
-        const a: AuthContext = { tenantId: sess.tenant_id, userId: sess.user_id, email: sess.email, displayName: sess.display_name, roles, sessionId: sess.user_session_id, authStrength: sess.auth_strength as AuthContext['authStrength'], sessionCreatedAt: new Date(sess.us_created).toISOString(), state: 'active' };
+        const a: AuthContext = { tenantId: sess.tenant_id, userId: sess.user_id, email: sess.email, displayName: sess.display_name, roles, sessionId: sess.user_session_id, authStrength: sess.auth_strength as AuthContext['authStrength'], sessionCreatedAt: new Date(sess.us_created).toISOString(), state: 'active', breakGlass: !!sess.break_glass };
         req.auth = a;
         const device = sess.device_id ? (await authCache(db).get(`dev:${sess.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [sess.device_id]), (v) => v.tenant_id)) ?? null : null;
 

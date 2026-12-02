@@ -2,6 +2,23 @@
 groups:
   - name: do-not-believe-platform
     rules:
+      - alert: DNBApiDown
+        # Scrape the API as job "dnb-api" (or change the job name here).
+        expr: up{job="dnb-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A DNB API replica is not answering scrapes: if all are down, nobody can reach any app"
+          runbook: "docs/operations.md#outage-runbook"
+      - alert: DNBDatabaseDown
+        expr: max by (instance) (dnb_database_up) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The API cannot reach PostgreSQL: sign-ins and app access fail within seconds, tunnels close within ~90 s"
+          runbook: "docs/operations.md#outage-runbook"
       - alert: DNBConnectorGroupDown
         expr: sum(dnb_connectors{status="healthy"}) == 0 and sum(dnb_connectors) > 0
         for: 2m
@@ -98,3 +115,10 @@ groups:
         annotations:
           summary: "Repeated failed emergency sign-ins: someone may be guessing, or holds an old envelope"
           runbook: "docs/operations.md#break-glass-access"
+      - alert: DNBEmergencyModeOn
+        expr: max(dnb_emergency_mode_apps) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} app(s) in emergency mode: device checks are relaxed and break-glass sessions may connect; end it once EDR/MDM/IdP are back"
+          runbook: "docs/operations.md#emergency-mode"

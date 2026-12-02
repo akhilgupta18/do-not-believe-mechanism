@@ -7,6 +7,7 @@ import { AppError } from '../lib/errors.ts';
 import { auditBase, BREAK_GLASS_DOMAIN, requireAuth, requirePerm, route, safeName, type AuthContext } from '../lib/http.ts';
 import { resolveLoginTenant } from '../services/tenant.ts';
 import { createUserSession } from './auth.ts';
+import { activeEmergencyApps } from '../services/emergencyMode.ts';
 import { requireRecentStrongAuth } from './passkeys.ts';
 
 /**
@@ -126,9 +127,9 @@ export default async function emergencyRoutes(app: FastifyInstance) {
   });
 
   // For the banner every admin sees: is someone signed in with an emergency account right now, or does one need resealing?
-  route(app, { method: 'GET', url: '/api/emergency-access/status', summary: 'Emergency access banner: active break-glass sessions and accounts to reseal', tag: 'Emergency access', permission: 'apps:read' }, async (req) => {
+  route(app, { method: 'GET', url: '/api/emergency-access/status', summary: 'Emergency access banner: active break-glass sessions, accounts to reseal, apps in emergency mode', tag: 'Emergency access', permission: 'apps:read' }, async (req) => {
     const a = requirePerm(req, 'apps:read');
-    return { activeSessions: (await activeSessions(a.tenantId)).map(sessionView), resealRequired: (await accounts(a.tenantId)).map(view).filter((x) => x.resealRequired).map((x) => ({ id: x.id, account: x.account, label: x.label, lastUsedAt: x.lastUsedAt })), currentSessionIsEmergency: !!a.breakGlass };
+    return { activeSessions: (await activeSessions(a.tenantId)).map(sessionView), resealRequired: (await accounts(a.tenantId)).map(view).filter((x) => x.resealRequired).map((x) => ({ id: x.id, account: x.account, label: x.label, lastUsedAt: x.lastUsedAt })), currentSessionIsEmergency: !!a.breakGlass, emergencyApps: await activeEmergencyApps(db, a.tenantId) };
   });
 
   route(app, {

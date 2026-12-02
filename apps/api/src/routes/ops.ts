@@ -38,7 +38,13 @@ export default async function opsRoutes(app: FastifyInstance) {
     // refused even if TRUST_PROXY is misconfigured and req.ip is the ingress's private address.
     const allowed = token ? safeEqual(auth, `Bearer ${token}`) : (req.headers['x-forwarded-for'] === undefined && isInternalSource(req.ip));
     if (!allowed) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
-    await updateBackupMetrics(db, metrics, config.backupMaxAgeHours).catch((e) => req.log.warn({ err: e }, 'backup status unavailable'));
+    // Database reachability at scrape time, bounded so a hung database can't hang the scrape: the
+    // DNBDatabaseDown alert and the outage runbook rely on it (the process itself still answers).
+    let timer: NodeJS.Timeout | undefined;
+    const up = await Promise.race([db.ping().then(() => 1, () => 0), new Promise<number>((r) => { timer = setTimeout(() => r(0), 3000); })]);
+    clearTimeout(timer);
+    metrics.databaseUp.set(up);
+    if (up) await updateBackupMetrics(db, metrics, config.backupMaxAgeHours).catch((e) => req.log.warn({ err: e }, 'backup status unavailable'));
     reply.type(metrics.registry.contentType);
     return metrics.registry.metrics();
   });

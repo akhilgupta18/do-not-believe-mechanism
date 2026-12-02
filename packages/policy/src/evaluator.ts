@@ -58,6 +58,18 @@ export function mergeConditions(policy: PolicyConditions, guard: SensitivityGuar
   return out;
 }
 
+/**
+ * Emergency mode: device posture and device management depend on outside systems (EDR, MDM, the device
+ * agent's check-ins). When those are down an admin can switch an eligible app to emergency mode; device
+ * requirements then drop to "a device registered with us". Sign-in strength, location, time and risk still apply.
+ */
+export function relaxDeviceConditions(c: PolicyConditions): PolicyConditions {
+  const out: PolicyConditions = { ...c };
+  if (out.device && DEVICE_RANK[out.device] > DEVICE_RANK.registered) out.device = 'registered';
+  if (out.requireManagedDevice) { delete out.requireManagedDevice; out.device = out.device && out.device !== 'any' ? out.device : 'registered'; }
+  return out;
+}
+
 export function localTime(now: Date, timezone: string): { day: number; hour: number } {
   try {
     const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric', hourCycle: 'h23' }).formatToParts(now);
@@ -224,12 +236,18 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
   // ---- 1. Platform pre-checks ---------------------------------------------------------------
   if (ctx.user.disabled) return pre('USER_DISABLED', 'Your account is disabled.', ['Contact your IT administrator.']);
   if (!ctx.application.published) return pre('APP_NOT_PUBLISHED', `${ctx.application.name} is not published yet.`, ['Ask the application owner to publish the app.']);
+  const emergencyMode = !!ctx.application.emergencyMode;
+  // A sealed emergency account is not a member of anything; it reaches exactly the apps an admin has put in
+  // emergency mode (and nothing else, even under an "everyone" policy). Deny policies still apply to it.
+  if (ctx.breakGlass && !emergencyMode) return pre('EMERGENCY_ONLY', `Emergency accounts can only open apps in emergency mode, and ${ctx.application.name} is not.`, ['Turn on emergency mode for this app in the admin console (Applications), or sign in with your own account.']);
 
   // ---- 2. Evaluate every enabled policy --------------------------------------------------------
   const ordered = policies.filter((p) => p.enabled).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
   const trace: PolicyTrace[] = [];
   const monitor: Decision['monitor'] = [];
-  const allowHits: { p: Policy; failed: ConditionResult[]; passed: ConditionResult[]; isolation: boolean }[] = [];
+  const allowHits: { p: Policy; failed: ConditionResult[]; passed: ConditionResult[]; isolation: boolean; needsRelaxation: boolean }[] = [];
+  // Emergency mode: did a deny policy pass only because its device conditions were relaxed?
+  let denyRelaxed = false;
   const denyHits: { p: Policy; failed: ConditionResult[]; unconditional: boolean }[] = [];
   const guard = guardrails[ctx.application.sensitivity];
 
@@ -240,8 +258,11 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
       trace.push({ policyId: p.id, policyName: p.name, mode: p.mode, effect: p.effect, subjectMatched, targetMatched, conditions: [], satisfied: false });
       continue;
     }
-    const conds = p.effect === 'allow' ? mergeConditions(p.conditions, guard) : p.conditions;
+    const merged = p.effect === 'allow' ? mergeConditions(p.conditions, guard) : p.conditions;
+    const conds = emergencyMode ? relaxDeviceConditions(merged) : merged;
     const { results, isolation } = evaluateConditions(conds, ctx, now);
+    // Only grants that actually depended on the relaxation count as emergency access (audit, metric).
+    const strictFails = () => evaluateConditions(merged, ctx, now).results.some((x) => !x.passed);
     const failed = results.filter((x) => !x.passed);
     const satisfied = p.effect === 'allow' ? failed.length === 0 : results.length > 0 && failed.length === 0;
     trace.push({ policyId: p.id, policyName: p.name, mode: p.mode, effect: p.effect, subjectMatched, targetMatched, conditions: results, satisfied });
@@ -256,8 +277,9 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
     if (p.effect === 'deny') {
       if (results.length === 0) denyHits.push({ p, failed: [], unconditional: true });
       else if (failed.length > 0) denyHits.push({ p, failed, unconditional: false });
+      else if (emergencyMode && strictFails()) denyRelaxed = true;
     } else {
-      allowHits.push({ p, failed, passed: results.filter((x) => x.passed), isolation });
+      allowHits.push({ p, failed, passed: results.filter((x) => x.passed), isolation, needsRelaxation: emergencyMode && failed.length === 0 && strictFails() });
     }
   }
 
@@ -269,6 +291,22 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
       reasons: [`Access is blocked by the policy "${hardDeny.p.name}".`],
       remediation: ['If you believe you need access, request it from the application owner.'],
       obligations: {}, trace, monitor,
+    });
+  }
+
+  // ---- 4a. Break-glass session on an app in emergency mode: entitled by emergency mode itself -------
+  if (ctx.breakGlass) {
+    const denied = dedupe(denyHits.flatMap((d) => d.failed));
+    if (denied.length > 0) {
+      const { outcome, code } = outcomeForFailures(denied);
+      return finish({ outcome, code, matchedPolicyId: denyHits[0]!.p.id, reasons: [...new Set(denied.map((f) => f.message))],
+        remediation: [...new Set(denied.map((f) => f.remediation).filter(Boolean) as string[])], obligations: {}, trace, monitor });
+    }
+    if (!ctx.application.connectorHealthy) return pre('CONNECTOR_UNAVAILABLE', `${ctx.application.name} is currently unavailable because no connector is healthy.`, ['Check the connector for this app; emergency mode does not bypass the network path.']);
+    return finish({
+      outcome: 'ALLOW', code: 'ALLOWED', matchedPolicyId: null, emergency: 'break_glass',
+      reasons: [`Emergency access: ${ctx.application.name} is in emergency mode and you signed in with an emergency account.`],
+      remediation: [], obligations: {}, trace, monitor,
     });
   }
 
@@ -320,7 +358,9 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
         remediation: outcome === 'BROWSER_ISOLATION' ? ['Use a managed device to connect.'] : ['Ask the application owner for full access, or use a web interface to the application.'], obligations, trace, monitor,
       });
     }
-    return finish({ outcome, code: 'ALLOWED', matchedPolicyId: satisfiedAllow.p.id, reasons, remediation: [], obligations, trace, monitor });
+    const relaxed = satisfiedAllow.needsRelaxation || denyRelaxed;
+    if (relaxed) reasons.push(`Emergency mode is on for ${ctx.application.name}: device checks are relaxed to a registered device.`);
+    return finish({ outcome, code: 'ALLOWED', matchedPolicyId: satisfiedAllow.p.id, reasons, remediation: [], obligations, trace, monitor, ...(relaxed ? { emergency: 'relaxed_device' as const } : {}) });
   }
 
   // ---- 6. Not granted: explain the closest path to access ---------------------------------------

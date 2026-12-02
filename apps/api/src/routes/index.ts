@@ -23,6 +23,7 @@ import agentRoutes from './agents.ts';
 import oauthRoutes from './oauth.ts';
 import mfaRoutes from './mfa.ts';
 import emergencyRoutes from './emergency.ts';
+import emergencyModeRoutes from './emergencyMode.ts';
 
 export async function registerRoutes(app: FastifyInstance) {
   await authRoutes(app);
@@ -30,6 +31,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await emergencyRoutes(app);
   await directoryRoutes(app);
   await appRoutes(app);
+  await emergencyModeRoutes(app);
   await connectorRoutes(app);
   await policyRoutes(app);
   await portalRoutes(app);

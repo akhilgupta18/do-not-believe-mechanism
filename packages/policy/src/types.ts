@@ -78,8 +78,13 @@ export interface AccessContext {
   riskScore: number; // 0-100, higher is riskier
   /** `type`: 'web' or a raw-TCP type (ssh, database, kubernetes, tcp, generic). Read-only and isolation
    *  obligations can only be enforced on web apps; on raw TCP they fail closed. */
-  application: { id: string; name: string; sensitivity: Sensitivity; published: boolean; connectorHealthy: boolean; type?: string };
+  application: { id: string; name: string; sensitivity: Sensitivity; published: boolean; connectorHealthy: boolean; type?: string;
+    /** Emergency mode is on (an admin switched it on during an outage, time-limited): device posture and
+     *  managed-device requirements are relaxed to "registered device", and break-glass sessions may connect. */
+    emergencyMode?: boolean };
   action: AccessAction;
+  /** The person signed in with a sealed break-glass account. Such sessions reach only apps in emergency mode. */
+  breakGlass?: boolean;
   now?: Date;
 }
 
@@ -98,7 +103,7 @@ export type ReasonCode =
   | 'DEVICE_UNMANAGED' | 'DEVICE_POSTURE_FAILED' | 'LOCATION_BLOCKED' | 'OUTSIDE_TIME_WINDOW'
   | 'RISK_TOO_HIGH' | 'SESSION_TOO_OLD' | 'SENSITIVITY_GUARDRAIL' | 'ALLOWED'
   | 'AGENT_DISABLED' | 'AGENTS_SUSPENDED' | 'API_NOT_ALLOWED' | 'IP_NOT_ALLOWED' | 'DELEGATION_REQUIRED'
-  | 'DELEGATION_SCOPE' | 'DELEGATOR_INACTIVE' | 'DELEGATOR_NOT_ENTITLED';
+  | 'DELEGATION_SCOPE' | 'DELEGATOR_INACTIVE' | 'DELEGATOR_NOT_ENTITLED' | 'EMERGENCY_ONLY';
 
 export interface ConditionResult {
   condition: string;
@@ -135,6 +140,8 @@ export interface Decision {
   monitor: { policyId: string; policyName: string; wouldDecide: DecisionOutcome }[];
   evaluatedAt: string;
   durationMs: number;
+  /** Granted under emergency mode: relaxed device requirements, or a break-glass session. */
+  emergency?: 'relaxed_device' | 'break_glass';
 }
 
 /** Tenant guardrails applied on top of every allow policy, by app sensitivity. */

@@ -45,6 +45,7 @@ export const REASON_LABEL: Record<ReasonCode, string> = {
   DELEGATION_SCOPE: 'Outside what the user delegated',
   DELEGATOR_INACTIVE: 'Delegating user is no longer active',
   DELEGATOR_NOT_ENTITLED: 'Delegating user lacks this access',
+  EMERGENCY_ONLY: 'Emergency account outside emergency mode',
 };
 export const reasonLabel = (c: string | null | undefined) => (c && c in REASON_LABEL ? REASON_LABEL[c as ReasonCode] : c ?? 'Unknown reason');
 
@@ -152,6 +153,11 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'connector.enrollment_token_issued': 'Enrollment token issued',
   'connector_group.created': 'Connector group created',
   'connector_group.deleted': 'Connector group deleted',
+  'app.emergency_eligibility_changed': 'Emergency mode eligibility changed',
+  'app.emergency_mode_started': 'Emergency mode turned on',
+  'app.emergency_mode_extended': 'Emergency mode extended',
+  'app.emergency_mode_ended': 'Emergency mode ended',
+  'app.emergency_mode_expired': 'Emergency mode expired',
   'policy.created': 'Policy created',
   'policy.updated': 'Policy updated',
   'policy.deleted': 'Policy deleted',

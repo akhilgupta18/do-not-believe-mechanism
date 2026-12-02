@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client, createHarness, FakeConnector, type Harness, DEMO_PASSWORD, DEMO_DOMAIN } from '../helpers/harness.ts';
 
 let h: Harness;
@@ -23,6 +23,19 @@ describe('health & docs', () => {
     const oa = await c.get('/api/openapi.json');
     expect(oa.body.openapi).toBe('3.0.3');
     expect(Object.keys(oa.body.paths)).toContain('/api/policies/simulate');
+  });
+  it('reports database reachability in metrics, for the outage alert (the process itself keeps answering)', async () => {
+    const c = new Client(h.app);
+    expect((await c.get('/metrics')).text).toMatch(/^dnb_database_up 1$/m);
+    const spy = vi.spyOn(h.app.deps.db, 'ping').mockRejectedValue(new Error('connection refused'));
+    try {
+      expect((await c.get('/readyz')).status).toBe(503);
+      const m = await c.get('/metrics');
+      expect(m.status).toBe(200);
+      expect(m.text).toMatch(/^dnb_database_up 0$/m);
+      expect((await c.get('/healthz')).status).toBe(200);
+    } finally { spy.mockRestore(); }
+    expect((await c.get('/metrics')).text).toMatch(/^dnb_database_up 1$/m);
   });
   it('sets security headers and a request id', async () => {
     const r = await new Client(h.app).get('/healthz');

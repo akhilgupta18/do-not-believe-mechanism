@@ -438,3 +438,32 @@ test('emergency access: create a sealed account, sign in with it (everyone sees 
   await expect(admin.getByText('No emergency accounts')).toBeVisible();
   await ctx.close();
 });
+
+test('emergency mode: mark an app eligible, turn it on during an outage (everyone sees it), end it', async ({ browser }) => {
+  const admin = await as(browser, 'admin');
+  await admin.goto('/admin/apps/app_payroll');
+  await expect(admin.getByRole('heading', { name: 'Emergency mode' })).toBeVisible();
+  const eligible = admin.getByRole('switch', { name: /Eligible for emergency mode/ });
+  await expect(eligible).not.toBeChecked();
+  await eligible.click();
+  await expect(eligible).toBeChecked();
+
+  await admin.getByRole('button', { name: 'Turn on emergency mode' }).click();
+  await admin.getByLabel(/What is down/).fill('EDR vendor outage, device posture unknown');
+  await admin.getByLabel('For how long').selectOption('60');
+  await admin.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await expect(admin.getByText('Emergency mode is on', { exact: true })).toBeVisible();
+  // The banner on every admin page, at once.
+  await expect(admin.getByText('An app is in emergency mode')).toBeVisible();
+  await shot(admin, 'emergency-mode-on');
+  await admin.goto('/admin');
+  await expect(admin.getByText('An app is in emergency mode')).toBeVisible();
+  await admin.getByRole('link', { name: 'Payroll' }).first().click();
+
+  await admin.getByRole('button', { name: 'End now' }).click();
+  await admin.getByRole('button', { name: 'End emergency mode' }).click();
+  await expect(admin.getByText('Emergency mode is on', { exact: true })).toHaveCount(0);
+  await expect(admin.getByText('An app is in emergency mode')).toHaveCount(0);
+  await admin.getByRole('switch', { name: /Eligible for emergency mode/ }).click();
+  await expect(admin.getByRole('switch', { name: /Eligible for emergency mode/ })).not.toBeChecked();
+});

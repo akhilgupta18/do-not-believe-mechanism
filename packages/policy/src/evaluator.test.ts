@@ -236,3 +236,74 @@ describe('natural-language policy translator', () => {
     expect(r.draft?.conditions.minAuthStrength).toBe('phishing_resistant');
   });
 });
+
+describe('policy evaluator: emergency mode', () => {
+  const unhealthy = { id: 'd1', registered: true, managed: false, posture: 'blocked' as const, failedChecks: ['edr'] };
+  const emergencyApp = { ...ctx().application, emergencyMode: true };
+
+  it('relaxes device posture and management to a registered device', () => {
+    expect(evaluate([allowEng], ctx({ device: unhealthy }), { now: NOW }).outcome).toBe('DENY');
+    const d = evaluate([allowEng], ctx({ device: unhealthy, application: emergencyApp }), { now: NOW });
+    expect(d.outcome).toBe('ALLOW');
+    expect(d.emergency).toBe('relaxed_device');
+    expect(d.reasons.join(' ')).toMatch(/Emergency mode is on/);
+  });
+
+  it('relaxes the sensitivity guardrails too, but still needs a registered device', () => {
+    const critical = { ...emergencyApp, sensitivity: 'critical' as const };
+    const strong = ctx({ authStrength: 'phishing_resistant', device: unhealthy, application: critical });
+    expect(evaluate([allowEng], strong, { now: NOW }).outcome).toBe('ALLOW');
+    const none = evaluate([allowEng], { ...strong, device: null }, { now: NOW });
+    expect(none.outcome).toBe('DENY');
+    expect(none.code).toBe('DEVICE_NOT_REGISTERED');
+  });
+
+  it('keeps every other requirement: sign-in strength, entitlement and risk', () => {
+    expect(evaluate([allowEng], ctx({ authStrength: 'password', device: unhealthy, application: emergencyApp }), { now: NOW }).outcome).toBe('REQUIRE_MFA');
+    expect(evaluate([allowEng], ctx({ user: { id: 'u2', email: 'x@y', groups: ['g-sales'], roles: ['user'] }, application: emergencyApp }), { now: NOW }).code).toBe('NOT_ENTITLED');
+    expect(evaluate([allowEng], ctx({ riskScore: 95, application: emergencyApp }), { now: NOW }).code).toBe('RISK_TOO_HIGH');
+  });
+
+  it('flags emergency access only when the relaxation was needed', () => {
+    const fine = evaluate([allowEng], ctx({ application: emergencyApp }), { now: NOW });
+    expect(fine.outcome).toBe('ALLOW');
+    expect(fine.emergency).toBeUndefined();
+    expect(fine.reasons.join(' ')).not.toMatch(/Emergency mode/);
+    const denyUnhealthy: Policy = { ...allowEng, id: 'p-deny', name: 'Deny unless healthy', effect: 'deny', subjects: { everyone: true }, targets: { all: true }, conditions: { device: 'healthy' } };
+    const anyDevice: Policy = { ...allowEng, conditions: { minAuthStrength: 'mfa' } };
+    const low = { ...emergencyApp, sensitivity: 'low' as const };
+    const d = evaluate([anyDevice, denyUnhealthy], ctx({ device: unhealthy, application: low }), { now: NOW });
+    expect(d.outcome).toBe('ALLOW');
+    expect(d.emergency).toBe('relaxed_device');
+  });
+
+  it('never strengthens a policy that asked for less', () => {
+    const anyDevice: Policy = { ...allowEng, conditions: { minAuthStrength: 'mfa', device: 'any' } };
+    const low = { ...emergencyApp, sensitivity: 'low' as const };
+    expect(evaluate([anyDevice], ctx({ device: null, application: low }), { now: NOW }).outcome).toBe('ALLOW');
+  });
+
+  it('lets break-glass sessions reach only apps in emergency mode', () => {
+    const everyone: Policy = { ...allowEng, id: 'p-all', subjects: { everyone: true }, conditions: {} };
+    const bg = ctx({ breakGlass: true, user: { id: 'bg', email: 'bg-x@break-glass.invalid', groups: [], roles: ['super_admin'] }, device: null, riskScore: 80 });
+    const denied = evaluate([everyone], bg, { now: NOW });
+    expect(denied.outcome).toBe('DENY');
+    expect(denied.code).toBe('EMERGENCY_ONLY');
+    const ok = evaluate([], { ...bg, application: emergencyApp }, { now: NOW });
+    expect(ok.outcome).toBe('ALLOW');
+    expect(ok.emergency).toBe('break_glass');
+    expect(evaluate([], { ...bg, application: { ...emergencyApp, connectorHealthy: false } }, { now: NOW }).code).toBe('CONNECTOR_UNAVAILABLE');
+    expect(evaluate([], { ...bg, application: { ...emergencyApp, published: false } }, { now: NOW }).code).toBe('APP_NOT_PUBLISHED');
+  });
+
+  it('still applies deny policies to break-glass sessions', () => {
+    const bg = ctx({ breakGlass: true, user: { id: 'bg', email: 'bg-x@break-glass.invalid', groups: [], roles: ['super_admin'] }, device: null, application: emergencyApp });
+    const geo: Policy = { ...allowEng, id: 'p-geo', name: 'Block embargoed', effect: 'deny', subjects: { everyone: true }, targets: { all: true }, conditions: { blockedCountries: ['KP'] } };
+    expect(evaluate([geo], bg, { now: NOW }).outcome).toBe('ALLOW');
+    const blocked = evaluate([geo], { ...bg, network: { ip: '198.51.100.1', country: 'KP' } }, { now: NOW });
+    expect(blocked.outcome).toBe('DENY');
+    expect(blocked.code).toBe('LOCATION_BLOCKED');
+    const hard: Policy = { ...geo, id: 'p-hard', conditions: {} };
+    expect(evaluate([hard], bg, { now: NOW }).code).toBe('EXPLICIT_DENY');
+  });
+});

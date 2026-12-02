@@ -1,6 +1,7 @@
 import type { AppDeps } from '../app.ts';
 import { anchorChains, auditStreamSweep } from './auditStream.ts';
 import { ensureAuditPartitions } from '../db/auditRetention.ts';
+import { recordEmergencyExpired, refreshEmergencyGauge } from './emergencyMode.ts';
 
 /**
  * Background worker loop (single-process). In a multi-replica deployment, run exactly one
@@ -15,12 +16,14 @@ export function startJobs(d: AppDeps): () => void {
     setInterval(() => void connectorHealthSweep(d).catch((e) => console.error('connector sweep failed', e)), 10_000),
     setInterval(() => void kickRevokedStreams(d).catch((e) => console.error('stream revalidation failed', e)), 10_000),
     setInterval(() => void sessionSweep(d).catch((e) => console.error('session sweep failed', e)), 30_000),
+    setInterval(() => void emergencyModeSweep(d).catch((e) => console.error('emergency mode sweep failed', e)), 30_000),
     setInterval(() => void auditStreamSweep(d).catch((e) => console.error('audit stream failed', e)), 5_000),
     setInterval(() => void partitions(), 6 * 3600_000),
     setInterval(() => void d.cluster.lease('key-sweep', 240).then((mine) => (mine ? d.keys.sweepRetired() : undefined)).catch((e) => console.error('key sweep failed', e)), 5 * 60_000),
     setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.max(1, d.config.anchorMinutes) * 60_000),
   ];
   void connectorHealthSweep(d).catch(() => undefined);
+  void emergencyModeSweep(d).catch(() => undefined);
   return () => timers.forEach(clearInterval);
 }
 
@@ -42,6 +45,21 @@ export async function connectorHealthSweep(d: AppDeps): Promise<number> {
   const counts = await d.db.query<{ status: string; n: number }>(`SELECT status, count(*)::int AS n FROM connectors WHERE deleted_at IS NULL GROUP BY status`);
   for (const s of ['pending', 'healthy', 'degraded', 'offline']) d.metrics.connectors.set({ status: s }, counts.find((c) => c.status === s)?.n ?? 0);
   return stale.length;
+}
+
+/**
+ * Emergency mode stops counting at its end time on its own (access decisions compare the time); this clears
+ * the expired rows and audits the end, exactly once even with several replicas (UPDATE ... RETURNING).
+ */
+export async function emergencyModeSweep(d: AppDeps): Promise<number> {
+  const ended = await d.db.query<{ id: string; tenant_id: string; name: string; started_by: string | null; started_at: Date | null }>(
+    `UPDATE applications a SET emergency_until = NULL, emergency_reason = NULL, emergency_started_at = NULL, emergency_started_by = NULL, updated_at = now()
+       FROM (SELECT id, emergency_started_by, emergency_started_at FROM applications WHERE emergency_until IS NOT NULL AND emergency_until <= now() FOR UPDATE) old
+      WHERE a.id = old.id
+      RETURNING a.id, a.tenant_id, a.name, old.emergency_started_by AS started_by, old.emergency_started_at AS started_at`);
+  for (const a of ended) await recordEmergencyExpired(d, a.tenant_id, a, { by: a.started_by, at: a.started_at });
+  await refreshEmergencyGauge(d);
+  return ended.length;
 }
 
 export async function sessionSweep(d: AppDeps): Promise<void> {

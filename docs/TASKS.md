@@ -87,9 +87,10 @@ In order: earlier items are prerequisites or the biggest risks.
 
 **Phase 1: safe to run (before the first customer)**
 1. ✅ **Built-in backups and restore**: scheduled, encrypted database backups to a local disk or S3-compatible storage, an alert when a backup fails, and a one-command restore tested in CI. *Demo:* the single-server stack backing up to MinIO; wipe the database, restore, sign in.
-2. ⬜ **Break-glass access and an outage plan**:
+2. ✅ **Break-glass access and an outage plan**:
    - ✅ identity provider down: sealed emergency admin accounts that work without SSO, with a loud alert and an audit event on every use (Settings → Emergency access; docs/operations.md#break-glass-access);
-   - DNB down: a recovery runbook, and an optional per-app *emergency mode* an admin enables in advance for critical apps (audited, expires automatically).
+   - ✅ EDR, MDM or identity provider down: per-app *emergency mode* for critical apps marked eligible in advance; device checks relax to a registered device and break-glass sessions may connect; audited, at most 4 hours, ends by itself (app page → Emergency mode; docs/operations.md#emergency-mode);
+   - ✅ DNB down: an outage runbook (what is down in five minutes, what stops working when, recovery for API/proxy, database and a lost server, out-of-band access, high availability), `DNBApiDown`/`DNBDatabaseDown` alerts, and API replicas spread across nodes and zones (docs/operations.md#outage-runbook).
 
    *Demo:* stop the mock IdP, sign in with the break-glass account, see the alert.
 3. ⬜ **Email and notifications**: SMTP (the customer's relay) plus Slack/Teams webhooks, for invites, enrollment links, lockouts, security alerts and approval requests. Prerequisite for items 2, 5 and 9. *Demo:* Mailpit (mail catcher) and a webhook receiver in Docker.

@@ -75,7 +75,12 @@ async function loadUserFactsFresh(db: Db, tenantId: string, userId: string): Pro
 export interface AppFacts {
   id: string; name: string; sensitivity: Sensitivity; status: string; app_type: string; public_alias: string; internal_host: string;
   internal_port: number; protocol: string; connector_group_id: string | null; owner_user_id: string | null; health_status: string;
+  emergency_eligible?: boolean; emergency_until?: string | Date | null;
 }
+
+/** Emergency mode is on: eligible, and its end time not reached (expiry needs no job; the sweep only tidies up). */
+export const emergencyActive = (a: Pick<AppFacts, 'emergency_eligible' | 'emergency_until'>, now = Date.now()): boolean =>
+  !!a.emergency_eligible && !!a.emergency_until && new Date(a.emergency_until).getTime() > now;
 
 /** Cached; a connector status change (trigger on connectors) invalidates the tenant's entries. */
 export async function connectorGroupHealthy(db: Db, groupId: string | null): Promise<boolean> {
@@ -105,7 +110,7 @@ async function livePosture(db: Db, tenantId: string, d: DeviceRow) {
 
 export async function buildAccessContext(db: Db, p: {
   tenantId: string; user: UserFacts; app: AppFacts; device: DeviceRow | null | undefined; authStrength: AuthStrength;
-  sessionStartedAt: string; ip: string; country?: string; action?: AccessAction; riskOverride?: number;
+  sessionStartedAt: string; ip: string; country?: string; action?: AccessAction; riskOverride?: number; breakGlass?: boolean;
 }): Promise<{ ctx: AccessContext; risk: { score: number; signals: { kind: string; severity: string }[] } }> {
   const risk = p.riskOverride !== undefined ? { score: p.riskOverride, signals: [] } : await riskScore(db, p.tenantId, p.user.id, p.device?.id);
   const ctx: AccessContext = {
@@ -115,8 +120,9 @@ export async function buildAccessContext(db: Db, p: {
     device: p.device ? await livePosture(db, p.tenantId, p.device) : null,
     network: { ip: p.ip, country: p.country },
     riskScore: risk.score,
-    application: { id: p.app.id, name: p.app.name, sensitivity: p.app.sensitivity, published: p.app.status === 'published', connectorHealthy: await connectorGroupHealthy(db, p.app.connector_group_id), type: p.app.app_type },
+    application: { id: p.app.id, name: p.app.name, sensitivity: p.app.sensitivity, published: p.app.status === 'published', connectorHealthy: await connectorGroupHealthy(db, p.app.connector_group_id), type: p.app.app_type, emergencyMode: emergencyActive(p.app) },
     action: p.action ?? 'connect',
+    breakGlass: !!p.breakGlass,
   };
   return { ctx, risk };
 }

@@ -11,6 +11,11 @@ spec:
       annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080" }
     spec:
       automountServiceAccountToken: false
+      # Prefer replicas on different nodes and zones, so one node or zone failure leaves the API up (soft: a
+      # small cluster still schedules them).
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }
+        - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: api
