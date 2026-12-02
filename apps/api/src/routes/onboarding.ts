@@ -33,7 +33,7 @@ async function derived(db: Db, tenantId: string): Promise<Record<StepKey, boolea
   return {
     organization: await n(`SELECT count(*)::int AS n FROM organizations WHERE tenant_id = $1 AND deleted_at IS NULL`),
     identity: await n(`SELECT count(*)::int AS n FROM identity_providers WHERE tenant_id = $1 AND enabled AND kind <> 'local' AND deleted_at IS NULL`),
-    users: await n(`SELECT (count(*) > 1)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`),
+    users: await n(`SELECT (count(*) > 1)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person'`),
     connector: await n(`SELECT count(*)::int AS n FROM connectors WHERE tenant_id = $1 AND status = 'healthy' AND deleted_at IS NULL`),
     application: await n(`SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND status = 'published' AND deleted_at IS NULL`),
     policy: await n(`SELECT count(*)::int AS n FROM policies WHERE tenant_id = $1 AND effect = 'allow' AND status = 'active' AND deleted_at IS NULL`),

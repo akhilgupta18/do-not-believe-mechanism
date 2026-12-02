@@ -112,7 +112,7 @@ export default async function appRoutes(app: FastifyInstance) {
     const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity));
     const groups = await db.query<{ id: string; name: string }>(`SELECT id, name FROM groups WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]);
     const apps = await db.query<{ id: string; name: string }>(`SELECT id, name FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]);
-    const users = await db.query<{ id: string; name: string }>(`SELECT id, display_name AS name FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]);
+    const users = await db.query<{ id: string; name: string }>(`SELECT id, display_name AS name FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId]);
     const connectors = row.connector_group_id ? await db.query(`SELECT id, name, status, last_heartbeat_at, version FROM connectors WHERE connector_group_id = $1 AND deleted_at IS NULL`, [row.connector_group_id]) : [];
     const pending = await db.query(`SELECT id, name, description, created_by, created_at FROM policies WHERE tenant_id = $1 AND status = 'requested' AND deleted_at IS NULL AND id IN (SELECT policy_id FROM policy_bindings WHERE target_kind = 'application' AND target_value = $2)`, [a.tenantId, row.id]);
     return {
@@ -133,7 +133,7 @@ export default async function appRoutes(app: FastifyInstance) {
     const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.enabled && p.mode === 'enforce' && p.effect === 'allow' && (p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity)));
     // Three queries for the whole tenant (not three per user): this is an entitlement review over everyone.
     const [users, memberships, roleRows] = await Promise.all([
-      db.query<{ id: string; email: string; display_name: string; status: string }>(`SELECT id, email, display_name, status FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active' ORDER BY display_name`, [a.tenantId]),
+      db.query<{ id: string; email: string; display_name: string; status: string }>(`SELECT id, email, display_name, status FROM users WHERE tenant_id = $1 AND kind = 'person' AND deleted_at IS NULL AND status = 'active' ORDER BY display_name`, [a.tenantId]),
       db.query<{ user_id: string; group_id: string }>(`SELECT m.user_id, m.group_id FROM group_memberships m JOIN groups g ON g.id = m.group_id AND g.deleted_at IS NULL WHERE m.tenant_id = $1`, [a.tenantId]),
       db.query<{ user_id: string; role_key: string }>(`SELECT user_id, role_key FROM role_assignments WHERE tenant_id = $1`, [a.tenantId]),
     ]);

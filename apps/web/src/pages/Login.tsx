@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, KeyRound, LogIn, Sparkles, Fingerprint } from 'lucide-react';
 import { http, isApiError } from '../lib/api';
 import { safeNext, useSession } from '../lib/session';
@@ -250,6 +250,9 @@ export function LoginPage() {
           </>
         )}
       </Card>
+      <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
+        Single sign-on down? <Link className="link" to={`/login/emergency${(org || session?.tenant?.slug) ? `?org=${encodeURIComponent(org || session?.tenant?.slug || '')}` : ''}`}>Emergency sign-in</Link> (alerts every administrator)
+      </p>
     </AuthShell>
   );
 }

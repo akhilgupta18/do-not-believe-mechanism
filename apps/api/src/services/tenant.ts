@@ -1,4 +1,5 @@
 import { DEFAULT_GUARDRAILS, DEFAULT_POSTURE_PROFILE, type PostureProfile, type SensitivityGuardrails } from '@dnb/policy';
+import { isReservedEmail } from '../lib/http.ts';
 import type { Db } from '../db/index.ts';
 import { AuditLog } from '../lib/audit.ts';
 import { authCache } from './authCache.ts';
@@ -74,7 +75,7 @@ export async function resolveLoginTenant(db: Db, hint: { slug?: string | null; e
 const QUOTA_KEY = { users: 'maxUsers', apps: 'maxApps', connectors: 'maxConnectors', devices: 'maxDevices' } as const;
 const QUOTA_LABEL = { users: 'users', apps: 'applications', connectors: 'connectors', devices: 'devices' } as const;
 const QUOTA_COUNT = {
-  users: `SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`,
+  users: `SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person'`,
   apps: `SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`,
   connectors: `SELECT count(*)::int AS n FROM connectors WHERE tenant_id = $1 AND deleted_at IS NULL`,
   devices: `SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1 AND deleted_at IS NULL`,
@@ -94,6 +95,7 @@ export async function assertQuota(db: Db, tenantId: string, kind: QuotaKind, add
 
 /** Create a tenant with a super-admin invitation (no password ever exists until the invite is accepted). */
 export async function createTenant(db: Db, p: { name: string; slug: string; adminEmail: string; plan?: string; quotas?: Quotas; actor: string }) {
+  if (isReservedEmail(p.adminEmail)) throw new AppError('VALIDATION_FAILED', 'That email domain is reserved for emergency accounts.');
   const tenantId = newId('tnt'); const userId = newId('usr'); const token = newToken('inv');
   await db.tx(async (t) => {
     await t.query(`INSERT INTO tenants (id, name, slug, plan, quotas) VALUES ($1,$2,$3,$4,$5)`, [tenantId, p.name, p.slug, p.plan ?? 'standard', JSON.stringify(p.quotas ?? {})]);

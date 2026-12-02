@@ -50,7 +50,7 @@ async function refs(db: Db, tenantId: string) {
   const [groups, apps, users] = await Promise.all([
     db.query<{ id: string; name: string }>(`SELECT id, name FROM groups WHERE tenant_id = $1 AND deleted_at IS NULL`, [tenantId]),
     db.query<{ id: string; name: string }>(`SELECT id, name FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`, [tenantId]),
-    db.query<{ id: string; name: string }>(`SELECT id, display_name AS name FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, [tenantId]),
+    db.query<{ id: string; name: string }>(`SELECT id, display_name AS name FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person'`, [tenantId]),
   ]);
   const agents = await db.query<{ id: string; name: string }>(`SELECT id, name FROM agents WHERE tenant_id = $1 AND deleted_at IS NULL`, [tenantId]);
   return { groups, apps, users, agents };
@@ -107,7 +107,7 @@ async function writeBindings(t: Db, tenantId: string, policyId: string, targets:
 
 /** Evaluate every (user × targeted app) pair under the current and proposed policy sets. */
 async function impact(d: FastifyInstance['deps'], tenantId: string, proposed: Policy[], current: Policy[], appFilter?: (a: AppFacts) => boolean) {
-  const users = await d.db.query<{ id: string }>(`SELECT id FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active'`, [tenantId]);
+  const users = await d.db.query<{ id: string }>(`SELECT id FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person' AND status = 'active'`, [tenantId]);
   const apps = (await d.db.query<AppFacts>(`SELECT * FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'published'`, [tenantId])).filter(appFilter ?? (() => true));
   const changes: { userId: string; email: string; appId: string; app: string; before: string; after: string; reason: string }[] = [];
   let evaluated = 0;

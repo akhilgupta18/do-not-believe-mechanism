@@ -211,7 +211,7 @@ export default async function opsRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'apps:read');
     const one = async (sql: string) => (await db.one<{ n: number }>(sql, [a.tenantId]))?.n ?? 0;
     const [users, apps, published, policies, activeSessions, openRisks] = await Promise.all([
-      one(`SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active'`),
+      one(`SELECT count(*)::int AS n FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND kind = 'person' AND status = 'active'`),
       one(`SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`),
       one(`SELECT count(*)::int AS n FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'published'`),
       one(`SELECT count(*)::int AS n FROM policies WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'active' AND enabled`),

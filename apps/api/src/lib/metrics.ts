@@ -22,6 +22,7 @@ export function createMetrics() {
     // DNBBackupMissing on installs that don't monitor backups. updateBackupMetrics registers them on first use.
     backupLastSuccess: new client.Gauge({ name: 'dnb_backup_last_success_timestamp_seconds', help: 'Finish time of the last successful database backup (0 = never); only when backup monitoring is on', registers: [] }),
     backupLastRunOk: new client.Gauge({ name: 'dnb_backup_last_run_ok', help: '1 if the most recent database backup succeeded, 0 if it failed or none ran', registers: [] }),
+    breakGlassSignIns: new client.Counter({ name: 'dnb_break_glass_sign_ins_total', help: 'Emergency (break-glass) sign-in attempts', labelNames: ['result'], registers: [registry] }),
     auditEvents: new client.Counter({ name: 'dnb_audit_events_total', help: 'Audit events written', labelNames: ['action', 'result'], registers: [registry] }),
   };
   return m;

@@ -1,4 +1,5 @@
 import type { AppDeps } from '../app.ts';
+import { isReservedEmail } from '../lib/http.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
 import { assertQuota } from './tenant.ts';
@@ -22,11 +23,11 @@ export async function resolveFederatedUser(d: AppDeps, p: {
 }): Promise<{ id: string; status: string }> {
   const { idp, subject, email, name } = p;
   return d.db.tx(async (t) => {
-    let u = await t.one<{ id: string; status: string }>(`SELECT id, status FROM users WHERE tenant_id = $1 AND idp_id = $2 AND external_id = $3 AND deleted_at IS NULL`, [idp.tenant_id, idp.id, subject]);
+    let u = await t.one<{ id: string; status: string }>(`SELECT id, status FROM users WHERE tenant_id = $1 AND idp_id = $2 AND external_id = $3 AND deleted_at IS NULL AND kind = 'person'`, [idp.tenant_id, idp.id, subject]);
     if (!u) {
       const byEmail = await t.one<{ id: string; status: string; external_id: string | null; provisioned_by: string | null; scim_idp: string | null }>(
         `SELECT u.id, u.status, u.external_id, u.provisioned_by, st.idp_id AS scim_idp FROM users u LEFT JOIN scim_tokens st ON st.id = u.scim_token_id
-          WHERE u.tenant_id = $1 AND lower(u.email) = $2 AND u.deleted_at IS NULL`, [idp.tenant_id, email]);
+          WHERE u.tenant_id = $1 AND lower(u.email) = $2 AND u.deleted_at IS NULL AND u.kind = 'person'`, [idp.tenant_id, email]);
       if (byEmail) {
         if (byEmail.external_id) throw new AppError('FORBIDDEN', 'This email is already linked to a different sign-in identity. Contact your administrator.');
         // A SCIM-provisioned email is trusted only for the IdP bound to that SCIM token (the same directory).
@@ -39,6 +40,7 @@ export async function resolveFederatedUser(d: AppDeps, p: {
         await d.audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'federation' }, action: 'user.idp_linked', result: 'success', target: { type: 'user', id: byEmail.id, label: email }, details: { idp: idp.name } }, t);
       } else {
         if (!p.emailVerified && !p.allowNewUnverified) throw new AppError('FORBIDDEN', 'Your identity provider did not confirm your email address is verified.');
+        if (isReservedEmail(email)) throw new AppError('FORBIDDEN', 'This email address is reserved and cannot sign in with single sign-on.');
         await assertQuota(t, idp.tenant_id, 'users');
         u = { id: newId('usr'), status: 'active' };
         await t.query(`INSERT INTO users (id, tenant_id, email, display_name, status, idp_id, external_id) VALUES ($1,$2,$3,$4,'active',$5,$6)`, [u.id, idp.tenant_id, email, name.slice(0, 120) || email, idp.id, subject]);

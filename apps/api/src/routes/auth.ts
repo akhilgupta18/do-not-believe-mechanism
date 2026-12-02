@@ -7,7 +7,7 @@ import { CSRF_COOKIE, SESSION_COOKIE, sessionCookieOpts, setCsrfCookie, type Req
 import type { Db } from '../db/index.ts';
 import { decrypt, hashPassword, newId, newToken, sha256, totp, verifyPassword, verifyTotp } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
-import { auditBase, requireAuth, route, safeName } from '../lib/http.ts';
+import { auditBase, requireAuth, route, safeName, denyInEmergencySession } from '../lib/http.ts';
 import { getSettings, resolveLoginTenant } from '../services/tenant.ts';
 import { oidcCallback, oidcStart } from '../services/oidc.ts';
 import { toConsole } from './saml.ts';
@@ -17,13 +17,13 @@ const LOCK_MINUTES = 15;
 const MAX_MFA_FAILURES = 5;
 const MAX_ACCOUNT_MFA_FAILURES = 10;
 
-export async function createUserSession(db: Db, p: { tenantId: string; userId: string; authStrength: AuthStrength; state: 'active' | 'mfa_pending'; ip: string; ua?: string; ttlMinutes: number }) {
+export async function createUserSession(db: Db, p: { tenantId: string; userId: string; authStrength: AuthStrength; state: 'active' | 'mfa_pending'; ip: string; ua?: string; ttlMinutes: number; breakGlass?: boolean }) {
   const token = newToken('dnbs');
   const id = newId('ses');
   await db.query(
-    `INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, auth_strength, state, ip, user_agent, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() + make_interval(mins => $9))`,
-    [id, p.tenantId, p.userId, sha256(token), p.authStrength, p.state, p.ip, (p.ua ?? '').slice(0, 300), p.state === 'mfa_pending' ? 10 : p.ttlMinutes]);
+    `INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, auth_strength, state, ip, user_agent, expires_at, break_glass)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() + make_interval(mins => $9), $10)`,
+    [id, p.tenantId, p.userId, sha256(token), p.authStrength, p.state, p.ip, (p.ua ?? '').slice(0, 300), p.state === 'mfa_pending' ? 10 : p.ttlMinutes, p.breakGlass ?? false]);
   return { id, token };
 }
 
@@ -50,7 +50,7 @@ export default async function authRoutes(app: FastifyInstance) {
       demoMode: config.demoMode,
       appUrlTemplate: `${appOrigin(config, '{alias}')}/`,
       tenant: tenant ?? null,
-      user: a ? { id: a.userId, email: a.email, displayName: full ? a.displayName : a.email, roles: full ? a.roles : [], permissions: perms, authStrength: a.authStrength, sessionStartedAt: a.sessionCreatedAt } : null,
+      user: a ? { id: a.userId, email: a.email, displayName: full ? a.displayName : a.email, roles: full ? a.roles : [], permissions: perms, authStrength: a.authStrength, sessionStartedAt: a.sessionCreatedAt, breakGlass: !!a.breakGlass } : null,
       mfaPending: a?.state === 'mfa_pending',
       isAdmin: full ? ['users:read', 'audit:read', 'apps:read'].some((p) => hasPermission(a.roles, p)) : false,
     };
@@ -100,9 +100,10 @@ export default async function authRoutes(app: FastifyInstance) {
       if (tenant.status !== 'active') throw new AppError('TENANT_SUSPENDED', 'Your organization\'s access to this service is suspended. Contact your IT team.');
       const tenantId = tenant.id;
       const settings = await getSettings(db, tenantId);
+      // Emergency (break-glass) accounts never sign in here: only through /api/auth/emergency, which raises the alarms.
       const u = await db.one<{ id: string; email: string; status: string; password_hash: string | null; mfa_enrolled: boolean; failed_logins: number; locked_until: Date | null }>(
         `SELECT id, email, status, password_hash, mfa_enrolled, failed_logins, locked_until FROM users
-          WHERE tenant_id = $1 AND lower(email) = lower($2) AND deleted_at IS NULL`, [tenantId, body.email]);
+          WHERE tenant_id = $1 AND lower(email) = lower($2) AND deleted_at IS NULL AND kind = 'person'`, [tenantId, body.email]);
       const fail = async (reason: string, msg = 'Email or password is incorrect. After several failed attempts, password sign-in pauses for 15 minutes (passkeys keep working).') => {
         metrics.failedLogins.inc({ reason });
         await audit.record({ ...auditBase(req), tenantId, actor: { type: 'user', id: u?.id ?? null, label: body.email }, action: 'auth.login', result: 'failure', reason, target: { type: 'user', id: u?.id ?? null, label: body.email } });
@@ -204,7 +205,7 @@ export default async function authRoutes(app: FastifyInstance) {
     method: 'POST', url: '/api/auth/step-up', summary: 'Step up to phishing-resistant authentication (DEMO STUB: simulated security key)', tag: 'Auth',
     body: z.object({ method: z.literal('security_key') }),
   }, async (req, reply) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'step up authentication');
     if (!config.demoMode) throw new AppError('FORBIDDEN', 'Security-key step-up requires WebAuthn, which is not configured. Use your identity provider\'s phishing-resistant MFA.');
     if (a.authStrength !== 'mfa' && a.authStrength !== 'phishing_resistant') throw new AppError('MFA_REQUIRED', 'Complete MFA before stepping up.');
     await db.query('UPDATE user_sessions SET revoked_at = now() WHERE id = $1', [a.sessionId]);

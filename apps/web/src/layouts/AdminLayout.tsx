@@ -6,6 +6,7 @@ import { useSession } from '../lib/session';
 import { Logo, ThemeToggle } from '../components/common';
 import { Badge, Drawer, cx } from '../components/ui';
 import { UserMenu } from './UserMenu';
+import { EmergencyBanner } from '../components/EmergencyBanner';
 
 interface NavItem { to: string; label: string; icon: ComponentType<{ className?: string }>; perms: string[]; end?: boolean; hideForOwner?: boolean }
 interface NavGroup { label?: string; items: NavItem[] }
@@ -106,6 +107,7 @@ export function AdminLayout() {
           <UserMenu />
         </header>
         <main id="main" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+          <EmergencyBanner />
           <Outlet />
         </main>
       </div>

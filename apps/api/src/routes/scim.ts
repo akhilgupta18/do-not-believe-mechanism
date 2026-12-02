@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Db } from '../db/index.ts';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { notFound } from '../lib/errors.ts';
-import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
+import { auditBase, requirePerm, route, safeName, isReservedEmail } from '../lib/http.ts';
 
 /**
  * SCIM 2.0 provisioning (RFC 7643 / RFC 7644) for Okta, Microsoft Entra ID and other IdPs.
@@ -127,7 +127,7 @@ export default async function scimRoutes(app: FastifyInstance) {
         throw new ScimError(403, 'Administrator accounts are managed in the console and cannot be changed through provisioning.', 'mutability');
       }
     };
-    const getUser = (c: ScimCtx, id: string) => db.one<UserRow>(`SELECT id, email, display_name, status, scim_external_id, created_at, updated_at FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [c.tenantId, id]);
+    const getUser = (c: ScimCtx, id: string) => db.one<UserRow>(`SELECT id, email, display_name, status, scim_external_id, created_at, updated_at FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [c.tenantId, id]);
 
     const userFields = (body: Record<string, any>) => {
       const email = String(body.userName ?? body.emails?.find?.((e: any) => e.primary)?.value ?? body.emails?.[0]?.value ?? '').trim().toLowerCase();
@@ -135,7 +135,7 @@ export default async function scimRoutes(app: FastifyInstance) {
       const display = noCtl(String(body.displayName ?? body.name?.formatted ?? [given, family].filter(Boolean).join(' ') ?? '').trim()) || email;
       return { email, display, active: body.active === undefined ? true : bool(body.active), externalId: body.externalId ? String(body.externalId).slice(0, 200) : null };
     };
-    const assertEmail = (email: string) => { if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ScimError(400, 'userName must be an email address.', 'invalidValue'); };
+    const assertEmail = (email: string) => { if (isReservedEmail(email)) throw new ScimError(400, 'userName uses a domain reserved for emergency accounts.', 'invalidValue'); if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ScimError(400, 'userName must be an email address.', 'invalidValue'); };
 
     const setActive = async (c: ScimCtx, req: FastifyRequest, u: UserRow, active: boolean) => {
       if ((u.status === 'active') === active) return;
@@ -164,7 +164,7 @@ export default async function scimRoutes(app: FastifyInstance) {
       const q = req.query as Record<string, string>;
       const f = parseFilter(q.filter, { username: 'lower(email)', externalid: 'scim_external_id', 'emails.value': 'lower(email)' });
       const { startIndex, count } = paging(q);
-      const where = `tenant_id = $1 AND deleted_at IS NULL${f ? ` AND ${f.col} = $2` : ''}`;
+      const where = `tenant_id = $1 AND deleted_at IS NULL AND kind = 'person'${f ? ` AND ${f.col} = $2` : ''}`;
       const params: unknown[] = [c.tenantId, ...(f ? [f.col.startsWith('lower') ? f.value.toLowerCase() : f.value] : [])];
       const total = (await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM users WHERE ${where}`, params))!.n;
       const rows = await db.query<UserRow>(`SELECT id, email, display_name, status, scim_external_id, created_at, updated_at FROM users WHERE ${where} ORDER BY created_at, id LIMIT ${count} OFFSET ${startIndex - 1}`, params);
@@ -277,7 +277,7 @@ export default async function scimRoutes(app: FastifyInstance) {
     const setMembers = async (c: ScimCtx, t: Db, groupId: string, ids: string[], mode: 'add' | 'remove' | 'replace') => {
       // Administrators' memberships are never changed by provisioning (like their accounts), and
       // memberships made in the console (source local/idp) are never taken over or removed.
-      const valid = ids.length ? (await t.query<{ id: string }>(`SELECT id FROM users u WHERE tenant_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL
+      const valid = ids.length ? (await t.query<{ id: string }>(`SELECT id FROM users u WHERE tenant_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL AND kind = 'person'
           AND NOT EXISTS (SELECT 1 FROM role_assignments r WHERE r.user_id = u.id AND r.role_key IN ('super_admin', 'security_admin'))`, [c.tenantId, ids])).map((r) => r.id) : [];
       if (mode === 'replace') await t.query(`DELETE FROM group_memberships WHERE group_id = $1 AND source = 'scim'`, [groupId]);
       if (mode === 'remove') { if (valid.length) await t.query(`DELETE FROM group_memberships WHERE group_id = $1 AND user_id = ANY($2::text[]) AND source = 'scim'`, [groupId, valid]); return; }

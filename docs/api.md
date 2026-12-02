@@ -41,6 +41,7 @@
 | POST | `/api/auth/accept-invite` | public | Accept an invitation and set a password (local IdP) |
 | GET | `/api/auth/oidc/:id/start` | public | Begin OIDC sign-in (redirects to the IdP) |
 | GET | `/api/auth/oidc/callback` | public | OIDC redirect URI |
+| POST | `/api/auth/emergency` | public | Emergency (break-glass) sign-in: works when SSO is down; every use raises alerts |
 | GET | `/api/auth/saml/:id/metadata` | public | SAML service provider metadata for this IdP connection |
 | GET | `/api/auth/saml/:id/start` | public | Begin SAML sign-in (redirects to the IdP) |
 | POST | `/api/auth/saml/acs` | public | SAML assertion consumer service (HTTP-POST binding) |
@@ -82,6 +83,17 @@
 | POST | `/api/users/:id/reset-mfa` | `users:write` | Reset a user's authenticator app (lost phone) and sign them out everywhere |
 | POST | `/api/users/:id/mfa-setup-link` | `users:write` | Issue a one-time link that lets the user set up their first authenticator app (24 h) |
 | DELETE | `/api/users/:id` | `users:write` | Delete (deprovision) a user |
+
+### Emergency access
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/emergency-access` | `users:read` | Break-glass accounts and active emergency sessions |
+| GET | `/api/emergency-access/status` | `apps:read` | Emergency access banner: active break-glass sessions and accounts to reseal |
+| POST | `/api/emergency-access` | signed in | Create a break-glass account (credentials are returned once) |
+| POST | `/api/emergency-access/:id/reseal` | signed in | Reseal a break-glass account: new credentials (returned once); its sessions end |
+| DELETE | `/api/emergency-access/:id` | signed in | Delete a break-glass account; its sessions end |
+| POST | `/api/emergency-access/sessions/:id/end` | signed in | End an active emergency session now |
 
 ### Groups
 

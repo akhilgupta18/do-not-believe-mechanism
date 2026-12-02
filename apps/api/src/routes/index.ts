@@ -22,10 +22,12 @@ import domainRoutes from './domains.ts';
 import agentRoutes from './agents.ts';
 import oauthRoutes from './oauth.ts';
 import mfaRoutes from './mfa.ts';
+import emergencyRoutes from './emergency.ts';
 
 export async function registerRoutes(app: FastifyInstance) {
   await authRoutes(app);
   await passkeyRoutes(app);
+  await emergencyRoutes(app);
   await directoryRoutes(app);
   await appRoutes(app);
   await connectorRoutes(app);

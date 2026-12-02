@@ -290,20 +290,23 @@ async function resolveSession(db: Db, config: Config, token: string) {
   return {
     tenantId: row.tenant_id, userId: row.user_id, email: row.email, displayName: row.display_name, roles,
     sessionId: row.id, authStrength: row.auth_strength as 'password', sessionCreatedAt: new Date(row.created_at).toISOString(),
-    state: row.state as 'active',
+    state: row.state as 'active', breakGlass: row.break_glass,
   };
 }
 
 async function loadSession(db: Db, token: string) {
   const row = await db.one<{
     id: string; tenant_id: string; user_id: string; auth_strength: string; state: string; created_at: Date; last_seen_at: Date;
-    expires_at: Date; revoked_at: Date | null; email: string; display_name: string; status: string;
+    expires_at: Date; revoked_at: Date | null; email: string; display_name: string; status: string; break_glass: boolean; kind: string;
   }>(
-    `SELECT s.id, s.tenant_id, s.user_id, s.auth_strength, s.state, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
-            u.email, u.display_name, u.status
+    `SELECT s.id, s.tenant_id, s.user_id, s.auth_strength, s.state, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.break_glass,
+            u.email, u.display_name, u.status, u.kind
        FROM user_sessions s JOIN users u ON u.id = s.user_id JOIN tenants t ON t.id = s.tenant_id AND t.status = 'active'
       WHERE s.token_hash = $1`, [sha256(token)]);
   if (!row || row.revoked_at || row.status !== 'active') return undefined;
+  // An emergency account is usable ONLY through the emergency sign-in (which raises the alarms). Any other
+  // session for it (password, passkey, SSO, however created) is refused, so no path can use it quietly.
+  if (row.kind === 'break_glass' && !row.break_glass) return undefined;
   const roles = (await db.query<{ role_key: string }>('SELECT role_key FROM role_assignments WHERE user_id = $1', [row.user_id])).map((r) => r.role_key);
   return { row, roles };
 }

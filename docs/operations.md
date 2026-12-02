@@ -97,6 +97,16 @@ Users → user → **Revoke sessions** (ends portal and app sessions immediately
 ### Audit integrity alarm
 Audit log → **Verify integrity**. If `ok=false`, the response names the first broken event. Preserve the database snapshot, compare it with the exported NDJSON or SIEM copy, and treat it as a security incident.
 
+## Break-glass access
+Sealed emergency admin accounts for when single sign-on is down (identity provider outage, broken SSO configuration, expired IdP certificate). They work even when password sign-in is turned off.
+
+- **Set up (do it now, not during an outage):** Settings → Emergency access → **New emergency account**, as a super admin who signed in with MFA in the last 30 minutes. Up to two accounts. The organization, account ID (`bg-…`), a generated password and an authenticator secret (QR code) are shown **once**. Print or write them down, add the authenticator to a dedicated phone or hardware token kept with the envelope (or keep the secret with the password), seal the envelope, and store the two accounts in different places (e.g. the office safe and a director's home safe).
+- **Use:** on the sign-in page, **Emergency sign-in** (`/login/emergency`). The session is a full super-admin session for 60 minutes; sign in again if the outage lasts longer.
+- **What happens on every use:** a critical audit event `auth.break_glass` (also streamed to your SIEM), a critical risk signal, the `dnb_break_glass_sign_ins_total` metric and the `DNBBreakGlassUsed` alert, and a red banner on every admin's console with **End it now**. Failed attempts are audited too, and five in a row lock the account for 15 minutes and raise a high risk signal (`DNBBreakGlassAttempts` fires after three).
+- **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys.
+- **After an emergency:** sign in normally and **Reseal** the account (new credentials; the opened envelope stops working). Until then, admins see "needs new credentials". Review the audit log for what the emergency session did.
+- **Test every 90 days:** sign in with each account, check the alert reached you, then reseal it.
+
 ## Backup and restore
 State lives entirely in PostgreSQL, plus secrets in your secret manager.
 
@@ -138,7 +148,7 @@ The single-server stack runs a `backup` service (Helm: `backup.enabled`, a CronJ
 - [ ] `/metrics` not exposed publicly (`DNB_METRICS_TOKEN` set; without it the API answers only direct private-network scrapes, never requests relayed by the ingress)
 - [ ] Devices managed by MDM have their MDM serial bound by an admin; SCIM tokens bound to their IdP
 - [ ] OIDC IdP configured, tested and enabled; password sign-in disabled; IdP enforces phishing-resistant MFA for admins
-- [ ] At least two super admins, and break-glass procedure documented
+- [ ] At least two super admins, and two sealed emergency accounts (Settings → Emergency access) stored in different places and tested in the last 90 days
 - [ ] Sensitivity guardrails enforced (Settings), and every app classified
 - [ ] Two or more connectors per group; connector egress restricted by NetworkPolicy or firewall to the control plane plus app CIDRs
 - [ ] Upstream apps verify `X-DNB-Signature`, and app signing secrets are rotated after owner changes

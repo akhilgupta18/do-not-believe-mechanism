@@ -15,6 +15,8 @@ export interface AuthContext {
   authStrength: AuthStrength;
   sessionCreatedAt: string;
   state: 'active' | 'mfa_pending';
+  /** Signed in with a break-glass (emergency) account. */
+  breakGlass?: boolean;
 }
 
 declare module 'fastify' {
@@ -38,6 +40,17 @@ export function requireAuth(req: FastifyRequest): AuthContext {
   if (!req.auth || req.auth.state !== 'active') throw new AppError('UNAUTHENTICATED', 'Please sign in to continue.');
   return req.auth;
 }
+
+/** An emergency (break-glass) session must not change its own sign-in credentials: that would let whoever
+ *  opened the envelope keep access after the account is resealed. */
+export function denyInEmergencySession(a: AuthContext, what: string): void {
+  if (a.breakGlass) throw new AppError('FORBIDDEN', `Emergency sessions cannot ${what}. Reseal the account from a normal sign-in instead.`);
+}
+
+/** Emergency (break-glass) accounts live at this reserved domain; no other account may use it (a database
+ *  constraint enforces it too), so no IdP, SCIM sync or invitation can claim or collide with one. */
+export const BREAK_GLASS_DOMAIN = 'break-glass.invalid';
+export const isReservedEmail = (email: string) => email.trim().toLowerCase().endsWith(`@${BREAK_GLASS_DOMAIN}`);
 
 export function requirePerm(req: FastifyRequest, ...perms: string[]): AuthContext {
   const a = requireAuth(req);

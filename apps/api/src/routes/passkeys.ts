@@ -8,7 +8,7 @@ import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
 import type { Config } from '../config.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, requireAuth, requirePerm, route, type AuthContext, safeName } from '../lib/http.ts';
+import { auditBase, requireAuth, requirePerm, route, type AuthContext, safeName, denyInEmergencySession } from '../lib/http.ts';
 import { createUserSession } from './auth.ts';
 import { getSettings } from '../services/tenant.ts';
 
@@ -64,7 +64,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
 
   // ---- Registration (signed-in user adds a passkey) ------------------------------------------
   route(app, { method: 'POST', url: '/api/auth/passkeys/register/options', summary: 'Start adding a passkey (needs a recent MFA sign-in)', tag: 'Passkeys' }, async (req) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'register passkeys');
     requireRecentStrongAuth(a);
     const existing = await db.query<{ credential_id: string; transports: AuthenticatorTransport[] }>(`SELECT credential_id, transports FROM webauthn_credentials WHERE user_id = $1`, [a.userId]);
     if (existing.length >= 10) throw new AppError('CONFLICT', 'You already have 10 passkeys. Remove one before adding another.');
@@ -82,7 +82,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
     method: 'POST', url: '/api/auth/passkeys/register/verify', summary: 'Finish adding a passkey', tag: 'Passkeys',
     body: z.object({ response: credSchema, name: safeName(60).default('Passkey') }),
   }, async (req, reply, { body }) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'register passkeys');
     requireRecentStrongAuth(a);
     const challenge = challengeOf(body.response as never);
     const ch = await consume(challenge, 'register');
@@ -172,7 +172,7 @@ export default async function passkeyRoutes(app: FastifyInstance) {
   });
 
   route(app, { method: 'DELETE', url: '/api/auth/passkeys/:id', summary: 'Remove one of my passkeys (needs a recent MFA sign-in)', tag: 'Passkeys' }, async (req) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'remove passkeys');
     requireRecentStrongAuth(a);
     const r = await db.one<{ name: string }>(`DELETE FROM webauthn_credentials WHERE id = $1 AND user_id = $2 RETURNING name`, [req.params.id, a.userId]);
     if (!r) throw notFound('Passkey');

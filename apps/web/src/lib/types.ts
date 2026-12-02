@@ -6,7 +6,13 @@ export type { Decision, DecisionOutcome, Policy, PolicyObligations, PostureCheck
 export interface SessionUser {
   id: string; email: string; displayName: string; roles: string[]; permissions: string[];
   authStrength: AuthStrength; sessionStartedAt: string;
+  /** Signed in with a break-glass (emergency) account. */
+  breakGlass?: boolean;
 }
+export interface EmergencyAccount { id: string; account: string; label: string | null; createdAt: string; sealedAt: string | null; lastUsedAt: string | null; locked: boolean; resealRequired: boolean }
+export interface EmergencySession { id: string; accountId: string; account: string; label: string | null; startedAt: string; expiresAt: string; ip: string | null }
+export interface EmergencyCredentials { id: string; label: string | null; organization: string; account: string; password: string; totpSecret: string; otpauthUri: string; sessionMinutes: number }
+export interface EmergencyStatus { activeSessions: EmergencySession[]; resealRequired: { id: string; account: string; label: string | null; lastUsedAt: string | null }[]; currentSessionIsEmergency: boolean }
 export interface SessionInfo {
   csrfToken: string; demoMode: boolean; tenant: { id: string; name: string; slug: string } | null;
   user: SessionUser | null; mfaPending: boolean; isAdmin: boolean;

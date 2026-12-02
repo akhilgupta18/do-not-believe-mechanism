@@ -84,3 +84,17 @@ groups:
         annotations:
           summary: "The latest database backup failed (an older backup exists)"
           runbook: "docs/operations.md#backup-and-restore"
+      - alert: DNBBreakGlassUsed
+        expr: sum(increase(dnb_break_glass_sign_ins_total{result="success"}[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "An emergency (break-glass) admin account signed in: confirm it is a real emergency, then reseal it"
+          runbook: "docs/operations.md#break-glass-access"
+      - alert: DNBBreakGlassAttempts
+        expr: sum(increase(dnb_break_glass_sign_ins_total{result="failure"}[15m])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated failed emergency sign-ins: someone may be guessing, or holds an old envelope"
+          runbook: "docs/operations.md#break-glass-access"

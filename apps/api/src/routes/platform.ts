@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { newId, newToken, safeEqual, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { route, safeName } from '../lib/http.ts';
+import { route, safeName, isReservedEmail } from '../lib/http.ts';
 import { inviteUrl } from '../config.ts';
 import { createTenant, DOMAIN_RE, RESERVED_SLUGS, SLUG_RE } from '../services/tenant.ts';
 
@@ -62,7 +62,7 @@ export default async function platformRoutes(app: FastifyInstance) {
     return {
       items: await db.query(`
         SELECT t.id, t.name, t.slug, t.status, t.plan, t.quotas, t.created_at,
-               (SELECT count(*)::int FROM users u WHERE u.tenant_id = t.id AND u.deleted_at IS NULL) AS users,
+               (SELECT count(*)::int FROM users u WHERE u.tenant_id = t.id AND u.deleted_at IS NULL AND u.kind = 'person') AS users,
                (SELECT count(*)::int FROM applications a WHERE a.tenant_id = t.id AND a.deleted_at IS NULL AND a.status <> 'decommissioned') AS apps,
                (SELECT count(*)::int FROM connectors c WHERE c.tenant_id = t.id AND c.deleted_at IS NULL) AS connectors,
                (SELECT count(*)::int FROM devices d WHERE d.tenant_id = t.id AND d.deleted_at IS NULL) AS devices,
@@ -119,6 +119,7 @@ export default async function platformRoutes(app: FastifyInstance) {
     if (!t) throw notFound('Tenant');
     const inv = newToken('inv');
     const email = body.email.toLowerCase();
+    if (isReservedEmail(email)) throw new AppError('VALIDATION_FAILED', 'That email domain is reserved for emergency accounts.');
     const existing = await db.one<{ id: string; status: string }>(`SELECT id, status FROM users WHERE tenant_id = $1 AND lower(email) = $2 AND deleted_at IS NULL`, [t.id, email]);
     if (existing && existing.status !== 'invited') throw new AppError('CONFLICT', 'That user already has an active account; ask a tenant admin to restore their access.');
     const userId = existing?.id ?? newId('usr');

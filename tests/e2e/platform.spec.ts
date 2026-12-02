@@ -383,3 +383,58 @@ test('settings: claim an email domain and see the exact DNS record to publish', 
   await page.getByRole('button', { name: 'Remove domain' }).click();
   await expect(page.getByTestId('domain-e2e-example.test')).toHaveCount(0);
 });
+
+test('emergency access: create a sealed account, sign in with it (everyone sees the alarm), end it, reseal', async ({ browser }) => {
+  const { totp } = await import('../../apps/api/src/lib/crypto.ts');
+  const admin = await as(browser, 'admin');
+  await admin.goto('/admin/settings');
+  await expect(admin.getByRole('heading', { name: 'Emergency access' })).toBeVisible();
+  await admin.getByRole('button', { name: 'New emergency account' }).click();
+  await admin.getByLabel('Label').fill('E2E safe');
+  await admin.getByRole('button', { name: 'Create account' }).click();
+  await expect(admin.getByRole('heading', { name: 'Seal these credentials now' })).toBeVisible();
+  await expect(admin.getByRole('img', { name: 'QR code for your authenticator app' })).toBeVisible();
+  const read = async (label: string) => (await admin.getByLabel(label, { exact: true }).innerText()).trim();
+  const creds = { org: await read('Organization'), account: await read('Emergency account'), password: await read('Emergency password'), secret: await read('Authenticator secret') };
+  expect(creds.account).toMatch(/^bg-[a-z2-7]{8}$/);
+  await shot(admin, 'emergency-credentials');
+  await admin.getByRole('button', { name: "I've sealed them" }).click();
+  await expect(admin.getByText('Sealed', { exact: true })).toBeVisible();
+
+  // Single sign-on is "down": someone opens the envelope and uses the link on the sign-in page.
+  const ctx = await browser.newContext(); const em = await ctx.newPage();
+  await em.goto('/login');
+  await em.getByRole('link', { name: 'Emergency sign-in' }).click();
+  await expect(em.getByText('This raises an alert')).toBeVisible();
+  await em.getByLabel('Organization').fill(creds.org);
+  await em.getByLabel('Emergency account').fill(creds.account);
+  await em.getByLabel('Emergency password').fill(creds.password);
+  await em.getByLabel('Authentication code').fill(totp(creds.secret));
+  await em.getByRole('button', { name: 'Sign in with emergency access' }).click();
+  await em.waitForURL(/\/admin/);
+  await expect(em.getByText('You are signed in with an emergency account')).toBeVisible();
+  await shot(em, 'emergency-session');
+
+  // Every admin sees it at once, and a super admin can end it.
+  await admin.goto('/admin');
+  await expect(admin.getByText('Emergency access is in use')).toBeVisible();
+  await expect(admin.getByText(/E2E safe/).first()).toBeVisible();
+  await shot(admin, 'emergency-alarm');
+  await admin.getByRole('button', { name: 'End it now' }).click();
+  await expect(admin.getByText('An emergency account was used and needs new credentials')).toBeVisible();
+  await em.goto('/admin');
+  await em.waitForURL(/\/login/);
+
+  // Reseal from Settings: new credentials, the warning goes away; then clean up.
+  await admin.getByRole('link', { name: /Reseal it in Settings/ }).click();
+  await admin.getByRole('button', { name: 'Reseal' }).click();
+  await admin.getByRole('button', { name: 'Issue new credentials' }).click();
+  await expect(admin.getByRole('heading', { name: 'Seal these credentials now' })).toBeVisible();
+  expect(await read('Emergency password')).not.toBe(creds.password);
+  await admin.getByRole('button', { name: "I've sealed them" }).click();
+  await expect(admin.getByText('An emergency account was used and needs new credentials')).toHaveCount(0);
+  await admin.getByRole('button', { name: 'Delete' }).click();
+  await admin.getByRole('button', { name: 'Delete account' }).click();
+  await expect(admin.getByText('No emergency accounts')).toBeVisible();
+  await ctx.close();
+});

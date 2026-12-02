@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { newTotpSecret, sha256, verifyTotp } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
-import { auditBase, requireAuth, route, type AuthContext } from '../lib/http.ts';
+import { auditBase, requireAuth, route, type AuthContext, denyInEmergencySession } from '../lib/http.ts';
 import { requireRecentStrongAuth } from './passkeys.ts';
 import { SESSION_COOKIE } from '../app.ts';
 
@@ -59,7 +59,7 @@ export default async function mfaRoutes(app: FastifyInstance) {
     method: 'POST', url: '/api/auth/mfa/enroll', summary: 'Start authenticator-app setup (returns the secret and an otpauth:// URI)', tag: 'Auth',
     rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: perSession }, body: z.object({ setupToken: z.string().max(200).optional() }).optional(),
   }, async (req, _r, { body }) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'change the authenticator');
     const u = await loadUser(a.userId);
     if (!u) throw new AppError('UNAUTHENTICATED', 'Please sign in again.');
     if (!u.password_hash) throw new AppError('CONFLICT', 'Your organization\'s single sign-on handles MFA for your account.');
@@ -92,7 +92,7 @@ export default async function mfaRoutes(app: FastifyInstance) {
     method: 'POST', url: '/api/auth/mfa/enroll/verify', summary: 'Confirm authenticator-app setup with a current code', tag: 'Auth',
     rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: perSession }, body: z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') }),
   }, async (req, _r, { body }) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'change the authenticator');
     const u = await loadUser(a.userId);
     // Only the session that started the setup may confirm it: someone with just the password can't burn
     // the real user's setup with wrong codes.
@@ -123,7 +123,7 @@ export default async function mfaRoutes(app: FastifyInstance) {
   });
 
   route(app, { method: 'DELETE', url: '/api/auth/mfa', summary: 'Remove my authenticator app (requires a recent MFA sign-in)', tag: 'Auth' }, async (req) => {
-    const a = requireAuth(req);
+    const a = requireAuth(req); denyInEmergencySession(a, 'change the authenticator');
     requireRecentStrongAuth(a, 'removing your authenticator app');
     const u = await loadUser(a.userId);
     if (!u?.mfa_enrolled) throw new AppError('NOT_FOUND', 'No authenticator app is set up.');

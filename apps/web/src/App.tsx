@@ -5,6 +5,7 @@ import { useSession } from './lib/session';
 import { Logo } from './components/common';
 import { ButtonLink, EmptyState, Skeleton } from './components/ui';
 import { LoginPage } from './pages/Login';
+import { EmergencyLoginPage } from './pages/EmergencyLogin';
 import { AcceptInvitePage } from './pages/AcceptInvite';
 import { PortalLayout } from './layouts/PortalLayout';
 import { AdminLayout } from './layouts/AdminLayout';
@@ -119,6 +120,7 @@ export function App() {
     <Routes>
       <Route path="/" element={<Home />} />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/login/emergency" element={<EmergencyLoginPage />} />
       <Route path="/accept-invite" element={<AcceptInvitePage />} />
       <Route path="/portal" element={<RequireAuth><PortalLayout /></RequireAuth>}>
         <Route index element={<PortalHome />} />

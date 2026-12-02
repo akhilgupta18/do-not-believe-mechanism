@@ -5,7 +5,7 @@ import { ROLE_PERMISSIONS, type RoleKey } from '@dnb/shared';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { inviteUrl } from '../config.ts';
-import { auditBase, patchSchema, requirePerm, route, likeParam, safeName, safeText } from '../lib/http.ts';
+import { auditBase, patchSchema, requirePerm, route, likeParam, safeName, safeText, isReservedEmail } from '../lib/http.ts';
 
 const ROLE_KEYS = Object.keys(ROLE_PERMISSIONS) as [RoleKey, ...RoleKey[]];
 const listQuery = z.object({ q: z.string().max(100).optional(), status: z.enum(['invited', 'active', 'disabled']).optional(), groupId: z.string().max(64).optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) });
@@ -36,7 +36,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'users:read');
     const like = likeParam(query.q);
     // The same filter for the page and for the total (pagination and "N of M" must agree).
-    const where = `u.tenant_id = $1 AND u.deleted_at IS NULL
+    const where = `u.tenant_id = $1 AND u.deleted_at IS NULL AND u.kind = 'person'
           AND ($2::text IS NULL OR lower(u.email) LIKE $2 OR lower(u.display_name) LIKE $2)
           AND ($3::text IS NULL OR u.status = $3)
           AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM group_memberships m WHERE m.user_id = u.id AND m.group_id = $4))`;
@@ -54,7 +54,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
 
   route(app, { method: 'GET', url: '/api/users/:id', summary: 'User detail with groups, roles, devices and sessions', tag: 'Users', permission: 'users:read' }, async (req) => {
     const a = requirePerm(req, 'users:read');
-    const u = await db.one(`SELECT id, email, display_name, status, mfa_enrolled, last_login_at, created_at, idp_id, failed_logins, locked_until FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
+    const u = await db.one(`SELECT id, email, display_name, status, mfa_enrolled, last_login_at, created_at, idp_id, failed_logins, locked_until FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     const [groups, roles, devices, sessions, risk] = await Promise.all([
       db.query(`SELECT g.id, g.name, m.source FROM group_memberships m JOIN groups g ON g.id = m.group_id WHERE m.user_id = $1 AND g.deleted_at IS NULL ORDER BY g.name`, [req.params.id]),
@@ -73,6 +73,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
   }, async (req, reply, { body }) => {
     const a = requirePerm(req, 'users:write');
     if (body.roles.includes('super_admin') && !a.roles.includes('super_admin')) throw new AppError('FORBIDDEN', 'Only super admins can grant the super admin role.');
+    if (isReservedEmail(body.email)) throw new AppError('VALIDATION_FAILED', 'That email domain is reserved for emergency accounts.', { fields: [{ path: 'email', message: 'Reserved domain' }] });
     const exists = await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND lower(email) = lower($2) AND deleted_at IS NULL`, [a.tenantId, body.email]);
     if (!exists) await assertQuota(db, a.tenantId, 'users');
     if (exists) throw new AppError('CONFLICT', 'A user with this email already exists.');
@@ -99,10 +100,10 @@ export default async function directoryRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'users:write');
     if (body.status === 'disabled' && req.params.id === a.userId) throw new AppError('VALIDATION_FAILED', 'You cannot disable your own account.');
     await assertCanManage(db, a, req.params.id!);
-    const u = await db.one<{ email: string; status: string }>(`SELECT email, status FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
+    const u = await db.one<{ email: string; status: string }>(`SELECT email, status FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     if (body.status === 'active' && u.status === 'invited') throw new AppError('VALIDATION_FAILED', 'Invited users become active when they accept their invitation.');
-    await db.query(`UPDATE users SET display_name = COALESCE($3, display_name), status = COALESCE($4, status), updated_at = now() WHERE tenant_id = $1 AND id = $2`, [a.tenantId, req.params.id, body.displayName ?? null, body.status ?? null]);
+    await db.query(`UPDATE users SET display_name = COALESCE($3, display_name), status = COALESCE($4, status), updated_at = now() WHERE tenant_id = $1 AND id = $2 AND kind = 'person'`, [a.tenantId, req.params.id, body.displayName ?? null, body.status ?? null]);
     if (body.status === 'disabled') {
       await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [req.params.id]);
       await db.query(`UPDATE access_sessions SET terminated_at = now(), terminated_by = $2, termination_reason = 'user disabled' WHERE user_id = $1 AND terminated_at IS NULL`, [req.params.id, a.userId]);
@@ -116,7 +117,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     body: z.object({ roles: z.array(z.enum(ROLE_KEYS)).max(5) }),
   }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'users:write');
-    const target = await db.one<{ email: string }>(`SELECT email FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
+    const target = await db.one<{ email: string }>(`SELECT email FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!target) throw notFound('User');
     const current = (await db.query<{ role_key: string }>(`SELECT role_key FROM role_assignments WHERE user_id = $1`, [req.params.id])).map((r) => r.role_key);
     const touchesSuper = current.includes('super_admin') !== body.roles.includes('super_admin');
@@ -134,7 +135,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
   route(app, { method: 'POST', url: '/api/users/:id/revoke-sessions', summary: 'Sign the user out everywhere and end app sessions', tag: 'Users', permission: 'users:write' }, async (req) => {
     const a = requirePerm(req, 'users:write', 'sessions:write');
     await assertCanManage(db, a, req.params.id!);
-    const u = await db.one<{ email: string }>(`SELECT email FROM users WHERE tenant_id = $1 AND id = $2`, [a.tenantId, req.params.id]);
+    const u = await db.one<{ email: string }>(`SELECT email FROM users WHERE tenant_id = $1 AND id = $2 AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     const s = await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id`, [req.params.id]);
     const as = await db.query(`UPDATE access_sessions SET terminated_at = now(), terminated_by = $2, termination_reason = 'revoked by admin' WHERE user_id = $1 AND terminated_at IS NULL RETURNING id`, [req.params.id, a.userId]);
@@ -147,7 +148,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     if (a.userId === req.params.id) throw new AppError('FORBIDDEN', 'Ask another administrator to reset your authenticator app.');
     await assertCanManage(db, a, req.params.id!);
     const u = await db.one<{ email: string }>(`UPDATE users SET mfa_secret_enc = NULL, mfa_enrolled = false, mfa_last_step = NULL, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL, mfa_failures = 0, updated_at = now()
-                                               WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING email`, [a.tenantId, req.params.id]);
+                                               WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person' RETURNING email`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     const s = await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id`, [req.params.id]);
     await audit.record({ ...auditBase(req), action: 'user.mfa_reset', result: 'success', target: { type: 'user', id: req.params.id, label: u.email }, details: { sessionsRevoked: s.length } });
@@ -160,7 +161,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     rateLimit: { max: 20, timeWindow: '1 minute' } }, async (req) => {
     const a = requirePerm(req, 'users:write');
     await assertCanManage(db, a, req.params.id!);
-    const u = await db.one<{ email: string; status: string; password_hash: string | null }>(`SELECT email, status, password_hash FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
+    const u = await db.one<{ email: string; status: string; password_hash: string | null }>(`SELECT email, status, password_hash FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     if (!u.password_hash || u.status !== 'active') throw new AppError('CONFLICT', 'Setup links are for active accounts that sign in with a password (single sign-on users get MFA from their identity provider).');
     return issueSetupLink(req, a, req.params.id!, u.email);
@@ -170,7 +171,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'users:write');
     if (req.params.id === a.userId) throw new AppError('VALIDATION_FAILED', 'You cannot delete your own account.');
     await assertCanManage(db, a, req.params.id!);
-    const u = await db.one<{ email: string }>(`UPDATE users SET deleted_at = now(), status = 'disabled' WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING email`, [a.tenantId, req.params.id]);
+    const u = await db.one<{ email: string }>(`UPDATE users SET deleted_at = now(), status = 'disabled' WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person' RETURNING email`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [req.params.id]);
     await db.query(`UPDATE access_sessions SET terminated_at = now(), terminated_by = $2, termination_reason = 'user deleted' WHERE user_id = $1 AND terminated_at IS NULL`, [req.params.id, a.userId]);
@@ -233,7 +234,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     if (!g) throw notFound('Group');
     let added = 0;
     for (const uid of body.userIds) {
-      const u = await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, uid]);
+      const u = await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, uid]);
       if (!u) continue;
       const r = await db.query(`INSERT INTO group_memberships (tenant_id, group_id, user_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING user_id`, [a.tenantId, req.params.id, uid]);
       added += r.length;
