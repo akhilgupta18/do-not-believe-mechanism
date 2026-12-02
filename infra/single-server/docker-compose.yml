@@ -24,7 +24,7 @@ services:
     networks: [backend]
 
   api:
-    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.0}"
+    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.1}"
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:
@@ -50,7 +50,7 @@ services:
   # it can write backups but not read them. Restore (the private key is piped in, never stored here):
   #   docker compose stop api && docker compose run --rm -T backup restore latest --yes < private-key.txt
   backup:
-    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.0}"
+    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.1}"
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:

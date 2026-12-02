@@ -10,7 +10,7 @@
 name: dnb-connector
 
 x-connector: &connector
-  image: "ghcr.io/akhilgupta18/dnb-connector:${DNB_VERSION:-0.1.0}"
+  image: "ghcr.io/akhilgupta18/dnb-connector:${DNB_VERSION:-0.1.1}"
   restart: unless-stopped        # a revoked connector exits with status 3 (Docker restarts it with back-off): check `docker compose logs`
   read_only: true
   security_opt: ["no-new-privileges:true"]

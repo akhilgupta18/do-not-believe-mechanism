@@ -31,13 +31,15 @@ The apps domain must not contain the console host (apps never share the console'
 
 - `ghcr.io/akhilgupta18/dnb-api:<version>` (control plane, broker and console)
 - `ghcr.io/akhilgupta18/dnb-connector:<version>` (connector)
+- `ghcr.io/akhilgupta18/dnb-backup:<version>` (encrypted backups and restore, from 0.1.1)
 
 If you can't pull them (air-gapped network, private registry), build and push your own from a checkout of this repository, then use your image names wherever this guide shows the ones above:
 
 ```bash
-docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.0 .
-docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.0 .
-docker push registry.example.com/dnb-api:0.1.0 && docker push registry.example.com/dnb-connector:0.1.0
+docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.1 .
+docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.1 .
+docker build -f infra/docker/backup.Dockerfile    -t registry.example.com/dnb-backup:0.1.1 .
+for i in api connector backup; do docker push registry.example.com/dnb-$i:0.1.1; done
 ```
 
 When you use your own registry, also set `DNB_CONNECTOR_IMAGE` on the control plane so the connector commands shown in the console point at your image.
@@ -110,6 +112,7 @@ Continue with [Connectors on a Docker host](#connectors-on-a-docker-host) when y
 
 - **Backups:** the `backup` service backs up the database daily, encrypted. Before the first start, run `docker compose run --rm backup keygen`, put the public key in `.env` as `BACKUP_AGE_RECIPIENTS` and store the private key offline. Set `BACKUP_S3_*` for an off-site copy. The console warns when backups stop. Restore with one command: see [Backup and restore](operations.md#backup-and-restore). Also keep a copy of `DNB_ENCRYPTION_KEY`, stored separately from the backups.
 - **Upgrade:** take a backup (`docker compose run --rm backup backup`), set `DNB_VERSION` in `.env` to the new release, then `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
+- **From 0.1.0 to 0.1.1:** 0.1.0 has no `backup` service, so take this one backup with `docker compose exec -T postgres pg_dumpall -U postgres > before-0.1.1.sql` (not encrypted: keep it safe). Then replace `docker-compose.yml` and `Caddyfile` with the new ones from `infra/single-server/`, add the `BACKUP_*` settings from `.env.example` to your `.env`, and upgrade as above. Upgrade the connectors too.
 - **Roll back:** set the previous `DNB_VERSION` and run `docker compose up -d`. If a migration must be undone, restore the pre-upgrade dump.
 - **Logs:** `docker compose logs -f api` (structured JSON lines).
 - **Metrics:** set `DNB_METRICS_TOKEN`, then scrape `https://access.example.com/metrics` with that bearer token.
@@ -278,11 +281,11 @@ helm upgrade --install dnb-connector ./infra/helm/dnb-connector -n dnb-connector
 
 ## For maintainers: publishing a release
 
-1. Bump `version` and `appVersion` in `infra/helm/dnb-platform/Chart.yaml` and `infra/helm/dnb-connector/Chart.yaml`, and the default `DNB_VERSION`/image tags in `infra/single-server/.env.example`, `infra/single-server/docker-compose.yml`, `infra/connector-docker/docker-compose.yml`, `infra/kubernetes/*.yaml` and `DNB_CONNECTOR_IMAGE`'s default.
+1. Bump `version` in every `package.json` (then `npm install --package-lock-only --ignore-scripts`), `AGENT_VERSION` in `apps/agent/src/agent.ts`, `VERSION` in `apps/connector/src/connector.ts`, the API version in `apps/api/src/lib/http.ts`, `version` and `appVersion` in `infra/helm/dnb-platform/Chart.yaml` and `infra/helm/dnb-connector/Chart.yaml`, and the default `DNB_VERSION`/image tags in `infra/single-server/.env.example`, `infra/single-server/docker-compose.yml`, `infra/connector-docker/docker-compose.yml`, `infra/kubernetes/*.yaml` and `DNB_CONNECTOR_IMAGE`'s default.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The **Release images** workflow (`.github/workflows/release.yml`):
    - checks that the tag matches the charts' `appVersion`;
    - runs the test suites;
-   - builds both images for amd64 and arm64 and scans them (Trivy, HIGH/CRITICAL);
+   - builds the three images for amd64 and arm64 and scans them (Trivy, HIGH/CRITICAL);
    - pushes `X.Y.Z`, `X.Y` and `latest` with provenance and an SBOM.
-4. The first time, open each package on GitHub (`dnb-api`, `dnb-connector`) → *Package settings* and make it **public**. New GHCR packages from a private repository are private, so outside users can't pull them until you do.
+4. The first time, open each package on GitHub (`dnb-api`, `dnb-connector`, `dnb-backup`) → *Package settings* and make it **public**. New GHCR packages from a private repository are private, so outside users can't pull them until you do.

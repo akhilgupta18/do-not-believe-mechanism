@@ -1,6 +1,6 @@
 {
   "name": "@dnb/web",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,8 +10,8 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
-    "@dnb/policy": "0.1.0",
-    "@dnb/shared": "0.1.0",
+    "@dnb/policy": "0.1.1",
+    "@dnb/shared": "0.1.1",
     "@simplewebauthn/browser": "^14.0.0",
     "lucide-react": "^1.80.0",
     "qrcode-generator": "2.0.4",

@@ -1,6 +1,6 @@
 name: Release images
 # Push a tag vX.Y.Z (equal to the Helm charts' appVersion) to publish multi-architecture images:
-#   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y, latest) and ghcr.io/<owner>/dnb-connector:X.Y.Z (+ X.Y, latest)
+#   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y, latest), dnb-connector and dnb-backup (same tags)
 # The suites run first; each image is scanned (Trivy, HIGH/CRITICAL) before it is pushed.
 on:
   push: { tags: ["v*.*.*"] }

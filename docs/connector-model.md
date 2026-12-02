@@ -57,7 +57,7 @@ The console (Connectors → Deploy connector) generates the token and shows copy
 docker run -d --name dnb-connector --restart unless-stopped \
   -e DNB_CONTROL_PLANE_URL=https://access.example.com \
   -e DNB_ENROLLMENT_TOKEN=<token> \
-  -v dnb-connector:/var/lib/dnb-connector ghcr.io/akhilgupta18/dnb-connector:0.1.0
+  -v dnb-connector:/var/lib/dnb-connector ghcr.io/akhilgupta18/dnb-connector:0.1.1
 
 # Helm (StatefulSet; each replica keeps its credential on a small persistent volume)
 helm upgrade --install dnb-connector ./infra/helm/dnb-connector \

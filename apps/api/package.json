@@ -1,6 +1,6 @@
 {
   "name": "@dnb/api",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,8 +10,8 @@
     "seed": "tsx src/db/cli.ts seed"
   },
   "dependencies": {
-    "@dnb/policy": "0.1.0",
-    "@dnb/shared": "0.1.0",
+    "@dnb/policy": "0.1.1",
+    "@dnb/shared": "0.1.1",
     "@electric-sql/pglite": "^0.6.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.3",

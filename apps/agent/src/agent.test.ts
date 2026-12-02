@@ -7,7 +7,7 @@ import { mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { X509Certificate } from 'node:crypto';
-import { DeviceAgent, AgentError } from './agent.ts';
+import { AGENT_VERSION, DeviceAgent, AgentError } from './agent.ts';
 import type { Facts } from './collectors.ts';
 import { Client, createHarness, type Harness } from '../../../tests/helpers/harness.ts';
 
@@ -46,7 +46,7 @@ describe('device agent', () => {
     const cert = new X509Certificate(agent.state!.certPem!);
     expect(cert.checkPrivateKey((await import('node:crypto')).createPrivateKey(agent.state!.keyPem))).toBe(true);
     const row = await h.db.one<{ user_id: string; managed: boolean; agent_version: string; serial_number: string; cert_fingerprint: string | null }>(`SELECT user_id, managed, agent_version, serial_number, cert_fingerprint FROM devices WHERE id = $1`, [deviceId]);
-    expect(row).toMatchObject({ user_id: 'usr_alice', managed: true, agent_version: '0.1.0', serial_number: 'C02TEST' }); // managed only after the admin attestation above
+    expect(row).toMatchObject({ user_id: 'usr_alice', managed: true, agent_version: AGENT_VERSION, serial_number: 'C02TEST' }); // managed only after the admin attestation above
     expect(row!.cert_fingerprint).toBeTruthy();
     // The code is single-use.
     await expect(new DeviceAgent({ stateDir: mkdtempSync(join(tmpdir(), 'dnba-')), log: quiet, collect: async () => facts }).enroll(url, code)).rejects.toMatchObject({ status: 401 });

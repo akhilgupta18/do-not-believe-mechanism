@@ -65,7 +65,7 @@ Step by step, from an empty server or cluster to users opening private apps: **[
 - **Single server** (Docker Compose, automatic HTTPS): `infra/single-server/`, about 20 minutes.
 - **Kubernetes** (Helm, high availability): `infra/helm/`.
 
-Images are published to `ghcr.io/akhilgupta18/dnb-api` and `ghcr.io/akhilgupta18/dnb-connector` (amd64 and arm64) for every release tag.
+Images are published to `ghcr.io/akhilgupta18/dnb-api`, `dnb-connector` and `dnb-backup` (amd64 and arm64) for every release tag.
 
 ## Documentation
 **[Installation guide](docs/install.md)** · **[Design document](docs/DESIGN.md)** · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Policy model](docs/policy-model.md) · [Connector model](docs/connector-model.md) · [Onboarding guide](docs/onboarding.md) · [Deployment](docs/deployment.md) · [Operations](docs/operations.md) · [API reference](docs/api.md) · [Developer guide](docs/developer-guide.md) · [Demo walkthrough](docs/demo-walkthrough.md) · [Task tracker](docs/TASKS.md)
