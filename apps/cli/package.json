@@ -5,5 +5,5 @@
   "type": "module",
   "bin": { "dnb": "src/cli.ts" },
   "scripts": { "start": "tsx src/cli.ts" },
-  "dependencies": { "ws": "^8.23.0" }
+  "dependencies": { "ws": "^8.23.1" }
 }
