@@ -1,5 +1,5 @@
 # Backup / restore tool (infra/backup/dnb-backup.sh). Same PostgreSQL major version as the database.
-FROM postgres:16-alpine
+FROM postgres:19-alpine
 # Alpine security fixes released after the base image was built; age encrypts, rclone uploads to S3.
 # gosu only serves the base image's server entrypoint (dropping root): this image never runs the server,
 # already runs as postgres, and gosu's bundled Go runtime carries known CVEs, so it is removed.
