@@ -47,7 +47,7 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 ## 4. Gaps to close before a real customer
 
 1. **MDM and EDR adapters (Intune, Jamf, CrowdStrike).** The biggest practical gap: without them, "managed" and "compliant" have to be set by an admin by hand. Buildable now, given sandbox or trial tenants for each vendor.
-2. **Email and notifications.** Invitations and alerts (emergency access, lockouts, connectors, backups) are emailed through the customer's own SMTP server. Still to do: Slack and Teams, and OAuth sign-in for mail accounts that no longer allow SMTP passwords.
+2. **Email and notifications.** Done: invitations and alerts through the customer's own SMTP server, and alerts in Slack and Teams. Still to do: OAuth sign-in for mail accounts that no longer allow SMTP passwords, if a customer needs it.
 3. **Signed native device agent.** Rolling out to 1,000 laptops through an MDM realistically needs signed builds: an Apple Developer ID with notarization (macOS), a code-signing certificate (Windows). Production keys should live in the TPM / Secure Enclave.
 4. **Procurement evidence.** An external penetration test report and a security whitepaper (how the software protects data, what it stores, where). Self-hosted, customers assess the *software*; SOC 2 / ISO 27001 cover a vendor's own operations, so they become necessary only when we host (§6).
 5. **Cloud KMS adapters.** AWS KMS (planned in TASKS.md, tested with LocalStack, then a real account) and GCP KMS (§8) `KeyProvider` implementations.
@@ -79,7 +79,7 @@ What would bring stage 3 forward: first customers that are small companies witho
 | Item | Can be built in-repo now | Needs an outside party |
 |---|---|---|
 | Intune / Jamf / CrowdStrike adapters | ✅ (needs sandbox credentials) | Vendor sandbox tenants |
-| Email / Slack notifications | ✅ | An SMTP relay or provider account to send for real |
+| Email / Slack / Teams notifications | ✅ (`make demo-notifications`) | A mailbox with SMTP, a Slack workspace and a Teams channel to check it for real |
 | AWS / GCP KMS providers | ✅ (code; AWS testable here with LocalStack) | Cloud accounts for a final check; GCP has no emulator |
 | Signed native agent builds | Partially (build pipeline) | Apple / Windows signing certificates, real devices |
 | Penetration test | Preparation only | Pentest firm |

@@ -269,6 +269,11 @@
 | POST | `/api/settings/email/test` | `settings:write` | Send a test email to yourself |
 | GET | `/api/settings/alerts` | `settings:read` | Security alerts by email: what is sent and to whom |
 | PUT | `/api/settings/alerts` | `settings:write` | Choose which alerts are emailed and to whom |
+| GET | `/api/settings/alert-channels` | `settings:read` | Slack and Teams channels that get alerts (never the webhook URL) |
+| POST | `/api/settings/alert-channels` | `settings:write` | Send alerts to a Slack or Teams channel (incoming webhook) |
+| PATCH | `/api/settings/alert-channels/:id` | `settings:write` | Change, pause or resume a Slack or Teams channel |
+| DELETE | `/api/settings/alert-channels/:id` | `settings:write` | Stop alerts to a Slack or Teams channel and delete its webhook |
+| POST | `/api/settings/alert-channels/:id/test` | `settings:write` | Post a test message to the channel |
 | GET | `/api/settings` | `settings:read` | Tenant settings (guardrails, posture profile, sign-in) |
 | PATCH | `/api/settings` | `settings:write` | Update tenant settings (super admin) |
 

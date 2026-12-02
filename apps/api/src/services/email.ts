@@ -105,18 +105,18 @@ async function deliver(d: Pick<AppDeps, 'config' | 'keys'>, s: EmailSettingsRow,
 
 // ---- Message layout ------------------------------------------------------------------------------
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-export interface Layout { title: string; intro: string[]; items?: { title: string; detail: string }[]; button?: { label: string; url: string }; footer: string[] }
+export interface Layout { title: string; intro: string[]; /** An empty title leaves only the detail. */ items?: { title: string; detail: string }[]; button?: { label: string; url: string }; footer: string[] }
 
 /** The same content as plain text and as simple HTML (no images, no tracking, nothing loaded from elsewhere). */
 export function layout(l: Layout): { text: string; html: string } {
-  const text = [l.title, ...l.intro, ...(l.items ?? []).map((i) => `* ${i.title}\n  ${i.detail}`), ...(l.button ? [`${l.button.label}:\n${l.button.url}`] : []), `--\n${l.footer.join('\n')}`].join('\n\n') + '\n';
+  const text = [l.title, ...l.intro, ...(l.items ?? []).map((i) => (i.title ? `* ${i.title}\n  ${i.detail}` : i.detail)), ...(l.button ? [`${l.button.label}:\n${l.button.url}`] : []), `--\n${l.footer.join('\n')}`].join('\n\n') + '\n';
   const p = (s: string, style = '') => `<p style="margin:0 0 14px;${style}">${esc(s)}</p>`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(l.title)}</title></head>
 <body style="margin:0;padding:24px;background:#f1f5f9;font:15px/1.5 -apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a">
 <div style="max-width:560px;margin:0 auto;padding:28px;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px">
 <h1 style="margin:0 0 14px;font-size:19px">${esc(l.title)}</h1>
 ${l.intro.map((s) => p(s)).join('\n')}
-${(l.items ?? []).map((i) => `<div style="margin:0 0 12px;padding:10px 14px;border-left:3px solid #4f46e5;background:#f8fafc"><strong>${esc(i.title)}</strong><br>${esc(i.detail)}</div>`).join('\n')}
+${(l.items ?? []).map((i) => `<div style="margin:0 0 12px;padding:10px 14px;border-left:3px solid #4f46e5;background:#f8fafc">${i.title ? `<strong>${esc(i.title)}</strong><br>` : ''}${esc(i.detail)}</div>`).join('\n')}
 ${l.button ? `<p style="margin:20px 0"><a href="${esc(l.button.url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#4f46e5;color:#ffffff;text-decoration:none">${esc(l.button.label)}</a></p>
 <p style="margin:0 0 14px;font-size:12px;color:#475569;word-break:break-all">Or copy this address: ${esc(l.button.url)}</p>` : ''}
 ${l.footer.map((s) => p(s, 'margin-bottom:4px;font-size:12px;color:#64748b')).join('\n')}

@@ -25,6 +25,7 @@ import mfaRoutes from './mfa.ts';
 import emergencyRoutes from './emergency.ts';
 import emergencyModeRoutes from './emergencyMode.ts';
 import emailRoutes from './email.ts';
+import alertChannelRoutes from './alertChannels.ts';
 
 export async function registerRoutes(app: FastifyInstance) {
   await authRoutes(app);
@@ -47,6 +48,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await platformRoutes(app);
   await domainRoutes(app);
   await emailRoutes(app);
+  await alertChannelRoutes(app);
   await agentRoutes(app);
   await oauthRoutes(app);
   await mfaRoutes(app);

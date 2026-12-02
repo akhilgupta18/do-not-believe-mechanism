@@ -630,7 +630,7 @@ Open **risk signals** add to a user's risk score (low 10, medium 25, high 50, cr
 ### 14.5 Email and alerts
 - **Mail server per organization** (`email_settings`, Settings → Email): SMTP with a verified certificate, the password envelope-encrypted and tied to the server and username it was entered for. Public addresses and mail ports only, checked on the address actually connected to; internal relays need the operator's allowlist (`DNB_SMTP_ALLOWED_HOSTS`).
 - **Invitations** are sent while the admin waits, with the link on screen as a fallback.
-- **Alerts** (`alert_channels`, Settings → Alerts) read the audit log from a cursor, like a SIEM destination: emergency access, lockouts (`user.locked`), connectors, and backups (a change of the installation's backup state becomes one audit event per organization). Events during a pause are sent together: 2 minutes, or 15 after lockouts alone, since anyone can cause those. Emergency events never wait. Failures back off and are retried; a lease keeps replicas from sending twice.
+- **Alerts** (`alert_channels`, Settings → Alerts) read the audit log from a cursor, like a SIEM destination: emergency access, lockouts (`user.locked`), connectors, backups (a change of the installation's backup state becomes one audit event per organization) and policy requests. Channels are email, Slack and Teams; a webhook URL is a credential, so it is encrypted and write-only. Events during a pause are sent together: 2 minutes, or 15 after lockouts alone, since anyone can cause those. Emergency events never wait. Failures back off and are retried; a lease keeps replicas from sending twice.
 
 ## 15. Security architecture
 
@@ -663,7 +663,7 @@ KEK provider (env key, or HashiCorp Vault Transit; AWS/GCP KMS via the KeyProvid
         └── AES-256-GCM secrets:  v2.<dataKeyId>.<iv>.<tag>.<ciphertext>,  AAD = "<dataKeyId>|<purpose>"
 ```
 
-- **Encrypted fields**: MFA seeds, IdP client secrets, device-CA private keys, SIEM auth headers and signing secrets, the mail server password, integration webhook secrets, app signing secrets. The system key protects the OIDC state cookie and derives the replica-to-replica HMAC key.
+- **Encrypted fields**: MFA seeds, IdP client secrets, device-CA private keys, SIEM auth headers and signing secrets, the mail server password, Slack and Teams webhook URLs, integration webhook secrets, app signing secrets. The system key protects the OIDC state cookie and derives the replica-to-replica HMAC key.
 - **Binding**: a ciphertext can't be moved to another field (AAD) or opened in another tenant (key ownership check).
 - **Performance**: unwrapped keys cached 10 minutes; KMS calls stay off the hot path.
 - **Rotation**: KEK rotation re-wraps data keys only; tenant key rotation (operator or the tenant's super admin) creates a new version and re-encrypts that tenant's secrets. The old key is retired, and a leased sweep re-encrypts stragglers and destroys it once unreferenced after a 10-minute grace period (safe with many replicas).
@@ -742,6 +742,7 @@ History and methodology: [perf/baseline.md](perf/baseline.md); re-run with `npm 
 | Agent misbehaving | Disable the agent; or the tenant **kill switch**; review its activity page |
 | Customer non-payment | Operator suspend (instant), reactivate later |
 | Customer leaves | Suspend → export audit → crypto-shred |
+| Alerts not arriving | Settings → Email / Alerts show the last error; send a test; alerts wait and are retried |
 | SIEM failing | Fix destination; delivery resumes from the cursor; retention refuses until caught up |
 | Audit integrity alarm | Verify chain and anchors; compare with SIEM copy |
 | Key rotation | KEK: new key + previous list → `rotate-kek` → remove old; tenant: Settings → Data encryption → Rotate |
@@ -822,6 +823,7 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
 ### Day 4 — Visibility
 22. **Audit log** → review; **Verify integrity**.
 23. **Audit log → Streaming** → add your SIEM (Splunk HEC / JSON / NDJSON) and verify delivery.
+    **Settings → Email**, **Alerts by email** and **Alerts in Slack and Teams** → set them up and send a test to each.
 24. **Risk signals**, **Access sessions** and **Overview** dashboards: learn what normal looks like.
 25. Grant roles sparingly: `security_admin` for your security team, `app_owner` for app teams, `auditor` for compliance.
 
@@ -1027,7 +1029,7 @@ The backend suites run on both PGlite and real PostgreSQL.
 ## 30. Limitations, residual risks and roadmap
 
 **Not built yet (product gaps):**
-- **Email/Slack notifications** (invites and links are shown in the console).
+- **OAuth sign-in for mail servers** (email uses SMTP with a username and password, or a relay).
 - **MDM/EDR vendor adapters** (Intune, Jamf, CrowdStrike): the platform accepts signed webhooks; vendors need a small adapter.
 - **AWS/GCP KMS** providers (interface ready; Vault Transit supported).
 - **OS key-store integration** in the device agent (Keychain, Windows store, NSS) and hardware-backed keys (TPM / Secure Enclave); **signed native agent builds**.

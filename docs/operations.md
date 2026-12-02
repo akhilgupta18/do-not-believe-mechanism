@@ -47,6 +47,7 @@ This auto-instruments HTTP, Fastify and pg.
 | `dnb_audit_events_total` | counter | action, result | Audit throughput |
 | `dnb_audit_sink_deliveries_total` | counter | result | Audit batches delivered to SIEM destinations |
 | `dnb_emails_total` | counter | kind, result | Emails handed to the mail server (test, invite, alert) |
+| `dnb_chat_messages_total` | counter | kind, result | Alerts posted to Slack and Teams |
 | `dnb_database_up` | gauge | | 1 if this replica reached PostgreSQL at the last scrape (3 s timeout) |
 | `dnb_break_glass_sign_ins_total` | counter | result | Emergency (break-glass) sign-in attempts |
 | `dnb_emergency_mode_apps` | gauge | | Apps currently in emergency mode |
@@ -113,9 +114,14 @@ Each organization sends through its own mail server. Without one, nothing is ema
 - **Not supported:** Microsoft 365 and Google accounts that only allow OAuth sign-in. Use an SMTP relay, an app password or a mail service such as Amazon SES.
 - **Rules:** the certificate is always verified (internal CA: `NODE_EXTRA_CA_CERTS`). Ports 25, 465, 587 and 2525. A server on an internal address must first be allowed by the operator with `DNB_SMTP_ALLOWED_HOSTS` (single server: `SMTP_ALLOWED_HOSTS` in `.env`; Helm: `smtpAllowedHosts`); only such a relay may be used without encryption, and never with a password. Changing the server or username needs the password again.
 - **Invitations** are emailed when you invite someone. The link is also shown once, in case the email does not arrive. **Invite again** on the user's page sends a new link; the old one stops working.
-- **Alerts** start as soon as email is set up: emergency accounts and emergency mode, locked accounts (`user.locked`), connectors going offline and coming back, and failed, overdue or recovered backups (where backups are monitored). They go to all active super admins and security admins; add other addresses or turn kinds off under Settings → Alerts.
-- **Delivery:** alerts follow the audit log. The first is sent within about 10 seconds; what follows within two minutes arrives together in one email (15 minutes after an email about lockouts alone, because anyone can cause those). Emergency events never wait. If the mail server is down they wait and are retried (up to every 15 minutes), recorded once as `alerts.delivery_failing`. Settings shows the last error, and `dnb_emails_total{result="failure"}` counts failures.
-- **Do not rely on email alone:** if DNB itself is down it cannot send anything. Use the Prometheus alerts for that, and stream the audit log to a SIEM.
+- **Alerts** start as soon as email is set up: emergency accounts and emergency mode, locked accounts (`user.locked`), connectors going offline and coming back, failed, overdue or recovered backups (where backups are monitored), and policy requests waiting for approval. They go to all active super admins and security admins; add other addresses or turn kinds off under Settings → Alerts by email.
+- **Slack and Teams:** Settings → Alerts in Slack and Teams → **Add channel**, then **Send test**. Works with or without email, up to 10 channels, each with its own kinds of alert.
+  - *Slack:* create an app at api.slack.com/apps, turn on **Incoming Webhooks**, add one for the channel and copy its URL.
+  - *Teams:* in the channel's menu choose **Workflows** and the template that posts to a channel when a webhook request is received, and copy its URL. The older "Incoming Webhook" connectors use another address; create a workflow instead.
+  - The URL works like a password (whoever has it can post), so it is stored encrypted and never shown again. If it leaks, delete the webhook in Slack or Teams and save a new one. It must be a public `https` address.
+- **Delivery:** alerts follow the audit log. The first is sent within about 10 seconds; what follows within two minutes arrives together in one message (15 minutes after one about lockouts alone, because anyone can cause those). Emergency events never wait. Each channel is independent: if the mail server or a webhook is down, its alerts wait and are retried (up to every 15 minutes), recorded once as `alerts.delivery_failing`, while the others go out. Settings shows the last error; `dnb_emails_total` and `dnb_chat_messages_total` with `result="failure"` count failures. Teams confirms only that it received a message, so check the channel after the first test.
+- **See it work:** `make demo-notifications` runs DNB with a mail catcher and a page standing in for Slack and Teams, and causes one event of each kind ([demo walkthrough](demo-walkthrough.md#notifications)).
+- **Do not rely on these alerts alone:** if DNB itself is down it cannot send anything. Use the Prometheus alerts for that, and stream the audit log to a SIEM.
 
 ## Break-glass access
 Sealed emergency admin accounts for when single sign-on is down (identity provider outage, broken SSO configuration, expired IdP certificate). They work even when password sign-in is turned off.

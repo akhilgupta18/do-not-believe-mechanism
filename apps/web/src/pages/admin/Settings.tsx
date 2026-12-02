@@ -10,6 +10,7 @@ import { Badge, Button, Card, CardBody, CardHeader, Checkbox, Field, Input, Moda
 import { ErrorBanner, Notice, PageHeader } from '../../components/common';
 import { EncryptionCard } from '../../components/EncryptionCard';
 import { DomainsCard } from '../../components/DomainsCard';
+import { ChatAlertsCard } from '../../components/ChatAlertsCard';
 import { AlertsCard, EmailCard } from '../../components/EmailCard';
 import { EmergencyAccessCard } from '../../components/EmergencyAccessCard';
 
@@ -178,6 +179,8 @@ export default function SettingsPage() {
       <EmailCard />
 
       <AlertsCard />
+
+      <ChatAlertsCard />
 
       <EmergencyAccessCard />
 

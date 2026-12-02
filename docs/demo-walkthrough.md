@@ -70,3 +70,15 @@ While Alice has GitLab open:
 - http://localhost:8080/api/docs (every endpoint, generated from the route registry)
 - http://localhost:8080/metrics (`dnb_access_requests_total`, `dnb_policy_evaluation_duration_seconds`, `dnb_connectors`, …)
 - Connector simulator logs in the `make dev` terminal (structured JSON)
+
+## Notifications
+`make demo-notifications` (needs Docker) starts DNB with demo data, a mail catcher and a page that stands in for Slack and Teams. It sets up email, a Slack channel and a Teams channel, then causes real events and checks that each one arrives:
+
+1. a colleague is invited by email;
+2. an application owner asks for a policy;
+3. someone guesses a password until the account is locked;
+4. a connector goes down;
+5. an emergency account is used while the mail server is down: Slack and Teams get the alert at once, the email follows when the server is back;
+6. a backup fails.
+
+Then it stays up, so you can look around and cause more: email at <http://localhost:8025>, Slack and Teams at <http://localhost:8026>, the console at <http://localhost:8080>. From another machine: `ssh -L 8080:localhost:8080 -L 8025:localhost:8025 -L 8026:localhost:8026 <server>`. Nothing leaves the machine. `DEMO_ARGS="--once"` stops when it is done; `--screens` also saves screenshots in `test-results/demo/`.

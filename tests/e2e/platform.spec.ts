@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 import { FakeSmtp } from '../helpers/smtp.ts';
+import { FakeWebhook } from '../helpers/webhook.ts';
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
@@ -469,8 +470,9 @@ test('emergency mode: mark an app eligible, turn it on during an outage (everyon
   await expect(admin.getByRole('switch', { name: /Eligible for emergency mode/ })).not.toBeChecked();
 });
 
-test('email: set up the mail server, invite someone by email, and get an alert about a locked account', async ({ browser }) => {
-  const smtp = await new FakeSmtp().start(undefined, 2599);
+test('email, Slack and Teams: set them up, invite someone by email, and get alerts about a locked account', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const smtp = await new FakeSmtp().start(undefined, 2599); const chat = await new FakeWebhook().start();
   try {
     const page = await as(browser, 'admin');
     await page.goto('/admin/settings');
@@ -485,6 +487,17 @@ test('email: set up the mail server, invite someone by email, and get an alert a
     expect(smtp.mails.map((m) => m.to)).toEqual([['admin@demo.dnb.local']]);
     await expect(page.locator('#alerts').getByText('admin@demo.dnb.local')).toBeVisible();
     await card.scrollIntoViewIfNeeded(); await shot(page, '15-email-settings');
+
+    for (const [kind, name, path] of [['slack', '#security', '/slack'], ['teams', 'IT team', '/teams']] as const) {
+      await page.locator('#alert-channels').getByRole('button', { name: 'Add channel' }).click();
+      const add = page.getByRole('dialog');
+      await add.getByLabel('Where').selectOption(kind); await add.getByLabel(/^Name/).fill(name); await add.getByLabel(/^Webhook URL/).fill(chat.url(path));
+      await add.getByRole('button', { name: 'Add channel' }).click();
+      await page.getByTestId(`channel-${name}`).getByRole('button', { name: 'Send test' }).click();
+      await expect(page.getByTestId(`channel-${name}`).getByText('Test message sent')).toBeVisible();
+    }
+    expect(chat.posts.map((p) => p.path)).toEqual(['/slack', '/teams']);
+    await page.locator('#alert-channels').scrollIntoViewIfNeeded(); await shot(page, '16-alert-channels');
 
     await page.goto('/admin/users');
     await page.getByRole('button', { name: 'Invite user' }).click();
@@ -504,10 +517,12 @@ test('email: set up the mail server, invite someone by email, and get an alert a
     await api.get('/api/auth/session');
     for (let i = 0; i < 5; i++) await api.post('/api/auth/login', { data: { email: 'erin@corp.test', password: 'wrong' } });
     await expect.poll(() => smtp.mails.find((m) => m.subject.includes('Account locked'))?.text ?? '', { timeout: 30_000 }).toContain('erin@corp.test');
+    await expect.poll(() => chat.posts.filter((p) => JSON.stringify(p.body).includes('erin@corp.test')).map((p) => p.path).sort((a, b) => a.localeCompare(b)), { timeout: 30_000 }).toEqual(['/slack', '/teams']);
 
     await page.goto('/admin/settings');
     await page.locator('#email').getByRole('button', { name: 'Remove' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove mail server' }).click();
     await expect(page.locator('#alerts').getByText('Set up email first')).toBeVisible();
-  } finally { await smtp.stop(); }
+    for (const name of ['#security', 'IT team']) { await page.getByRole('button', { name: `Remove ${name}` }).click(); await page.getByRole('dialog').getByRole('button', { name: 'Remove channel' }).click(); await expect(page.getByTestId(`channel-${name}`)).toHaveCount(0); }
+  } finally { await smtp.stop(); await chat.stop(); }
 });

@@ -64,6 +64,8 @@ beforeAll(async () => {
   expect(agent.status).toBe(201);
   await h.db.query(`INSERT INTO identity_providers (id, tenant_id, name, kind, enabled, claim_mappings, group_mappings) VALUES ('idp_a000000000000000000000000000000', $1, 'A IdP', 'oidc', false, '{}', '[]')`, [A]);
   await h.db.query(`INSERT INTO audit_sinks (id, tenant_id, name, format, url, signing_secret_enc, enabled) VALUES ('snk_a', $1, 'A SIEM', 'json', 'https://siem.a.test', 'x', false)`, [A]);
+  await h.db.query(`INSERT INTO alert_channels (id, tenant_id, kind, name, webhook_host, webhook_url_enc, categories) VALUES ('alc_a', $1, 'slack', 'A channel', 'a.test', 'x', '{emergency}')`, [A]);
+  await h.db.query(`INSERT INTO email_settings (tenant_id, host, port, security, from_address, from_name) VALUES ($1, 'mail.a.test', 587, 'starttls', 'it@a.test', 'A')`, [A]);
   await h.db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ('risk_a', $1, 'usr_alice', 'test', 'low', 'A risk', 'platform')`, [A]);
   const alice = new Client(h.app); await alice.login('alice'); await alice.post('/api/portal/devices/dev_alice_mbp/use-demo');
   await alice.post('/api/portal/apps/app_gitlab/access');
@@ -91,7 +93,7 @@ describe('cross-tenant IDOR sweep over every parameterised route', () => {
       '/api/scim-tokens': await id(`SELECT id FROM scim_tokens WHERE tenant_id = $1 LIMIT 1`),
       '/api/audit/sinks': await id(`SELECT id FROM audit_sinks WHERE tenant_id = $1 LIMIT 1`),
       '/api/integrations': await id(`SELECT id FROM signal_integrations WHERE tenant_id = $1 LIMIT 1`),
-      '/api/settings/domains': 'a-only.test', '/api/onboarding': 'connect_identity',
+      '/api/settings/alert-channels': 'alc_a', '/api/settings/domains': 'a-only.test', '/api/onboarding': 'connect_identity',
       '/api/agents': await id(`SELECT id FROM agents WHERE tenant_id = $1 LIMIT 1`),
       '/api/portal/delegations': await id(`SELECT id FROM agent_delegations WHERE tenant_id = $1 LIMIT 1`),
       '/api/portal/devices/enrollments': await id(`SELECT id FROM device_enrollments WHERE tenant_id = $1 LIMIT 1`),

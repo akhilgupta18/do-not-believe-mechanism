@@ -14,7 +14,7 @@ make e2e         # browser end-to-end tests (headless Chromium, full stack)
 make reset       # wipe .data/ (embedded DB, dev key, connector credential)
 ```
 
-To try email locally, run a mail catcher and allow it: `docker run -d -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit`, then `DNB_SMTP_ALLOWED_HOSTS=localhost:1025 make dev`. In Settings → Email enter `localhost`, port `1025`, encryption *None*. Messages appear at <http://localhost:8025>.
+To try email locally, run a mail catcher and allow it: `docker run -d -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit:v1.34.1`, then `DNB_SMTP_ALLOWED_HOSTS=localhost:1025 make dev`. In Settings → Email enter `localhost`, port `1025`, encryption *None*. Messages appear at <http://localhost:8025>. For Slack and Teams too, with everything set up and events to look at: `make demo-notifications`.
 
 ## Repository layout
 ```

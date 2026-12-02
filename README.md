@@ -45,6 +45,7 @@ Other entry points: `docker compose up` (real Postgres; see [deployment](docs/de
 make test     # policy engine, RBAC, API, integration (real connector), security regressions, web UI
 make e2e      # browser end-to-end tests (headless Chromium against the full stack)
 make lint     # type-check everything + production web build
+make demo-notifications   # email, Slack and Teams alerts with local stand-ins (Docker)
 make help     # all targets
 ```
 
@@ -58,7 +59,7 @@ make help     # all targets
 | **Apps & connectors** | 8-step app wizard, connector groups, short-lived enrollment tokens, copy-paste Docker/K8s/Helm commands, live health, connectivity tests, signed identity headers to upstream apps. |
 | **Access broker** | Portal with live per-app status, identity-aware reverse proxy for web apps (each on its own origin), **native TCP tunnelling** for SSH, databases and Kubernetes via the `dnb connect` client, continuous re-verification, session management. |
 | **Audit** | Every security-relevant event, append-only at the database level, SHA-256 hash chain with integrity verification, **signed real-time streaming to your SIEM** (Splunk HEC, NDJSON, JSON) and externally verifiable chain anchors. |
-| **Email and alerts** | Each organization's own SMTP server: invitations by email, and alerts to administrators about emergency access, locked accounts, connectors and backups. Optional; alerts follow the audit log, so a mail outage delays them but loses none |
+| **Email and alerts** | Invitations through each organization's own SMTP server; alerts by email, Slack and Teams about emergency access, locked accounts, connectors, backups and policy requests. Optional; alerts follow the audit log, so an outage delays them but loses none |
 | **Operations** | Prometheus metrics + alert rules, JSON logs with redaction, request IDs, W3C trace context, Kubernetes manifests and Helm charts. |
 
 ## Install it for real

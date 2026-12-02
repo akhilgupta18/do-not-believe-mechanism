@@ -13,6 +13,8 @@ This is the guide for the first administrator. The console has the same checklis
 | 7 | Test access as a user | An access was allowed, or a simulation was run | Portal, or Policies → Simulate |
 | 8 | Review audit logs | An admin opened the audit log | Audit log |
 
+Also worth doing early: **Settings → Email** (invitations are then emailed) and **Alerts by email** or **Alerts in Slack and Teams**, so administrators hear about emergency access, locked accounts, offline connectors, failed backups and policy requests ([details](operations.md#email-and-alerts)).
+
 Steps 2 and 3 can be skipped. You can keep using local accounts while you evaluate.
 
 ## 1. Organization

@@ -93,12 +93,14 @@ In order: earlier items are prerequisites or the biggest risks.
    - ✅ DNB down: an outage runbook (what is down in five minutes, what stops working when, recovery for API/proxy, database and a lost server, out-of-band access, high availability), `DNBApiDown`/`DNBDatabaseDown` alerts, and API replicas spread across nodes and zones (docs/operations.md#outage-runbook).
 
    *Demo:* stop the mock IdP, sign in with the break-glass account, see the alert.
-3. ◐ **Email and notifications**:
+3. ✅ **Email and notifications**:
    - ✅ email: each organization's own SMTP server (Settings → Email), a test email, invitations by email, "Invite again";
-   - ✅ alerts to administrators by email (Settings → Alerts): emergency access, locked accounts, connectors, backups; they follow the audit log, so a mail outage loses none;
-   - ⬜ Slack and Teams webhooks for the same alerts. Approval requests come with item 9.
+   - ✅ alerts to administrators: emergency access, locked accounts, connectors, backups, policy requests waiting for approval; they follow the audit log, so an outage delays them but loses none;
+   - ✅ the same alerts in Slack and Teams (incoming webhooks).
 
-   *Demo:* Mailpit (mail catcher) in Docker, with `DNB_SMTP_ALLOWED_HOSTS=localhost:1025`.
+   Not emailed on purpose: links to set up a first authenticator, which must prove more than access to the mailbox (threat model R16), and device enrollment commands, which a user creates on the device itself. Access requests come with item 9. Still to check once with real accounts: a mailbox, a Slack workspace, a Teams channel.
+
+   *Demo:* `make demo-notifications`.
 4. ⬜ **Safe upgrades and diagnostics**: a diagnostics bundle (versions, redacted configuration, health, recent logs, migration state) in one command; an upgrade check that warns admins about outdated or vulnerable versions (works offline from an imported release manifest); migrations kept compatible with the previous version, tested by running old and new replicas side by side. *Demo:* two local replicas on different versions against one database.
 
 **Phase 2: close the attacks small companies actually suffer**

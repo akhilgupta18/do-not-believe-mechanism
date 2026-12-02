@@ -65,8 +65,8 @@ export async function assertSafeOutboundUrl(raw: string, allowPrivate: boolean):
   if (allowPrivate) return u;
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const addrs = isIP(host) ? [host] : (await lookup(host, { all: true }).catch(() => [])).map((a) => a.address);
-  if (addrs.length === 0) throw new AppError('VALIDATION_FAILED', `Could not resolve ${host}. Check the issuer URL.`);
-  if (addrs.some(isPrivateAddress)) throw new AppError('VALIDATION_FAILED', 'Outbound URLs (identity providers, SIEM destinations) must resolve to public addresses.');
+  if (addrs.length === 0) throw new AppError('VALIDATION_FAILED', `Could not resolve ${host}. Check the URL.`);
+  if (addrs.some(isPrivateAddress)) throw new AppError('VALIDATION_FAILED', 'Outbound URLs (identity providers, SIEM destinations, webhooks) must resolve to public addresses.');
   return u;
 }
 

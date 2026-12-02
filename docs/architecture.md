@@ -260,7 +260,7 @@ Agents (AI agents and service accounts) are their own principal type, scoped to 
   - Providers: `local` (`DNB_ENCRYPTION_KEY`, plus `DNB_ENCRYPTION_KEYS_PREVIOUS` during rotation) and `vault-transit` (HashiCorp Vault: the KEK never leaves Vault).
   - AWS or GCP KMS plug in through the `KeyProvider` interface in `services/keys.ts`.
 - **Ciphertext v2** is `v2.<dataKeyId>.<iv>.<tag>.<ct>` (AES-256-GCM). The authenticated data is `<dataKeyId>|<purpose>`, so a value can't be moved to another field. A value can only be opened in the tenant that owns its key. Legacy v1 values still decrypt and are upgraded automatically at start-up (`migrateLegacy`).
-- **Encrypted fields:** MFA seeds, IdP client secrets, the device-CA private key, SIEM auth headers and signing secrets, the mail server password, integration webhook secrets, app signing secrets.
+- **Encrypted fields:** MFA seeds, IdP client secrets, the device-CA private key, SIEM auth headers and signing secrets, the mail server password, Slack and Teams webhook URLs, integration webhook secrets, app signing secrets.
 - **Caching.** Unwrapped data keys are cached for 10 minutes, so the KMS is off the hot path.
 - **Operations** (`npm run keys -- status | migrate-legacy | rotate-kek | rotate-tenant <id>`, and the operator API `/platform/v1/keys…`):
   - KEK rotation re-wraps data keys only.

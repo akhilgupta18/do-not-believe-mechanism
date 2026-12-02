@@ -5,7 +5,7 @@ import { defineConfig, devices } from '@playwright/test';
  * .data-e2e/), connector simulator + demo private apps, and the Vite console.
  * Run with `make e2e` (it sets up the local Chromium libraries if needed).
  */
-const env = 'DNB_SMTP_ALLOWED_HOSTS=localhost:2599 DNB_DATA_DIR=.data-e2e/pglite DNB_DEV_KEY_FILE=.data-e2e/dev.key DNB_DEMO_TOKEN_FILE=.data-e2e/enrollment.token';
+const env = 'DNB_ALLOW_PRIVATE_IDP_URLS=true DNB_SMTP_ALLOWED_HOSTS=localhost:2599 DNB_DATA_DIR=.data-e2e/pglite DNB_DEV_KEY_FILE=.data-e2e/dev.key DNB_DEMO_TOKEN_FILE=.data-e2e/enrollment.token';
 
 export default defineConfig({
   testDir: 'tests/e2e',

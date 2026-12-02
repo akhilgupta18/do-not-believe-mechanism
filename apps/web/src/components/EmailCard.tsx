@@ -95,17 +95,18 @@ export function EmailCard() {
   );
 }
 
-const CATEGORIES = [
+export const CATEGORIES = [
   { key: 'emergency', label: 'Emergency access', description: 'An emergency account is used or changed, or emergency mode is turned on or off for an app.' },
   { key: 'lockouts', label: 'Locked accounts', description: 'Too many wrong passwords or authenticator codes.' },
   { key: 'connectors', label: 'Connectors', description: 'A connector goes offline or comes back.' },
   { key: 'backups', label: 'Backups', description: 'A database backup fails, is overdue, or works again.' },
+  { key: 'requests', label: 'Approval requests', description: 'An application owner asks for a policy that needs your approval.' },
 ];
 /** The chosen kinds in the order shown, so two selections can be compared. */
 const inOrder = (chosen: string[]) => CATEGORIES.map((c) => c.key).filter((k) => chosen.includes(k));
 const addresses = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 
-/** Settings → Alerts: which security events are emailed, and to whom. */
+/** Settings → Alerts by email: which security events are emailed, and to whom. */
 export function AlertsCard() {
   const { can, session } = useSession();
   const canWrite = can('settings:write') && !session?.user?.breakGlass;
@@ -131,7 +132,7 @@ export function AlertsCard() {
 
   return (
     <Card id="alerts">
-      <CardHeader title="Alerts" description="Email administrators when something needs attention. The first alert is sent at once; more that follow soon after arrive together in one email." />
+      <CardHeader title="Alerts by email" description="Email administrators when something needs attention. The first alert is sent at once; more that follow soon after arrive together in one email." />
       <CardBody>
         {q.error ? <ErrorBanner error={q.error} onRetry={q.reload} /> : !d || !f ? <Skeleton className="h-24" /> : !d.emailConfigured ? <Notice title="Set up email first">Alerts are sent through your mail server.</Notice> : (
           <form onSubmit={save} className="space-y-5" noValidate>
