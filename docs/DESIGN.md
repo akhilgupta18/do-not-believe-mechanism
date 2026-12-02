@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Living document, describes the system as built (main branch, Nov 2026) |
 | **Audience** | Engineers, security reviewers, solution architects, customer IT teams, operators |
-| **Companion docs** | [architecture.md](architecture.md) (component detail) · [threat-model.md](threat-model.md) (A1–A66, R1–R16) · [policy-model.md](policy-model.md) · [connector-model.md](connector-model.md) · [deployment.md](deployment.md) · [operations.md](operations.md) · [api.md](api.md) · [future-work-and-dependencies.md](future-work-and-dependencies.md) |
+| **Companion docs** | [architecture.md](architecture.md) (component detail) · [threat-model.md](threat-model.md) (A1–A75, R1–R16) · [policy-model.md](policy-model.md) · [connector-model.md](connector-model.md) · [deployment.md](deployment.md) · [operations.md](operations.md) · [api.md](api.md) · [future-work-and-dependencies.md](future-work-and-dependencies.md) |
 
 **How to read this document.** Part I explains *what* the platform is and the concepts it is built on. Part II describes every feature and how it works. Part III covers security, data, scale and operations. Part IV contains step-by-step onboarding guides for every kind of user. Part V lists references, limitations and the roadmap. Each feature section ends with the configuration knobs and limits that apply to it.
 
@@ -72,7 +72,7 @@ The platform is **self-hosted**: each customer runs it in their own cloud accoun
 **What makes it different:**
 - **Explainability**: every decision says *why* in plain language and *what to do next* ("Turn on FileVault, then re-check your device").
 - **AI agents as first-class principals**: agents get their own identities, narrow per-API policies, user delegation bounded by the user's own access, kill switches and automatic suspension.
-- **Defense in depth that is tested**: 64 documented attack scenarios, each with a regression test; three full security reviews; isolation proven by attacking every route with another tenant's real identifiers.
+- **Defense in depth that is tested**: more than 70 documented attack scenarios with regression tests; several full security reviews; isolation proven by attacking every route with another tenant's real identifiers.
 
 ## 2. Principles
 
@@ -207,7 +207,7 @@ Every user has `user`. Other roles are granted explicitly; only super admins can
 
 ### 5.4 Technology choices
 
-TypeScript end to end; Node.js 22; Fastify 5; PostgreSQL 16+ (PGlite for development/tests); zod schemas (also generate OpenAPI); React 18; `@simplewebauthn`; `@node-saml/node-saml`; `@peculiar/x509`; `ws`; Prometheus client; Playwright and Vitest for tests. No ORMs: SQL is parameterized and reviewed.
+TypeScript end to end; Node.js (≥ 22.18; images use 26); Fastify 5; PostgreSQL 16+ (PGlite for development/tests); zod schemas (also generate OpenAPI); React 19; `@simplewebauthn`; `@node-saml/node-saml`; `@peculiar/x509`; `ws`; Prometheus client; Playwright and Vitest for tests. No ORMs: SQL is parameterized and reviewed.
 
 ---
 
@@ -315,7 +315,7 @@ Read-only, fail closed (unknown = false), with evidence returned on every check-
 | macOS | `fdesetup status` (FileVault) | Application Firewall | `ps` | `ioreg` |
 | Windows | BitLocker protection status of the system drive | `netsh advfirewall` (all profiles on) | `tasklist` | `Win32_BIOS` |
 
-Service templates: hardened systemd unit, launchd plist, Windows service script (`apps/agent/packaging`).
+Service templates: hardened systemd unit, launchd plist, Windows install script (scheduled task running as SYSTEM) (`apps/agent/packaging`).
 
 ### 7.4 Device identity (certificates and mTLS)
 
@@ -480,7 +480,7 @@ re-checked every 30 s; deny / session end / sign-out closes the connection (audi
 | Header | Value |
 |---|---|
 | `X-DNB-Principal-Type` | `user` or `agent` |
-| `X-DNB-User-Id`, `X-DNB-User-Email` | The user (for agents: the delegating user, else empty) |
+| `X-DNB-User-Id`, `X-DNB-User-Email` | The user (for agents: the delegating user, else empty). An address with non-ASCII characters is percent-encoded |
 | `X-DNB-User-Name` | Percent-encoded display name |
 | `X-DNB-Groups` / `X-DNB-Group-Ids` | Percent-encoded names / ids (authorize on ids) |
 | `X-DNB-Agent-Id`, `X-DNB-Agent-Name` | For agent requests |
@@ -648,7 +648,7 @@ Open **risk signals** add to a user's risk score (low 10, medium 25, high 50, cr
 
 ### 15.2 Threat model
 
-[threat-model.md](threat-model.md) lists 66 attack scenarios (A1–A66) with mitigations and the tests that prove them, plus residual risks (R1–R16). Three security reviews have been performed; every finding has a regression test (`tests/security/*`).
+[threat-model.md](threat-model.md) lists the attack scenarios (A1–A75) with mitigations and the tests that prove them, plus residual risks (R1–R16). Every finding of the security reviews has a regression test (`tests/security/*`).
 
 ## 16. Key management
 
@@ -680,7 +680,7 @@ Main tables (PostgreSQL; all customer tables carry `tenant_id` and are under for
 | Audit & risk | `audit_events` (monthly partitions), `audit_checkpoints`, `audit_sinks`, `risk_signals` |
 | Platform | `data_keys`, `replicas`, `connector_presence`, `job_leases`, `rate_counters`, `schema_migrations` |
 
-Conventions: ids are prefixed random 128-bit (`usr_…`, `app_…`); every secret or token is stored hashed (SHA-256) or envelope-encrypted, never in clear; soft deletes (`deleted_at`) where history matters; 21 forward-only migrations.
+Conventions: ids are prefixed random 128-bit (`usr_…`, `app_…`); every secret or token is stored hashed (SHA-256) or envelope-encrypted, never in clear; soft deletes (`deleted_at`) where history matters; forward-only migrations.
 
 ## 18. Performance and scalability
 
@@ -774,7 +774,7 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
 ### Day 1 — Sign in and secure your account
 1. Open the invite link, choose a strong password (≥ 12 characters). You land on **Security**: set up your authenticator app right away (the invitation vouches for you for 30 minutes).
 2. **Security** (portal) → add a **passkey** (Touch ID, Windows Hello, security key) and/or set up an **authenticator app**. Your admin account should use phishing-resistant sign-in (a passkey).
-3. **Settings → Organization**: confirm the name and support contact (shown to users on deny pages).
+3. **Settings → Organization**: confirm the name and support contact (shown to users when access is denied).
 4. **Settings → Email domains**: add `acme.com`; publish the shown TXT record (name `_dnb-verify.acme.com`, value `dnb-domain-verification=…`, both with copy buttons) at your DNS provider; click **Verify**. Once verified, people sign in with their email alone. (Alternatively the operator pre-verifies the domain when provisioning, §20.)
 
 ### Day 1 — Connect your identity provider
@@ -783,8 +783,8 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
    - SAML: paste the IdP metadata (or SSO URL + certificate) → copy the **ACS URL** and **SP entity ID** into your IdP.
 6. **Claim mappings**: `email`, `name`, `groups`, `amr` (MFA). **Group mappings**: IdP groups → platform groups (create groups first: *Engineering*, *Finance*, *Contractors*, …).
 7. **Test login** (no session is created; check that email, groups and auth strength look right) → **Enable**.
-8. **Provisioning (recommended)**: on **Identity providers**, create a **SCIM token** (bind it to this IdP via the API's `idpId` for cross-IdP linking safety) and configure it in Okta/Entra. Joiners appear, leavers are disabled instantly with all sessions ended.
-9. Optional: **Settings → disable password sign-in** (SSO only). Keep one break-glass super admin with a passkey.
+8. **Provisioning (recommended)**: on **Identity providers**, create a **SCIM token** (bind it to this IdP, so only that IdP can sign in the users it provisions) and configure it in Okta/Entra. Joiners appear, leavers are disabled instantly with all sessions ended.
+9. Optional: **Settings → disable password sign-in** (SSO only). Create two sealed emergency accounts first (**Settings → Emergency access**, see [operations.md](operations.md#break-glass-access)).
 
 ### Day 2 — Connect a network location
 10. **Connectors → New group** (e.g. "HQ Datacenter").
@@ -856,7 +856,7 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
    sudo dnb-agent enroll --url https://access.example.com --code dnbe_…
    ```
 3. The agent opens a link in this computer's browser: it links this browser to the device. If it can't open a browser, copy the printed link into the browser **on the same computer** (or run `dnb-agent claim` later).
-4. Start the service so it keeps checking in (`systemctl enable --now dnb-agent`, the macOS LaunchDaemon, or the Windows service).
+4. Start the service so it keeps checking in (`systemctl enable --now dnb-agent`, the macOS LaunchDaemon, or the Windows scheduled task).
 5. If a check fails (e.g. disk encryption off), **My device** explains how to fix it; then re-check.
 6. Your device may show **blocked** until IT marks it *managed*. That's expected.
 
@@ -914,7 +914,7 @@ The console's **Admin → Onboarding** checklist tracks these steps from real st
 
 ## 26. API overview
 
-165 routes. The OpenAPI 3 document is served at `/api/openapi.json` and interactive docs at `/api/docs`; [api.md](api.md) has the narrative reference. Groups:
+The OpenAPI 3 document is served at `/api/openapi.json` and interactive docs at `/api/docs`; [api.md](api.md) has the narrative reference. Groups:
 
 | Group | Auth | Examples |
 |---|---|---|
@@ -1009,7 +1009,7 @@ Policy reason codes (in decisions): `NOT_ENTITLED`, `EXPLICIT_DENY`, `MFA_REQUIR
 |---|---|---|
 | Unit | Policy engine (people and agents), posture, CIDR, path canonicalization, natural-language parser, collectors for Linux/macOS/Windows | `packages/policy`, `apps/agent` |
 | API integration | Every feature end to end over HTTP against an in-memory PostgreSQL (PGlite), and the same suite against **real PostgreSQL** (`make test-pg`) | `tests/api`, `tests/security` |
-| Security regression | One test per attack scenario (A1–A66); RLS proof with a deliberately vulnerable route; cross-tenant sweep over every route; review suites (pentest, review3, browser-cert, keys, audit retention, auth cache, rate limits) | `tests/security` |
+| Security regression | Tests for the attack scenarios (A1–A75); RLS proof with a deliberately vulnerable route; cross-tenant sweep over every route; review suites (pentest, review3, browser-cert, keys, audit retention, auth cache, rate limits) | `tests/security` |
 | Data path | Real connector + upstreams: 32 MB byte-exact downloads, streamed uploads, flow control, head-of-line isolation, per-principal pools, end-to-end TLS, agent TCP tunnels | `apps/connector/src/*.test.ts` |
 | Browser E2E | Playwright + Chromium against the full stack: sign-in with MFA, every admin section, app launch through the connector, deny explanations, passkeys, TCP tunnels, agents UI, **browser mTLS with the device certificate** | `tests/e2e` |
 | Web unit | React components and flows | `apps/web` |
@@ -1017,7 +1017,7 @@ Policy reason codes (in decisions): `NOT_ENTITLED`, `EXPLICIT_DENY`, `MFA_REQUIR
 | Resilience | Disaster-recovery drill (backup → restore → verify) | `npm run dr-drill` |
 | Static | TypeScript strict type-check, YAML validation, `npm audit` | `make lint`, CI |
 
-Current totals: 317 backend tests, 21 web tests, 14 browser tests, all passing on PGlite and PostgreSQL.
+The backend suites run on both PGlite and real PostgreSQL.
 
 ## 30. Limitations, residual risks and roadmap
 

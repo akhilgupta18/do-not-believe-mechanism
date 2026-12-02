@@ -85,7 +85,7 @@ function DeployFlow({ open, onClose, groups, initialGroupId, onChanged }: { open
               <Field label="Location (optional)"><Input value={newLoc} onChange={(e) => setNewLoc(e.target.value)} placeholder="Virginia, US" /></Field>
             </div>
           )}
-          <Notice>We'll generate a one-time <Term tip={GLOSSARY.enrollmentToken}>enrollment token</Term> valid for 1 hour, plus ready-to-run install commands.</Notice>
+          <Notice>We'll generate an <Term tip={GLOSSARY.enrollmentToken}>enrollment token</Term> valid for 1 hour, plus ready-to-run install commands.</Notice>
         </div>
       ) : (
         <div className="space-y-5">
@@ -102,7 +102,7 @@ function DeployFlow({ open, onClose, groups, initialGroupId, onChanged }: { open
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-slate-600 dark:text-slate-400">Token for <strong>{token.groupName}</strong></span>
             <Badge tone={minsLeft > 10 ? 'info' : minsLeft > 0 ? 'warning' : 'danger'}>{minsLeft > 0 ? `Expires in ${minsLeft} min (at ${formatHour(expiresAt)})` : 'Expired — generate a new one'}</Badge>
-            <Badge>Single use</Badge>
+            <Badge>{token.maxRegistrations === 1 ? 'Single use' : `For up to ${token.maxRegistrations} connectors`}</Badge>
           </div>
           <div>
             <Tabs idBase="deploy" value={tab} onChange={setTab} tabs={[{ id: 'docker', label: 'Docker' }, { id: 'kubernetes', label: 'Kubernetes' }, { id: 'helm', label: 'Helm' }, { id: 'local', label: 'Local dev' }]} />

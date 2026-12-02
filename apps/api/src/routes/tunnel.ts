@@ -9,9 +9,11 @@ import { route } from '../lib/http.ts';
 import { isGranted } from '../services/access.ts';
 import { AGENT_TOKEN_PREFIX, decideAgent, resolveAgentToken } from '../services/agents.ts';
 import { waitForSocket } from '../services/streams.ts';
+import { keepAlive } from '@dnb/shared/keepalive';
 import { EventEmitter } from 'node:events';
 import { loadUserFacts, type AppFacts, type DeviceRow } from '../services/context.ts';
 import { authCache } from '../services/authCache.ts';
+import { country } from './portal.ts';
 
 /**
  * Native TCP access (SSH, databases, Kubernetes, generic TCP) through outbound-only connectors.
@@ -60,7 +62,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     const user = await loadUserFacts(db, s.tenant_id, s.user_id);
     if (!user) return null;
     const device = s.device_id ? (await authCache(db).get(`dev:${s.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [s.device_id]), (v) => v.tenant_id)) ?? null : null;
-    const input = { tenantId: s.tenant_id, user, app: ap, device, authStrength: s.auth_strength as AuthStrength, sessionStartedAt: new Date(s.us_created).toISOString(), ip: req.clientIp, action: 'connect' as const, requestId: req.id, breakGlass: !!s.break_glass };
+    const input = { tenantId: s.tenant_id, user, app: ap, device, authStrength: s.auth_strength as AuthStrength, sessionStartedAt: new Date(s.us_created).toISOString(), ip: req.clientIp, country: country(app.deps, req), action: 'connect' as const, requestId: req.id, breakGlass: !!s.break_glass };
     return (audited ? await access.decide(input) : await access.evaluateOnly(input)).decision;
   };
 
@@ -71,6 +73,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     const c = tok ? await db.one<{ id: string; tenant_id: string; name: string; connector_group_id: string }>(
       `SELECT id, tenant_id, name, connector_group_id FROM connectors WHERE secret_hash = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(tok)]) : undefined;
     if (!c) { socket.close(WS_CLOSE.unauthorized, 'invalid connector credential'); return; }
+    if (socket.readyState !== socket.OPEN) return; // gone while we checked: its 'close' will not fire again
     scopeToTenant(c.tenant_id);
     streams.attach(c.id, c.connector_group_id, socket);
     await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: 'connector.stream_connected', result: 'info', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id });
@@ -121,6 +124,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
       if (earlyBytes > 256 * 1024 && !pausedEarly) { pausedEarly = true; socket.pause?.(); }
     };
     socket.on('message', onEarly);
+    keepAlive(socket); // an idle SSH or database session must survive NATs and proxies
     // The client may leave while we authorize (awaits below): remember it, so nothing is opened or left
     // running for a connection that is already gone (no leaked upstream stream / recheck timer).
     let aborted = false;

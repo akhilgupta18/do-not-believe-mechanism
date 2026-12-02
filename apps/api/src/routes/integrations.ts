@@ -3,9 +3,9 @@ import { scopeToTenant } from '../db/scope.ts';
 import { z } from 'zod';
 import { createHmac, randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
-import { decrypt, encrypt, newId, safeEqual } from '../lib/crypto.ts';
+import { newId, safeEqual } from '../lib/crypto.ts';
 import { notFound } from '../lib/errors.ts';
-import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
+import { auditBase, hasForbiddenControlChars, requirePerm, route, safeName } from '../lib/http.ts';
 import { recomputePosture } from '../services/posture.ts';
 
 /**
@@ -117,6 +117,8 @@ export default async function integrationRoutes(app: FastifyInstance) {
       const results: { index: number; status: 'applied' | 'unmatched' | 'invalid' | 'not_allowed'; deviceId?: string; message?: string }[] = [];
       const touched = new Set<string>();
       for (const [index, rawEv] of body.events.entries()) {
+        // This body is parsed here (the signature covers the raw bytes), so the global input hygiene didn't see it.
+        if (hasForbiddenControlChars(rawEv)) { results.push({ index, status: 'invalid', message: 'Control characters are not allowed.' }); continue; }
         const parsed = event.safeParse(rawEv);
         if (!parsed.success) { results.push({ index, status: 'invalid', message: parsed.error.issues[0]?.message }); continue; }
         const ev = parsed.data;

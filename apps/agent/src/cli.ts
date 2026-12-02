@@ -62,7 +62,9 @@ try {
   } else if (cmd === 'checkin') console.log(JSON.stringify(await agent.checkin(), null, 2));
   else if (cmd === 'status') console.log(JSON.stringify(agent.state ? { enrolled: true, url: agent.state.url, deviceId: agent.state.deviceId, certificateUntil: agent.state.certNotAfter ?? null, stateFile: agent.statePath } : { enrolled: false, stateFile: agent.statePath }, null, 2));
   else if (cmd === 'run') {
-    await agent.run(Math.max(30, Number(values.interval ?? 300)) * 1000);
+    const seconds = Number(values.interval ?? 300);
+    if (!Number.isFinite(seconds)) { console.error('--interval must be a number of seconds'); process.exit(2); }
+    await agent.run(Math.max(30, seconds) * 1000);
     // Revoked: exit 0 so the service manager doesn't restart-loop against a dead credential.
     if (!agent.running) process.exit(agent.wasRevoked ? 0 : 1);
     for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { agent.stop(); process.exit(0); });

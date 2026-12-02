@@ -35,6 +35,8 @@ beforeAll(async () => {
       req.on('data', (d: Buffer) => { n += d.length; hash.update(d); });
       return req.on('end', () => { lastSeen = { method: req.method, bytes: n, contentSha: String(req.headers['x-dnb-content-sha256']), sha: hash.digest('hex') }; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ n })); });
     }
+    if (u.pathname === '/bye') { res.writeHead(200, { connection: 'close', 'content-length': '3' }); return res.end('bye'); }
+    if (u.pathname === '/close') { res.writeHead(200, { 'content-type': 'application/octet-stream', connection: 'close' }); return res.end(big.subarray(0, 8 << 20)); } // the end of the body is the end of the connection
     if (u.pathname === '/who') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(`${req.headers['x-dnb-user-email']}|${req.socket.remotePort}`); }
     res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok');
   });
@@ -97,6 +99,30 @@ describe('streaming web data path', () => {
     const lr = await appReq('POST', '/upload', cookie, large, true);
     expect(lr.status).toBe(200);
     expect(lastSeen).toMatchObject({ bytes: large.length, sha: sha(large), contentSha: 'UNSIGNED-PAYLOAD' });
+  });
+
+  it('an app that answers "Connection: close" does not crash the broker (review 6)', async () => {
+    // Node's HTTP client asserts that destroySoon() ends the socket at once; a deferred end was an uncaught exception.
+    const { TunnelSocket } = await import('../../api/src/services/webStream.ts');
+    const { EventEmitter } = await import('node:events');
+    const s = new TunnelSocket(async () => Object.assign(new EventEmitter(), { write: () => true, end: () => undefined, pause: () => undefined, resume: () => undefined }) as never);
+    await new Promise((r) => s.once('connect', r));
+    s.destroySoon();
+    expect(s.writable).toBe(false);
+    for (let i = 0; i < 20; i++) expect(await appReq('GET', '/bye', cookie)).toMatchObject({ status: 200, text: 'bye' });
+  });
+
+  it('a slow client still gets the end of a response after the app closed the connection (review 6)', async () => {
+    const got = await new Promise<{ bytes: number; sha: string; complete: boolean }>((resolve, reject) => {
+      request({ host: '127.0.0.1', port, path: '/close', headers: { host: `wiki.apps.localhost:${port}`, cookie } }, (res) => {
+        const hash = createHash('sha256'); let n = 0;
+        res.pause(); setTimeout(() => res.resume(), 1500); // the app has sent everything and hung up by then
+        res.on('data', (d: Buffer) => { n += d.length; hash.update(d); });
+        res.on('close', () => resolve({ bytes: n, sha: hash.digest('hex'), complete: res.complete }));
+        res.on('error', () => undefined);
+      }).on('error', reject).end();
+    });
+    expect(got).toEqual({ bytes: 8 << 20, sha: sha(big.subarray(0, 8 << 20)), complete: true });
   });
 
   it('refuses uploads above DNB_MAX_UPLOAD_MB from Content-Length before contacting the app', async () => {

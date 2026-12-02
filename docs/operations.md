@@ -74,8 +74,8 @@ Ready-to-load rules live in [`infra/observability/prometheus-alerts.yaml`](../in
 - deny spike (> 50% of requests)
 - failed-login burst
 - PDP p99 > 10 ms
-- API 5xx > 2%
-- API p95 > 500 ms
+- API 5xx > 2% (proxied apps excluded: their errors are theirs)
+- API p95 > 500 ms (proxied apps excluded)
 - posture failures rising
 - API down, database unreachable (see the [outage runbook](#outage-runbook))
 - emergency (break-glass) sign-in, repeated failed emergency sign-ins
@@ -232,7 +232,7 @@ The single-server stack runs a `backup` service (Helm: `backup.enabled`, a CronJ
 
 **Restore (single server):**
 1. `docker compose stop api`. The restore refuses while the API is connected.
-2. `docker compose run --rm -T backup restore latest --yes < private-key.txt` (the key is piped in, never copied onto the server). You can name a backup from `list` instead of `latest`. If the server was rebuilt, `latest` also finds backups that exist only in the bucket. The restore decrypts the backup, checks it, then replaces the `dnb` database. Roles are recreated if the PostgreSQL server is new.
+2. `docker compose run --rm -T backup restore latest --yes < private-key.txt` (the key is piped in, never copied onto the server). You can name a backup from `list` instead of `latest`. If the server was rebuilt, `latest` also finds backups that exist only in the bucket. The restore decrypts the backup, checks it, restores it into a separate database (`dnb_restoring`) and only then swaps it in, so a restore that fails leaves the current database untouched. It needs free disk space for both databases while it runs. Roles are recreated if the PostgreSQL server is new.
 3. `docker compose start api` with the same `DNB_ENCRYPTION_KEY`. Migrations newer than the backup apply automatically.
 4. Sign in, then **Audit log → Verify integrity**.
 

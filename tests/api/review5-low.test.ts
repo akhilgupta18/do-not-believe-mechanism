@@ -193,8 +193,8 @@ describe('audit group commit isolation', () => {
     const audit = h.app.deps.audit;
     const T = 'tnt_demo0000000000000000000000000';
     const good = (i: number) => audit.record({ tenantId: T, actor: { type: 'system' }, action: 'test.isolated', result: 'info', details: { i } });
-    // jsonb refuses \u0000: this event cannot be stored.
-    const bad = audit.record({ tenantId: T, actor: { type: 'system' }, action: 'test.isolated_bad', result: 'info', details: { s: 'a\u0000b' } });
+    // The action column is NOT NULL: this event cannot be stored.
+    const bad = audit.record({ tenantId: T, actor: { type: 'system' }, action: null as never, result: 'info' });
     const res = await Promise.allSettled([good(1), bad, good(2)]);
     expect(res.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
     expect((await h.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE action = 'test.isolated'`))!.n).toBe(2);

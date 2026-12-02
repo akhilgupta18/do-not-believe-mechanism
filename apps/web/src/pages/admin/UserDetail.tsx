@@ -197,7 +197,7 @@ export default function UserDetailPage() {
         description="They are signed out everywhere immediately and all app sessions end. You can re-enable them later."
         onConfirm={() => run('disable', () => http.patch(`/api/users/${id}`, { status: 'disabled' }), 'User disabled')} />
       <ConfirmDialog open={confirm === 'reset-mfa'} onClose={() => setConfirm(null)} title="Reset authenticator app?" confirmLabel="Reset authenticator"
-        description="Use this when the user lost their phone. Their authenticator app is removed and they are signed out everywhere; they can set up a new one from Security after signing in. Verify the request through a trusted channel first."
+        description="Use this when the user lost their phone. Their authenticator app is removed and they are signed out everywhere; they can set up a new one with the one-time link you get next. Verify the request through a trusted channel first."
         onConfirm={() => run('reset-mfa', async () => { const r = await http.post<{ setupUrl?: string }>(`/api/users/${id}/reset-mfa`); if (r.setupUrl) setSetupLink(r.setupUrl); }, 'Authenticator reset')} />
       <Modal open={!!setupLink} onClose={() => setSetupLink(null)} size="md" title="One-time MFA setup link"
         description={`Give this link to ${u.display_name} through a channel you trust (in person, a call you placed, your ticketing system). It works once, only for this user after they sign in, and expires in 24 hours.`}

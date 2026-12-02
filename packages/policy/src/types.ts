@@ -61,7 +61,7 @@ export interface Policy {
   enabled: boolean;
   mode: PolicyMode;
   effect: PolicyEffect;
-  priority: number; // lower evaluates first (only affects explanation ordering; deny always wins)
+  priority: number; // lower evaluates first: the first satisfied allow grants (with its obligations); deny always wins
   subjects: PolicySubjects;
   targets: PolicyTargets;
   actions?: AccessAction[]; // undefined = all actions

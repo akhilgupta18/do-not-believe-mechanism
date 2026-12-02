@@ -37,7 +37,7 @@ const gcm = {
   open(key: Buffer, sealed: string, aad: string): Buffer {
     const [iv, tag, ct] = sealed.split('.');
     if (!iv || !tag || ct === undefined) throw new Error('malformed ciphertext');
-    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url')); d.setAAD(Buffer.from(aad)); d.setAuthTag(Buffer.from(tag, 'base64url'));
+    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'), { authTagLength: 16 }); d.setAAD(Buffer.from(aad)); d.setAuthTag(Buffer.from(tag, 'base64url'));
     return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]);
   },
 };
@@ -289,7 +289,7 @@ export class Keyring {
     for (const row of r as { id: string }[]) this.cache.delete(row.id);
     this.current.delete(tenantId);
     // Legacy v1 values are not under a tenant key: wipe them so nothing remains readable.
-    await asSystem(async () => { for (const c of SECRET_COLUMNS) await this.db.query(`UPDATE ${c.table} SET ${c.column} = NULL WHERE tenant_id = $1 AND ${c.column} LIKE 'v1.%'`, [tenantId]); });
+    await asSystem(async () => { for (const c of SECRET_COLUMNS) await this.db.query(`UPDATE ${c.table} SET ${c.column} = '' WHERE tenant_id = $1 AND ${c.column} LIKE 'v1.%'`, [tenantId]); }); // '' not NULL: some of these columns are NOT NULL
     return r.length;
   }
 

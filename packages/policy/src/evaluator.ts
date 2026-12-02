@@ -220,6 +220,9 @@ export function outcomeForFailures(failed: ConditionResult[]): { outcome: Decisi
   return { outcome: 'DENY', code: primary };
 }
 
+/** Evaluation order. Among satisfied allow policies the first one grants, so its obligations (read-only, isolation) apply. */
+export const byPriority = (a: Policy, b: Policy) => a.priority - b.priority || a.name.localeCompare(b.name);
+
 export interface EvaluateOptions { guardrails?: SensitivityGuardrails; now?: Date }
 
 export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateOptions = {}): Decision {
@@ -242,12 +245,14 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
   if (ctx.breakGlass && !emergencyMode) return pre('EMERGENCY_ONLY', `Emergency accounts can only open apps in emergency mode, and ${ctx.application.name} is not.`, ['Turn on emergency mode for this app in the admin console (Applications), or sign in with your own account.']);
 
   // ---- 2. Evaluate every enabled policy --------------------------------------------------------
-  const ordered = policies.filter((p) => p.enabled).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+  const ordered = policies.filter((p) => p.enabled).sort(byPriority);
   const trace: PolicyTrace[] = [];
   const monitor: Decision['monitor'] = [];
   const allowHits: { p: Policy; failed: ConditionResult[]; passed: ConditionResult[]; isolation: boolean; needsRelaxation: boolean }[] = [];
   // Emergency mode: did a deny policy pass only because its device conditions were relaxed?
   let denyRelaxed = false;
+  // A deny requirement met only "through an isolated browser" limits the whole grant to one.
+  let denyIsolation = false;
   const denyHits: { p: Policy; failed: ConditionResult[]; unconditional: boolean }[] = [];
   const guard = guardrails[ctx.application.sensitivity];
 
@@ -277,7 +282,10 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
     if (p.effect === 'deny') {
       if (results.length === 0) denyHits.push({ p, failed: [], unconditional: true });
       else if (failed.length > 0) denyHits.push({ p, failed, unconditional: false });
-      else if (emergencyMode && strictFails()) denyRelaxed = true;
+      else {
+        if (isolation) denyIsolation = true;
+        if (emergencyMode && strictFails()) denyRelaxed = true;
+      }
     } else {
       allowHits.push({ p, failed, passed: results.filter((x) => x.passed), isolation, needsRelaxation: emergencyMode && failed.length === 0 && strictFails() });
     }
@@ -340,7 +348,7 @@ export function evaluate(policies: Policy[], ctx: AccessContext, opts: EvaluateO
   // ---- 5. Granted (subject to deny requirements and obligations) --------------------------------
   if (satisfiedAllow && denyFailures.length === 0) {
     const obligations: PolicyObligations = { ...(satisfiedAllow.p.obligations ?? {}) };
-    if (satisfiedAllow.isolation) obligations.browserIsolation = true;
+    if (satisfiedAllow.isolation || denyIsolation) obligations.browserIsolation = true;
     const reasons = [groupNote, `Access granted by the policy "${satisfiedAllow.p.name}".`, ...satisfiedAllow.passed.map((x) => x.message)].filter(Boolean) as string[];
     if (obligations.readOnly && (ctx.action === 'write' || ctx.action === 'admin')) {
       return finish({
@@ -409,5 +417,12 @@ export function entitled(policies: Policy[], user: AccessContext['user'], applic
   // The grant must be at least as strong as what is delegated: a read-only or isolation-only grant never
   // entitles writes (or raw TCP), so an agent can't do more for Alice than Alice can.
   const strong = action === 'write' || action === 'admin' || (action === 'connect' && application.type !== undefined && application.type !== 'web');
-  return live.some((p) => p.effect === 'allow' && (!strong || (!p.obligations?.readOnly && !p.obligations?.browserIsolation && !p.conditions?.allowUnmanagedViaIsolation)));
+  // Same order as evaluate(): a read-only / isolated grant that ranks first is the one that limits the person,
+  // so a later, broader grant must not give their agent more.
+  for (const p of live.filter((x) => x.effect === 'allow').sort(byPriority)) {
+    if (!strong) return true;
+    if (p.obligations?.readOnly || p.obligations?.browserIsolation) return false;
+    if (!p.conditions?.allowUnmanagedViaIsolation) return true;
+  }
+  return false;
 }

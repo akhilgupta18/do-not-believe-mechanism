@@ -16,7 +16,7 @@ export interface ServeOptions {
 
 export function checkUrl(url: string): URL {
   const u = new URL(url);
-  if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '::1'].includes(u.hostname)) {
+  if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) {
     throw new Error('The control plane URL must use https:// (plain http is only allowed for localhost development).');
   }
   return u;
@@ -42,9 +42,9 @@ export function serve(o: ServeOptions): Promise<Server> {
   const wsUrl = new URL('/api/tunnel/connect', checkUrl(o.url)).toString().replace(/^http/, 'ws');
   const server = createServer((sock: Socket) => {
     sock.pause();
-    const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${o.token}` } });
+    const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${o.token}` }, handshakeTimeout: 15_000 });
     ws.on('open', () => {
-      sock.on('data', (d) => { ws.send(d); if (ws.bufferedAmount > 4 * 1024 * 1024) { sock.pause(); const t = setInterval(() => { if (ws.bufferedAmount < 1024 * 1024) { clearInterval(t); sock.resume(); } }, 20); } });
+      sock.on('data', (d) => { ws.send(d); if (ws.bufferedAmount > 4 * 1024 * 1024) { sock.pause(); const t = setInterval(() => { if (ws.readyState !== ws.OPEN || ws.bufferedAmount < 1024 * 1024) { clearInterval(t); sock.resume(); } }, 20); } });
       sock.resume();
     });
     ws.on('message', (d) => { if (!sock.write(d as Buffer)) ws.pause?.(); });
@@ -53,7 +53,7 @@ export function serve(o: ServeOptions): Promise<Server> {
       const reason = reasonBuf.toString() || CLOSE_MEANING[code] || '';
       if (code >= 4000) log(`Connection closed: ${CLOSE_MEANING[code] ?? ''} ${reason}`.trim());
       o.onClosed?.({ code, reason });
-      sock.destroy();
+      sock.destroySoon(); // what we already received still reaches the local program
     });
     ws.on('error', (e) => { log(`Tunnel error: ${e.message}`); sock.destroy(); });
     sock.on('close', () => { if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(1000); });

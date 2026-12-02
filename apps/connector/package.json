@@ -11,6 +11,7 @@
     "start": "node src/cli.ts"
   },
   "dependencies": {
+    "@dnb/shared": "0.1.0",
     "ws": "^8.23.0"
   }
 }

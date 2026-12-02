@@ -65,6 +65,10 @@ let refreshCsrf: (() => Promise<void>) | null = null;
 /** The session provider registers how to obtain a fresh CSRF token (used once on CSRF_FAILED). */
 export function onCsrfRefresh(fn: (() => Promise<void>) | null) { refreshCsrf = fn; }
 
+let sessionLost: (() => void) | null = null;
+/** The session provider registers what to do when the server says the session is over (expired, revoked, signed out elsewhere). */
+export function onSessionLost(fn: (() => void) | null) { sessionLost = fn; }
+
 async function send<T>(path: string, opts: RequestOptions, retried: boolean): Promise<T> {
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -101,6 +105,8 @@ async function send<T>(path: string, opts: RequestOptions, retried: boolean): Pr
       await refreshCsrf();
       return send<T>(path, opts, true);
     }
+    // Not for the sign-in endpoints themselves: there a 401 is an answer about the credentials just typed.
+    if (err.status === 401 && err.code === 'UNAUTHENTICATED' && !path.startsWith('/api/auth/')) sessionLost?.();
     throw err;
   }
   return data as T;

@@ -5,9 +5,9 @@ Start everything with `make dev`, then open http://localhost:5173. All accounts 
 > The demo tenant ("Acme Corp (demo)") ships with:
 > - 6 users and 5 groups
 > - 5 devices (healthy, unhealthy, unmanaged)
-> - 7 apps: Wiki, GitLab, Grafana and Payroll are live web apps behind the connector simulator; Prod Postgres, SSH Bastion and Kubernetes API are non-web
+> - 8 apps: Wiki, GitLab, Grafana and Payroll are live web apps behind the connector simulator; Prod Postgres, SSH Bastion, Kubernetes API and the Lab echo service are non-web
 > - 2 connector groups, "HQ Datacenter" (live simulator) and "AWS eu-west-1" (empty on purpose)
-> - 6 policies, including a monitor-mode pilot and a geo-block
+> - 7 policies, including a monitor-mode pilot and a geo-block
 > - an open risk signal and seeded audit history
 
 ## 1. Admin: orientation (admin@demo.dnb.local)

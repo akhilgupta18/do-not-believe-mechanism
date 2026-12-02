@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { describePolicy, explain, isValidCidr, parseNaturalPolicy, POLICY_TEMPLATES, type Policy } from '@dnb/policy';
+import { envNumber } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
@@ -113,7 +114,7 @@ async function impact(d: FastifyInstance['deps'], tenantId: string, proposed: Po
   let evaluated = 0;
   // Bounded: every user × app pair is evaluated twice in this request. Large tenants get a partial result
   // that says so, instead of minutes of CPU and database load per click.
-  const maxPairs = Math.max(1, Number(process.env.DNB_IMPACT_MAX_EVALUATIONS ?? 20_000));
+  const maxPairs = envNumber('DNB_IMPACT_MAX_EVALUATIONS', 20_000, { min: 1 });
   let truncated = false;
   for (const u of users) {
     if (evaluated + apps.length > maxPairs && evaluated > 0) { truncated = true; break; }
@@ -244,7 +245,7 @@ export default async function policyRoutes(app: FastifyInstance) {
       policies = [...policies, { ...body.draft, id: body.replacePolicyId ?? 'draft' } as Policy];
     }
     const { decision, riskScore } = await app.deps.access.evaluateOnly({
-      tenantId: a.tenantId, user, app: appRow, device, authStrength: body.authStrength, sessionStartedAt: new Date().toISOString(),
+      tenantId: a.tenantId, user, app: appRow, device, authStrength: body.authStrength, sessionStartedAt: (body.at ? new Date(body.at) : new Date()).toISOString(), now: body.at ? new Date(body.at) : undefined,
       ip: '0.0.0.0', country: body.country, action: body.action, policies, riskOverride: body.riskScore,
     });
     await audit.record({ ...auditBase(req), action: 'policy.simulated', result: 'info', target: { type: 'application', id: appRow.id, label: appRow.name }, details: { userId: user.id, outcome: decision.outcome, withDraft: !!body.draft } });

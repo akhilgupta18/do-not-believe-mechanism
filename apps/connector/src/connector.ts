@@ -1,7 +1,8 @@
 import { connect, isIP, type Socket } from 'node:net';
 import WebSocket from 'ws';
+import { keepAlive } from '@dnb/shared/keepalive';
 import { forbiddenAddress, guardedLookup, targetDenied } from './target-guard.ts';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants as fsc, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname as osHostname } from 'node:os';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
@@ -80,6 +81,9 @@ export class Connector {
       return;
     }
     if (!this.o.enrollmentToken) throw new Error('No saved credential and no enrollment token. Generate one in the admin console (Connectors → Deploy connector).');
+    // Before spending the token: a state directory we can't write to would lose the credential it buys.
+    mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
+    accessSync(this.o.stateDir, fsc.W_OK);
     const r = await this.f(this.url('/connector/v1/register'), {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ token: this.o.enrollmentToken, name: this.o.name, hostname: osHostname(), version: this.o.version ?? VERSION }),
@@ -87,7 +91,6 @@ export class Connector {
     const body = await r.json().catch(() => ({})) as { connectorId?: string; secret?: string; connectorGroupId?: string; heartbeatIntervalSeconds?: number; error?: { message: string } };
     if (r.status !== 201 || !body.secret) throw new Error(`Registration failed: ${body.error?.message ?? `HTTP ${r.status}`}`);
     this.state = { connectorId: body.connectorId!, secret: body.secret, connectorGroupId: body.connectorGroupId! };
-    mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(this.statePath(), JSON.stringify(this.state), { mode: 0o600 });
     chmodSync(this.statePath(), 0o600);
     this.log('info', 'registered with control plane', { connectorId: this.state.connectorId });
@@ -127,7 +130,7 @@ export class Connector {
   /** The credential is gone: stop serving, and tell the host process (which exits, so it's visible). */
   private revoked(where: string) {
     if (this.revokedOnce) return; this.revokedOnce = true;
-    this.log('error', 'connector credential rejected (revoked or deleted): stopping. Enroll again with a new token.', { where });
+    this.log('error', 'connector credential rejected (revoked or deleted): stopping. If this is not a suspended organization, enroll again: delete the saved credential and start with a new token.', { where, savedCredential: this.statePath() });
     this.stop();
     this.o.onRevoked?.();
   }
@@ -145,8 +148,9 @@ export class Connector {
   private connectStream(attempt = 0) {
     if (!this.running) return;
     const url = this.url('/connector/v1/stream').replace(/^http/, 'ws');
-    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.state!.secret}`, 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` } });
+    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.state!.secret}`, 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` }, handshakeTimeout: 15_000 });
     this.ws = ws;
+    keepAlive(ws);
     ws.on('open', () => { attempt = 0; this.log('info', 'stream channel connected'); });
     ws.on('message', (data, isBinary) => void this.onStreamMessage(ws, data as Buffer, isBinary));
     ws.on('close', (code) => {
@@ -184,7 +188,8 @@ export class Connector {
     if (typeof m.sid !== 'number') return;
     const sid = m.sid;
     const send = (o: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
-    if (m.t === 'close') { this.tcp.get(sid)?.destroy(); this.tcp.delete(sid); this.flow.delete(sid); return; }
+    // destroySoon: bytes already handed over (the end of an upload) still reach the app before it closes.
+    if (m.t === 'close') { this.tcp.get(sid)?.destroySoon(); this.tcp.delete(sid); this.flow.delete(sid); return; }
     if (m.t === 'ack') {
       const fm = this.flow.get(sid);
       if (fm && typeof m.n === 'number' && m.n > 0) {
@@ -209,6 +214,7 @@ export class Connector {
     const peerWin = typeof m.win === 'number' && m.win > 0 ? Math.min(Math.max(m.win, 64 * 1024), 16 * 1024 * 1024) : 0;
     const fm = peerWin ? { win: peerWin, out: 0, paused: false, inUnacked: 0 } : undefined;
     sock.once('connect', () => {
+      if (ws.readyState !== ws.OPEN) { sock.destroy(); return; } // the channel went away while we dialled
       sock.setTimeout(0); this.tcp.set(sid, sock); this.stats.served++;
       if (fm) this.flow.set(sid, fm);
       send(fm ? { t: 'opened', sid, win: STREAM_WINDOW } : { t: 'opened', sid });
@@ -219,7 +225,7 @@ export class Connector {
       ws.send(Buffer.concat([header, chunk]));
       if (fm) { fm.out += chunk.length; if (fm.out >= fm.win && !fm.paused) { fm.paused = true; sock.pause(); } }
       // Channel-level cap as well (protects the shared socket's memory in every mode).
-      if (ws.bufferedAmount > 4 * 1024 * 1024) { sock.pause(); const t = setInterval(() => { if (ws.bufferedAmount < 1024 * 1024) { clearInterval(t); if (!fm?.paused) sock.resume(); } }, 20); }
+      if (ws.bufferedAmount > 4 * 1024 * 1024) { sock.pause(); const t = setInterval(() => { if (ws.readyState !== ws.OPEN || ws.bufferedAmount < 1024 * 1024) { clearInterval(t); if (!fm?.paused) sock.resume(); } }, 20); }
     });
     sock.on('drain', () => ws.resume?.());
     sock.on('error', (e: NodeJS.ErrnoException) => {

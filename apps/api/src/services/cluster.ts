@@ -140,11 +140,13 @@ export class Cluster {
       const stream = new RelayStream(ws);
       const fail = (e: Error) => reject(e);
       ws.once('error', fail);
-      ws.once('unexpected-response', (_req, res) => reject(new Error(`replica refused the stream (HTTP ${res.statusCode})`)));
+      ws.on('error', () => undefined); // a late error (after we settled) must never be an uncaught one
+      // With this listener attached, ws leaves closing the refused request to us.
+      ws.once('unexpected-response', (req, res) => { req.destroy(); reject(new Error(`replica refused the stream (HTTP ${res.statusCode})`)); });
       // The owning replica sends a single text frame "opened" once the connector stream is ready.
       ws.once('message', (d, isBinary) => {
         if (!isBinary && String(d) === 'opened') { ws.off('error', fail); stream.wire(); resolve(stream); }
-        else reject(new Error(String(d) || 'stream refused'));
+        else { ws.close(); reject(new Error(String(d) || 'stream refused')); }
       });
       ws.once('close', (_c, reason) => reject(new Error(reason.toString() || 'replica closed the stream')));
     });

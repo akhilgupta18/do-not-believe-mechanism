@@ -81,13 +81,13 @@ describe('Edit identity provider', () => {
     expect(m.find('PATCH', '/api/identity-providers/idp_1')[0]!.body).toEqual({ groupMappings: [{ claim: 'eng', groupId: 'grp_eng' }, { claim: 'finance', groupId: 'grp_fin' }] });
   });
 
-  it('warns that changing the client secret disables the provider until re-tested', async () => {
-    const m = mockFetch([...baseRoutes, { method: 'PATCH', path: '/api/identity-providers/idp_1', handler: () => ({ ok: true, retestRequired: true, disabled: true }) }]);
+  it('rotating only the client secret keeps the provider enabled, so it does not warn about a new test login', async () => {
+    const m = mockFetch([...baseRoutes, { method: 'PATCH', path: '/api/identity-providers/idp_1', handler: () => ({ ok: true, retestRequired: false }) }]);
     const u = userEvent.setup();
     renderWithProviders(<EditIdpModal idp={idp} groups={groups} open onClose={() => {}} onSaved={() => {}} />);
     await u.type(await screen.findByLabelText(/Client secret/), 'new-secret');
-    expect(screen.getByText('This needs a new test login')).toBeInTheDocument();
-    await u.click(screen.getByRole('button', { name: 'Save and disable until re-tested' }));
+    expect(screen.queryByText('This needs a new test login')).not.toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(m.find('PATCH', '/api/identity-providers/idp_1')).toHaveLength(1));
     expect(m.find('PATCH', '/api/identity-providers/idp_1')[0]!.body).toEqual({ clientSecret: 'new-secret' });
   });

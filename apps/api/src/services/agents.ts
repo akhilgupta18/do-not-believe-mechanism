@@ -1,5 +1,6 @@
 import { entitled, evaluateAgent, type AccessAction, type Decision } from '@dnb/policy';
 import type { AppDeps } from '../app.ts';
+import { envNumber } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { asSystem } from '../db/scope.ts';
 import { newId, newToken, safeEqual, sha256 } from '../lib/crypto.ts';
@@ -60,7 +61,7 @@ export async function resolveAgentToken(db: Db, token: string): Promise<AgentPri
             (d.revoked_at IS NULL AND d.expires_at > now()) AS d_valid, u.email AS u_email, u.display_name AS u_name, u.status AS u_status, u.deleted_at AS u_deleted
        FROM agent_tokens t
        JOIN agents a ON a.id = t.agent_id AND a.deleted_at IS NULL
-       JOIN agent_credentials c ON c.id = t.credential_id AND c.revoked_at IS NULL
+       JOIN agent_credentials c ON c.id = t.credential_id AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > now())
        JOIN tenants tn ON tn.id = t.tenant_id AND tn.status = 'active'
        LEFT JOIN agent_delegations d ON d.id = t.delegation_id
        LEFT JOIN users u ON u.id = d.user_id
@@ -114,7 +115,7 @@ const BEHAVIOURAL = new Set(['NOT_ENTITLED', 'EXPLICIT_DENY', 'API_NOT_ALLOWED',
  */
 export class AgentGuard {
   private denials = new Map<string, number[]>();
-  readonly threshold = Number(process.env.DNB_AGENT_DENY_THRESHOLD ?? 20);
+  readonly threshold = envNumber('DNB_AGENT_DENY_THRESHOLD', 20, { min: 1 });
   private live = new Map<string, Set<() => void>>();
   private d: Pick<AppDeps, 'db' | 'audit'>;
   constructor(d: Pick<AppDeps, 'db' | 'audit'>) { this.d = d; }

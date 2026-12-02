@@ -48,8 +48,13 @@ export function hashOf(prev: string, e: Omit<AuditRow, 'seq' | 'hash' | 'prev_ha
   return sha256(prev + canonical({ ...e, occurred_at: iso }));
 }
 
+/**
+ * Text exactly as PostgreSQL will store it. NUL is refused by the database (the event would be lost), and a lone
+ * surrogate is stored as U+FFFD, so hashing the original would make the chain look tampered with forever.
+ */
+const storable = (s: string) => s.toWellFormed().replaceAll('\u0000', '\ufffd');
 /** Hash exactly what JSONB will store (drops undefined, normalises dates). */
-const jsonRoundTrip = (v: unknown) => JSON.parse(JSON.stringify(v ?? {}));
+const jsonRoundTrip = (v: unknown) => JSON.parse(JSON.stringify(v ?? {}), (_k, x) => (typeof x === 'string' ? storable(x) : x));
 
 export const GENESIS = '0'.repeat(64);
 
@@ -140,12 +145,13 @@ export class AuditLog {
       .map((r) => BigInt(r.s)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const values: string[] = []; const params: unknown[] = [];
     for (const [k, { e, id }] of items.entries()) {
-      const row = {
+      const raw = {
         id, tenant_id: tenantId, occurred_at: new Date().toISOString(), actor_type: e.actor.type, actor_id: e.actor.id ?? null,
         actor_label: e.actor.label ?? null, action: e.action, target_type: e.target?.type ?? null, target_id: e.target?.id ?? null,
         target_label: e.target?.label ?? null, result: e.result, source_ip: e.sourceIp ?? null, device_id: e.deviceId ?? null,
         request_id: e.requestId ?? null, reason: e.reason ?? null, details: jsonRoundTrip(redact(e.details ?? {})), risk_context: jsonRoundTrip(redact(e.riskContext ?? {})),
       };
+      const row = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, typeof v === 'string' ? storable(v) : v])) as typeof raw;
       const hash = hashOf(prev, row);
       const n = params.length;
       values.push(`(${Array.from({ length: 20 }, (_, i) => `$${n + i + 1}`).join(',')})`);

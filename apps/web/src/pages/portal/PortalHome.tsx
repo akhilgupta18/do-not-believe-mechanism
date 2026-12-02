@@ -235,6 +235,7 @@ export function PortalHome() {
             ) : (
               <Notice tone="danger" title={denial.error.message} />
             )}
+            {me.data?.supportContact && <p className="text-sm text-slate-600 dark:text-slate-400">Need help? Contact {me.data.supportContact}.</p>}
             {denial.error.requestId && <p className="font-mono text-xs text-slate-500">Reference: {denial.error.requestId}</p>}
           </div>
         )}
@@ -268,7 +269,7 @@ export function PortalHome() {
         {requestFor && (
           <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300">
             <p>You aren't covered by any access policy for this app yet. Access is managed by the application owner and your security team.</p>
-            <p className="font-medium">To request access, contact the app owner or your IT help desk and include:</p>
+            <p className="font-medium">To request access, contact the app owner or {me.data?.supportContact || 'your IT help desk'} and include:</p>
             <ul className="list-disc space-y-1 pl-5">
               <li>The app name: <strong>{requestFor.name}</strong> ({requestFor.alias})</li>
               <li>Why you need access and for how long</li>

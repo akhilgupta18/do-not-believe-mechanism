@@ -58,14 +58,15 @@ groups:
         annotations:
           summary: "p99 policy evaluation above 10ms"
       - alert: DNBApiErrors
-        expr: sum(rate(dnb_http_errors_total[5m])) / clamp_min(sum(rate(dnb_http_request_duration_seconds_count[5m])), 1e-9) > 0.02
+        # Published apps (route /__dnb_app/…) are left out: an app answering 500 is not a platform error.
+        expr: sum(rate(dnb_http_errors_total{route!~"/__dnb_app/.*"}[5m])) / clamp_min(sum(rate(dnb_http_request_duration_seconds_count{route!~"/__dnb_app/.*"}[5m])), 1e-9) > 0.02
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "API 5xx error rate above 2%"
       - alert: DNBApiLatencyHigh
-        expr: histogram_quantile(0.95, sum(rate(dnb_http_request_duration_seconds_bucket{route!~"/connector/v1/poll|/a/.*"}[5m])) by (le)) > 0.5
+        expr: histogram_quantile(0.95, sum(rate(dnb_http_request_duration_seconds_bucket{route!~"/connector/v1/(poll|stream)|/api/tunnel/connect|/__dnb_app/.*"}[5m])) by (le)) > 0.5
         for: 10m
         labels:
           severity: warning

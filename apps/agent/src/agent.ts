@@ -75,7 +75,7 @@ export class DeviceAgent {
   private post<T>(url: string, path: string, body: object, token?: string): Promise<T> {
     const u = new URL(path, url);
     const secure = u.protocol === 'https:';
-    if (!secure && !['localhost', '127.0.0.1', '::1'].includes(u.hostname)) throw new AgentError('The control plane URL must use https:// (http only for localhost).', 0);
+    if (!secure && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw new AgentError('The control plane URL must use https:// (http only for localhost).', 0);
     const data = Buffer.from(JSON.stringify(body));
     const tls = secure && this.state?.certPem ? { cert: this.state.certPem, key: this.state.keyPem } : {};
     return new Promise((resolve, reject) => {

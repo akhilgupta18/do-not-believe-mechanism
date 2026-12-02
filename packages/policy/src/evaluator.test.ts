@@ -153,6 +153,13 @@ describe('policy evaluator: obligations, monitor, time, session', () => {
     // ... but never for high-sensitivity apps
     expect(evaluate([p], ctx({ device: null }), { now: NOW }).outcome).toBe('DENY');
   });
+  it('a deny requirement met only through isolation keeps the grant isolated', () => {
+    const open: Policy = { ...allowEng, conditions: { minAuthStrength: 'mfa' } };
+    const deny: Policy = { ...allowEng, id: 'd', name: 'Healthy or isolated', effect: 'deny', subjects: { everyone: true }, targets: { all: true }, conditions: { device: 'healthy', allowUnmanagedViaIsolation: true } };
+    const low = { ...ctx().application, sensitivity: 'low' as const };
+    expect(evaluate([open, deny], ctx({ application: low, device: null }), { now: NOW }).outcome).toBe('BROWSER_ISOLATION');
+    expect(evaluate([open, deny], ctx({ application: low }), { now: NOW }).outcome).toBe('ALLOW');
+  });
   it('monitor-mode policies are recorded but never enforce', () => {
     const mon: Policy = { ...allowEng, id: 'm1', name: 'Would require phishing-resistant', mode: 'monitor', conditions: { minAuthStrength: 'phishing_resistant' } };
     const d = evaluate([allowEng, mon], ctx(), { now: NOW });
@@ -234,6 +241,17 @@ describe('natural-language policy translator', () => {
     const r = parseNaturalPolicy('Allow everyone to access critical-sensitivity apps with security keys', refs);
     expect(r.draft?.targets.sensitivities).toEqual(['critical']);
     expect(r.draft?.conditions.minAuthStrength).toBe('phishing_resistant');
+  });
+});
+
+describe('policy descriptions', () => {
+  it('mentions every condition, role and target (a conditional deny never reads as unconditional)', () => {
+    const refs = { groups: [{ id: 'g-eng', name: 'Engineering' }], apps: [{ id: 'app-gitlab', name: 'GitLab' }] };
+    expect(describePolicy({ ...allowEng, effect: 'deny', subjects: { everyone: true }, conditions: { maxSessionAgeMinutes: 60 } }, refs))
+      .toBe('Deny, unless all requirements are met: everyone → GitLab within 60 min of signing in.');
+    const d = describePolicy({ ...allowEng, subjects: { groups: ['g-eng'], roles: ['auditor'] }, targets: { applications: ['app-gitlab'], sensitivities: ['low'] },
+      conditions: { timeWindow: { days: [1, 2], startHour: 8, endHour: 18, timezone: 'UTC' } } }, refs);
+    expect(d).toBe('Allow Engineering, role auditor to access all low sensitivity apps, GitLab between 8:00 and 18:00 UTC on Mon/Tue.');
   });
 });
 

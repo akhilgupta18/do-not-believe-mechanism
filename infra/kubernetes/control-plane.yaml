@@ -69,6 +69,11 @@ metadata:
     # Long-lived WebSockets: connector stream channels and dnb TCP tunnels.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # The gateway streams uploads and downloads and enforces its own size limit (DNB_MAX_UPLOAD_MB); nginx's
+    # default of 1 MB would refuse larger uploads with a 413 before they reach it.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
     # No snippet annotations: ingress-nginx >= 1.9 rejects them by default (allow-snippet-annotations=false),
     # which would refuse this whole Ingress. The API itself refuses /internal/* arriving through the ingress
     # (X-Forwarded-For present) and answers /metrics only with DNB_METRICS_TOKEN or to private sources.

@@ -5,7 +5,7 @@ import { hasPermission, ROLE_PERMISSIONS, type AuthStrength, type RoleKey } from
 import { appOrigin } from '../config.ts';
 import { CSRF_COOKIE, SESSION_COOKIE, sessionCookieOpts, setCsrfCookie, type Req, clearOpts } from '../app.ts';
 import type { Db } from '../db/index.ts';
-import { decrypt, hashPassword, newId, newToken, sha256, totp, verifyPassword, verifyTotp } from '../lib/crypto.ts';
+import { hashPassword, newId, newToken, sha256, totp, verifyPassword, verifyTotp } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
 import { auditBase, requireAuth, route, safeName, denyInEmergencySession } from '../lib/http.ts';
 import { getSettings, resolveLoginTenant } from '../services/tenant.ts';
@@ -36,6 +36,8 @@ export default async function authRoutes(app: FastifyInstance) {
   };
 
   route(app, { method: 'GET', url: '/api/auth/session', summary: 'Current session, user, permissions and CSRF token', tag: 'Auth', auth: 'none', query: z.object({ org: z.string().max(40).optional() }) }, async (req, reply, { query }) => {
+    // Naming organizations here is the same discovery as /api/auth/providers: same per-IP budget.
+    if (query.org && !req.auth && !app.deps.limiter.take(`disc:${req.clientIp}`, config.signInIpPerMinute)) throw new AppError('RATE_LIMITED', 'Too many lookups. Wait a minute and try again.');
     const csrf = req.cookies[CSRF_COOKIE] ?? setCsrfCookie(reply, config);
     const tenant = req.auth
       ? await db.one<{ id: string; name: string; slug: string }>('SELECT id, name, slug FROM tenants WHERE id = $1', [req.auth.tenantId])
@@ -125,7 +127,10 @@ export default async function authRoutes(app: FastifyInstance) {
           WHERE id = $1 RETURNING failed_logins AS n`, [u.id, MAX_FAILED, LOCK_MINUTES]);
         const n = r?.n ?? 0;
         if (n === MAX_FAILED) {
-          await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'failed_logins','medium',$4,'platform')`,
+          // At most one open signal: anyone can type wrong passwords, and adding one per lockout would raise the
+          // victim's risk score until every app is blocked for them.
+          await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source)
+                          SELECT $1,$2,$3,'failed_logins','medium',$4,'platform' WHERE NOT EXISTS (SELECT 1 FROM risk_signals WHERE tenant_id = $2 AND user_id = $3 AND kind = 'failed_logins' AND status = 'open')`,
             [newId('risk'), tenantId, u.id, `${MAX_FAILED} consecutive failed sign-in attempts; account locked for ${LOCK_MINUTES} minutes.`]);
         }
         return fail('bad_password');
@@ -232,7 +237,8 @@ export default async function authRoutes(app: FastifyInstance) {
     const u = await db.one<{ id: string; tenant_id: string; email: string }>(
       `SELECT id, tenant_id, email FROM users WHERE invite_token_hash = $1 AND invite_expires_at > now() AND status = 'invited' AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(body.token)]);
     if (!u) throw new AppError('NOT_FOUND', 'This invitation link is invalid or has expired. Ask your administrator for a new one.');
-    if (body.password.toLowerCase().includes(u.email.split('@')[0]!.toLowerCase())) {
+    const localPart = u.email.split('@')[0]!.toLowerCase();
+    if (localPart.length >= 3 && body.password.toLowerCase().includes(localPart)) { // "j@…" must not rule out every j
       throw new AppError('VALIDATION_FAILED', 'Your password must not contain your email name.', { fields: [{ path: 'password', message: 'Must not contain your email name' }] });
     }
     // Consume the invitation atomically: of two concurrent submits only one sets the password and signs in.

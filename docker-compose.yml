@@ -27,7 +27,7 @@ services:
       WEB_ORIGIN: http://localhost:8080
       DNB_DEV_KEY_FILE: /tmp/unused
     volumes: [apidata:/app/.data]
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]   # this machine only: the demo has published passwords
 
   connector:
     build: { context: ., dockerfile: infra/docker/connector.Dockerfile }

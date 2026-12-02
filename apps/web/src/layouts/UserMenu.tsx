@@ -4,10 +4,12 @@ import { ChevronDown, LogOut } from 'lucide-react';
 import { useSession } from '../lib/session';
 import { ROLE_LABEL } from '../lib/labels';
 import { Avatar } from '../components/common';
+import { useToast } from '../components/ui';
 
 export function UserMenu() {
   const { session, logout } = useSession();
   const nav = useNavigate();
+  const toast = useToast();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -39,7 +41,7 @@ export function UserMenu() {
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
           </div>
           <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
-          <button type="button" role="menuitem" onClick={async () => { setOpen(false); await logout(); nav('/login', { replace: true }); }}
+          <button type="button" role="menuitem" onClick={async () => { setOpen(false); try { await logout(); nav('/login', { replace: true }); } catch (e) { toast.error(e, 'You are still signed in'); } }}
             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
             <LogOut className="h-4 w-4" aria-hidden /> Sign out
           </button>

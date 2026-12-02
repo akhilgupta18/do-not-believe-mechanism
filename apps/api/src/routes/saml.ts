@@ -75,7 +75,7 @@ export default async function samlRoutes(app: FastifyInstance) {
     await acs.register(formbody, { bodyLimit: 512 * 1024 });
     route(acs, {
       method: 'POST', url: '/api/auth/saml/acs', summary: 'SAML assertion consumer service (HTTP-POST binding)', tag: 'Auth', auth: 'none',
-      rateLimit: { max: config.env === 'test' ? 1000 : 30, timeWindow: '1 minute' },
+      rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' }, // office-sized, like the other sign-in routes
       body: z.object({ SAMLResponse: z.string().min(20).max(400_000), RelayState: z.string().max(80).optional() }),
     }, async (req, reply, { body }) => {
       const fail = (msg: string) => reply.redirect(toConsole(config.webOrigin, `/login?error=${ssoErrorCode(msg)}`));

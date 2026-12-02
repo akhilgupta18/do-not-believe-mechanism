@@ -80,10 +80,11 @@ export const safeName = (max: number) => z.string().trim().min(1).max(max).regex
 /** Free text (descriptions): newlines and tabs allowed, other control characters not. */
 export const safeText = (max: number) => z.string().max(max).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/, 'Must not contain control characters');
 
-/** Defence in depth for every parsed body: reject strings with control characters other than \t \n \r. */
+/** Defence in depth for every parsed body: reject strings with control characters other than \t \n \r, and
+ *  broken Unicode (a lone surrogate, "\ud800" in JSON): PostgreSQL stores something else, or refuses it. */
 export function hasForbiddenControlChars(v: unknown, depth = 0): boolean {
   if (depth > 32) return true;
-  if (typeof v === 'string') return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v);
+  if (typeof v === 'string') return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v) || !v.isWellFormed();
   if (Array.isArray(v)) return v.some((x) => hasForbiddenControlChars(x, depth + 1));
   if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => hasForbiddenControlChars(k, depth + 1) || hasForbiddenControlChars(x, depth + 1));
   return false;

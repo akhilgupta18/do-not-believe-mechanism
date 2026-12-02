@@ -2,7 +2,6 @@ import { createPublicKey, verify as cryptoVerify, randomBytes, createHash, type 
 import type { FastifyReply } from 'fastify';
 import { hasPermission, type AuthStrength } from '@dnb/shared';
 import type { AppDeps, Req } from '../app.ts';
-import { newId } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
 import { safeFetchJson } from '../lib/ssrf.ts';
 import { createUserSession } from '../routes/auth.ts';

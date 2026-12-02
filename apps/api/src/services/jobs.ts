@@ -20,7 +20,8 @@ export function startJobs(d: AppDeps): () => void {
     setInterval(() => void auditStreamSweep(d).catch((e) => console.error('audit stream failed', e)), 5_000),
     setInterval(() => void partitions(), 6 * 3600_000),
     setInterval(() => void d.cluster.lease('key-sweep', 240).then((mine) => (mine ? d.keys.sweepRetired() : undefined)).catch((e) => console.error('key sweep failed', e)), 5 * 60_000),
-    setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.max(1, d.config.anchorMinutes) * 60_000),
+    setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.min(2 ** 31 - 1, Math.max(1, d.config.anchorMinutes) * 60_000)), // longer overflows to "every 1 ms"
+    setInterval(() => void housekeeping(d).catch((e) => console.error('housekeeping failed', e)), 3600_000),
   ];
   void connectorHealthSweep(d).catch(() => undefined);
   void emergencyModeSweep(d).catch(() => undefined);
@@ -67,6 +68,19 @@ export async function sessionSweep(d: AppDeps): Promise<void> {
                      WHERE terminated_at IS NULL AND expires_at < now()`);
   const r = await d.db.one<{ n: number }>(`SELECT count(*)::int AS n FROM access_sessions WHERE terminated_at IS NULL`);
   d.metrics.activeSessions.set(r?.n ?? 0);
+}
+
+/**
+ * Rows nothing reads any more, which would otherwise grow forever: detailed posture results (status changes stay
+ * in the audit log), expired agent tokens and enrollment codes nobody used. (A used enrollment stays with its device: `dnb-agent claim`
+ * needs it.) Sessions are kept: the console lists them.
+ */
+export const POSTURE_HISTORY_DAYS = 90;
+export async function housekeeping(d: AppDeps): Promise<void> {
+  if (!await d.cluster.lease('housekeeping', 3000)) return;
+  await d.db.query(`DELETE FROM device_posture_checks WHERE created_at < now() - make_interval(days => $1)`, [POSTURE_HISTORY_DAYS]);
+  await d.db.query(`DELETE FROM agent_tokens WHERE expires_at < now() - interval '7 days'`);
+  await d.db.query(`DELETE FROM device_enrollments WHERE device_id IS NULL AND expires_at < now() - interval '30 days'`);
 }
 
 /** Revocation may happen on another replica: drop local stream channels of revoked connectors. */

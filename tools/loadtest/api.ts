@@ -21,7 +21,7 @@ await db.query(`UPDATE applications SET internal_host = '127.0.0.1', internal_po
 await db.query(`UPDATE applications SET internal_host = '127.0.0.1', internal_port = $1 WHERE id = 'app_echo'`, [Number(process.env.LT_TCP_PORT)]);
 const tenant = (await db.one<{ tenant_id: string }>(`SELECT tenant_id FROM users WHERE id = 'usr_alice'`))!.tenant_id;
 const device = newToken('dnbdev');
-await db.query(`UPDATE devices SET token_hash = $1 WHERE id = 'dev_alice_mbp'`, [sha256(device)]);
+await db.query(`UPDATE devices SET browser_token_hash = $1 WHERE id = 'dev_alice_mbp'`, [sha256(device)]);
 const out: string[] = [];
 for (let i = 0; i < sessions; i++) {
   const s = await createUserSession(db, { tenantId: tenant, userId: 'usr_alice', authStrength: 'mfa', state: 'active', ip: '127.0.0.1', ttlMinutes: 600 });

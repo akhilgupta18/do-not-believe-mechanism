@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { createHmac } from 'node:crypto';
 import type { Decision } from '@dnb/policy';
 import { APP_COOKIE, DEVICE_COOKIE, LAUNCH_COOKIE, PLATFORM_COOKIE_RE, clearOpts, type AppDeps } from '../app.ts';
-import { aliasFromHost, appOrigin } from '../config.ts';
-import { decrypt, newId, newToken, sha256 } from '../lib/crypto.ts';
+import { aliasFromHost, appOrigin, envNumber } from '../config.ts';
+import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requireAuth, route, type AuthContext } from '../lib/http.ts';
 import { isGranted } from '../services/access.ts';
@@ -32,8 +32,8 @@ import { Readable } from 'node:stream';
 
 /** Bodies up to this size are buffered so the identity signature covers their hash. */
 const SIGNED_BODY_LIMIT = 1024 * 1024;
-const MAX_UPLOAD = Number(process.env.DNB_MAX_UPLOAD_MB ?? 1024) * 1024 * 1024;
-const UPSTREAM_IDLE_MS = Number(process.env.DNB_UPSTREAM_IDLE_SECONDS ?? 120) * 1000;
+const MAX_UPLOAD = envNumber('DNB_MAX_UPLOAD_MB', 1024, { min: 1 }) * 1024 * 1024;
+const UPSTREAM_IDLE_MS = envNumber('DNB_UPSTREAM_IDLE_SECONDS', 120, { min: 1 }) * 1000;
 
 /** Read from `src` until it ends or more than `limit` bytes arrived (then pause it, untouched). */
 function readUpTo(src: Readable, limit: number): Promise<{ chunks: Buffer[]; ended: boolean }> {
@@ -70,7 +70,7 @@ export async function currentDevice(d: AppDeps, req: FastifyRequest, userId: str
  * The header must be set *and overwritten* by your edge (CDN/ingress); it is never trusted by
  * default, even behind a proxy, because most ingresses pass client headers through unchanged.
  */
-function country(d: AppDeps, req: FastifyRequest): string | undefined {
+export function country(d: AppDeps, req: FastifyRequest): string | undefined {
   if (d.config.geoHeader) { const h = req.headers[d.config.geoHeader]; if (typeof h === 'string' && /^[A-Z]{2}$/i.test(h)) return h.toUpperCase(); }
   if (d.config.demoMode) { const c = req.cookies.dnb_demo_country; if (c && /^[A-Z]{2}$/.test(c)) return c; }
   return undefined;
@@ -95,13 +95,14 @@ export const publicDecision = (d: Decision) => ({ outcome: d.outcome, code: d.co
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-function denyPage(title: string, d: Pick<Decision, 'reasons' | 'remediation'>, requestId: string, portalOrigin = '') {
+function denyPage(title: string, d: Pick<Decision, 'reasons' | 'remediation'>, requestId: string, portalOrigin = '', contact = '') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <style>body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:grid;place-items:center;min-height:100vh;margin:0;padding:16px}
 .c{max-width:520px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:28px;box-shadow:0 1px 3px #0001}h1{font-size:20px;margin:0 0 12px}
 ul{padding-left:20px;line-height:1.6}a{color:#4f46e5}small{color:#64748b}@media(prefers-color-scheme:dark){body{background:#0b1120;color:#e2e8f0}.c{background:#111827;border-color:#1f2937}}</style></head>
 <body><main class="c"><h1>${esc(title)}</h1><p><strong>Why:</strong></p><ul>${d.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
 ${d.remediation.length ? `<p><strong>What you can do:</strong></p><ul>${d.remediation.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+${contact ? `<p>Need help? Contact ${esc(contact)}.</p>` : ''}
 <p><a href="${esc(portalOrigin)}/portal">Back to my apps</a></p><small>Request ID: ${esc(requestId)}</small></main></body></html>`;
 }
 
@@ -158,6 +159,7 @@ export default async function portalRoutes(app: FastifyInstance) {
       user: { id: a.userId, email: a.email, displayName: a.displayName, groups: Object.values(user?.groupNames ?? {}), authStrength: a.authStrength },
       device: device ? { id: device.id, name: device.name, osType: device.os_type, osVersion: device.os_version, managed: device.managed, posture: device.posture_status, failedChecks: device.failed_checks, lastCheckinAt: device.last_checkin_at, checks: checks?.checks ?? [] } : null,
       requiredActions: actions,
+      supportContact: (await getSettings(db, a.tenantId)).supportContact,
       demoCountry: config.demoMode ? req.cookies.dnb_demo_country ?? null : undefined,
     };
   });
@@ -326,7 +328,7 @@ export default async function portalRoutes(app: FastifyInstance) {
     proxy.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
 
     const relaunch = (reply: FastifyReply, alias: string, path: string) =>
-      reply.redirect(`${config.webOrigin}/portal?launch=${encodeURIComponent(alias)}&next=${encodeURIComponent(safeRelativePath(path) ?? '/')}`);
+      reply.redirect(`${config.webOrigin}/portal?launch=${encodeURIComponent(alias)}&next=${encodeURIComponent((path.length <= 2000 ? safeRelativePath(path) : null) ?? '/')}`);
 
     const handler = async (req: FastifyRequest<{ Params: { alias: string; '*': string } }>, reply: FastifyReply) => {
       reply.removeHeader('content-security-policy'); // the app supplies its own CSP on its own origin
@@ -334,7 +336,6 @@ export default async function portalRoutes(app: FastifyInstance) {
       // Only reachable through the Host-based rewrite; a console-origin request to /__dnb_app is refused.
       if (aliasFromHost(config, req.headers.host) !== alias) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } });
       const rest = '/' + (req.params['*'] ?? '');
-      const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
       // Forward the RAW (still percent-encoded) path: route params are decoded, which would turn
       // %3F into a query, %2F into a separator, %2e%2e into a traversal and %0d%0a into raw CR/LF.
       const prefix = `/__dnb_app/${req.params.alias}`;
@@ -413,7 +414,7 @@ export default async function portalRoutes(app: FastifyInstance) {
         }
         if (!sess || sess.tenant_id !== ap.tenant_id) {
           reply.clearCookie(APP_COOKIE, clearOpts(config));
-          return relaunch(reply, alias, rest + qs);
+          return relaunch(reply, alias, rawTarget); // raw: decoding would turn %2F or %3F into another address
         }
         const roles = loaded!.roles;
         const a: AuthContext = { tenantId: sess.tenant_id, userId: sess.user_id, email: sess.email, displayName: sess.display_name, roles, sessionId: sess.user_session_id, authStrength: sess.auth_strength as AuthContext['authStrength'], sessionCreatedAt: new Date(sess.us_created).toISOString(), state: 'active', breakGlass: !!sess.break_glass };
@@ -460,7 +461,7 @@ export default async function portalRoutes(app: FastifyInstance) {
             await audit.record({ ...auditBase(req), action: 'session.terminated', result: 'denied', target: { type: 'application', id: ap.id, label: ap.name }, reason: `Continuous verification failed: ${decision.reasons.join(' ')}`, details: { accessSessionId: sess.id, code: decision.code } });
           }
           const view = keepSession ? { reasons: ['Your access to this application is read-only.'], remediation: ['Request write access from the application owner.'] } : decision;
-          return reply.status(decision.code === 'CONNECTOR_UNAVAILABLE' ? 503 : 403).type('text/html').send(denyPage(`You can't do that in ${ap.name}`, view, req.id, config.webOrigin));
+          return reply.status(decision.code === 'CONNECTOR_UNAVAILABLE' ? 503 : 403).type('text/html').send(denyPage(`You can't do that in ${ap.name}`, view, req.id, config.webOrigin, (await getSettings(db, sess.tenant_id)).supportContact));
         }
         // At most one activity write per session every 30 s (no DB round trip on every proxied request).
         if ((lastActivity.get(sess.id) ?? 0) < Date.now() - 30_000) {
@@ -487,7 +488,8 @@ export default async function portalRoutes(app: FastifyInstance) {
         else bodyStream = Readable.from(limitBytes(head.chunks, src, MAX_UPLOAD));
       }
 
-      // 5. Identity headers.
+      // 5. Identity headers. (Header values are ASCII: an internationalised address is percent-encoded, not a 500.)
+      idn.email = asciiHeader(idn.email);
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && !k.startsWith('x-dnb-') && !CLIENT_SPOOFABLE(k) && typeof v === 'string') headers[k] = v;
       // The broker states the client address itself (apps often trust these for allowlists and audit).
@@ -516,6 +518,9 @@ export default async function portalRoutes(app: FastifyInstance) {
 
       // Shared response post-processing (both data paths).
       const respondHeaders = (h: Record<string, string | string[] | undefined>, decoded: boolean): FastifyReply | undefined => {
+        // Ours are for the console. On an app's pages no-referrer makes browsers send `Origin: null` with form posts
+        // (the app's CSRF check fails), and the cross-origin policies break its sign-in popups and shared assets.
+        for (const k of ['referrer-policy', 'cross-origin-opener-policy', 'cross-origin-resource-policy', 'origin-agent-cluster']) reply.removeHeader(k);
         for (const [k, v] of Object.entries(h)) {
           const lk = k.toLowerCase();
           if (v === undefined || HOP.has(lk) || lk === 'set-cookie' || (decoded && lk === 'content-encoding')) continue;
@@ -610,13 +615,17 @@ export function safeRelativePath(p: string | undefined | null): string | null {
   } catch { return null; }
 }
 
+export const asciiHeader = (s: string) => (/[^\x20-\x7e]/.test(s) ? encodeURIComponent(s) : s);
+
 /** Redirects to the app's own internal address become relative (the app's public origin). */
 export function rewriteLocation(loc: string, ap: Pick<AppFacts, 'internal_host' | 'internal_port'>): string {
+  // Already relative ("login.html", "?page=2", "/x"): the browser resolves it against the page it requested.
+  if (!/^([a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(loc)) return loc;
   const norm = (h: string) => h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   try {
     const u = new URL(loc, `http://${ap.internal_host.includes(':') ? `[${ap.internal_host}]` : ap.internal_host}:${ap.internal_port}`);
     // Host names are case-insensitive and may carry a trailing dot; the port may be implicit or explicit.
-    if (norm(u.hostname) === norm(ap.internal_host)) return `${u.pathname}${u.search}${u.hash}`;
+    if (norm(u.hostname) === norm(ap.internal_host)) return `${u.pathname.startsWith('//') ? '/.' : ''}${u.pathname}${u.search}${u.hash}`; // "//x" would be another host
   } catch { /* fallthrough */ }
   return loc;
 }

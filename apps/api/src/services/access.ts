@@ -12,7 +12,7 @@ export interface DecideInput {
   /** The session was opened with a break-glass account (reaches only apps in emergency mode). */
   breakGlass?: boolean;
   /** Simulation inputs never write sessions; they are audited as policy.simulated by the caller. */
-  policies?: Policy[]; riskOverride?: number;
+  policies?: Policy[]; riskOverride?: number; now?: Date;
 }
 
 export interface DecideResult { decision: Decision; riskScore: number }
@@ -27,7 +27,7 @@ export class AccessService {
     const settings = await getSettings(this.db, i.tenantId);
     const { ctx, risk } = await buildAccessContext(this.db, { ...i, riskOverride: i.riskOverride });
     const policies = i.policies ?? await loadPolicies(this.db, i.tenantId);
-    const decision = evaluate(policies, ctx, { guardrails: settings.enforceGuardrails ? settings.guardrails : {} });
+    const decision = evaluate(policies, ctx, { guardrails: settings.enforceGuardrails ? settings.guardrails : {}, now: i.now });
     this.metrics.policyEvalSeconds.observe(decision.durationMs / 1000);
     return { decision, riskScore: risk.score };
   }

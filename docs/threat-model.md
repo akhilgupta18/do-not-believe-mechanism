@@ -38,7 +38,7 @@ Method: STRIDE per trust boundary, reviewed with every milestone. Last review: 2
 
 ## 4. Entry points
 
-`/api/auth/*` (login, MFA, OIDC callback, invite acceptance) · `/api/*` admin and portal APIs (cookie + CSRF) · `/a/<alias>/*` proxy · `/connector/v1/*` (bearer, including the `/connector/v1/stream` WebSocket) · `/api/tunnel/*` (dnb client: code exchange + WebSocket streams) · `/scim/v2/*` (IdP provisioning, bearer) · `/hooks/v1/signals/*` (MDM/EDR webhooks, HMAC) · `/api/device-agent/*` (bearer) · `/healthz`, `/readyz`, `/metrics` · `/api/docs` · database · container images and npm dependencies.
+`/api/auth/*` (login, MFA, OIDC callback, invite acceptance) · `/api/*` admin and portal APIs (cookie + CSRF) · `<alias>.<apps domain>` (app proxy) · `/connector/v1/*` (bearer, including the `/connector/v1/stream` WebSocket) · `/api/tunnel/*` (dnb client: code exchange + WebSocket streams) · `/scim/v2/*` (IdP provisioning, bearer) · `/hooks/v1/signals/*` (MDM/EDR webhooks, HMAC) · `/api/device-agent/*` (bearer) · `/healthz`, `/readyz`, `/metrics` · `/api/docs` · database · container images and npm dependencies.
 
 ## 5. Abuse cases and mitigations
 

@@ -43,8 +43,9 @@ async function authHeader(d: AppDeps, tenantId: string, raw: string | null): Pro
 /** Send events to one destination. Returns how many were delivered (0 on failure or nothing to send). */
 export async function postToSink(d: AppDeps, sink: SinkRow, events: Record<string, unknown>[]): Promise<{ ok: boolean; status?: number; error?: string }> {
   const { body, contentType } = formatBatch(sink.format, events);
-  const { ts, signature } = signBatch(await d.keys.decrypt(sink.tenant_id, 'audit_sink.signing_secret', sink.signing_secret_enc), body);
   try {
+    // Inside the try: an unreadable secret (destroyed key) is this destination's failure, with its backoff.
+    const { ts, signature } = signBatch(await d.keys.decrypt(sink.tenant_id, 'audit_sink.signing_secret', sink.signing_secret_enc), body);
     const r = await safePost(sink.url, d.config.allowPrivateIdpUrls, body, {
       'content-type': contentType, 'user-agent': 'dnb-audit-stream/1', 'x-dnb-timestamp': ts, 'x-dnb-signature': signature,
       ...(await authHeader(d, sink.tenant_id, sink.auth_header_enc)),
@@ -114,7 +115,10 @@ export async function deliverWithLease(d: AppDeps, sinkId: string, maxBatches = 
 export async function auditStreamSweep(d: AppDeps): Promise<number> {
   const due = await d.db.query<{ id: string }>(`SELECT id FROM audit_sinks WHERE enabled AND deleted_at IS NULL AND next_attempt_at <= now() ORDER BY next_attempt_at LIMIT 50`);
   let n = 0;
-  for (const { id } of due) n += (await deliverWithLease(d, id)) ?? 0;
+  for (const { id } of due) {
+    // One broken destination must not stop the others (they may belong to other tenants).
+    try { n += (await deliverWithLease(d, id)) ?? 0; } catch (e) { console.error('audit stream delivery failed', id, e); }
+  }
   return n;
 }
 

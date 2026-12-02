@@ -27,7 +27,7 @@ export function ScimCard({ canWrite }: { canWrite: boolean }) {
     setBusy(true);
     try {
       const r = await http.post<{ token: string; baseUrl: string }>('/api/scim-tokens', { name: name.trim(), ...(idpId ? { idpId } : {}) });
-      setIssued(r); setCreating(false); setName('');
+      setIssued(r); setCreating(false); setName(''); setIdpId('');
       await q.reload();
     } catch (err) { toast.error(err); } finally { setBusy(false); }
   };

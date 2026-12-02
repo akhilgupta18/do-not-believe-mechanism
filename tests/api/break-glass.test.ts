@@ -10,9 +10,6 @@ type Creds = { id: string; organization: string; account: string; password: stri
 let h: Harness;
 let admin: Client;
 let auditor: Client;
-let step = 0;
-// Every sign-in needs a fresh TOTP step (codes are single-use); move the clock forward 30 s each time.
-const code = (c: Creds) => totp(c.totpSecret, Date.now() + (step++) * 30_000);
 const emergency = async (c: Creds, override: Partial<{ password: string; code: string; account: string; organization: string }> = {}) => {
   const client = new Client(h.app);
   await client.get('/api/auth/session');

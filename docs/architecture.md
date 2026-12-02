@@ -19,7 +19,7 @@ Principles, in priority order: secure by default → explainable decisions → s
  ┌────────────┐   HTTPS (cookies, CSRF)  ┌───────────────────────────────────────────┐
  │  Browser   │ ───────────────────────▶ │            Control plane (apps/api)        │
  │ console +  │                          │ ┌────────────┐ ┌──────────┐ ┌───────────┐ │
- │  portal    │ ◀── /a/<alias>/… ─────── │ │ Admin API  │ │ Policy   │ │ Access    │ │
+ │  portal    │ ◀─ <alias>.<apps domain> │ │ Admin API  │ │ Policy   │ │ Access    │ │
  └────────────┘   (identity-aware proxy) │ │ + portal   │ │ Decision │ │ broker /  │ │
                                          │ │ API        │ │ Point    │ │ PEP       │ │
  ┌────────────┐   OIDC (code+PKCE)       │ └────────────┘ └──────────┘ └─────┬─────┘ │
@@ -44,7 +44,7 @@ Principles, in priority order: secure by default → explainable decisions → s
 | Policy engine (PDP) | `packages/policy` | Pure, dependency-free evaluator: RBAC + ABAC, sensitivity guardrails, deny requirements, obligations, monitor mode, explanations. Also posture evaluation and the natural-language policy translator. |
 | Shared model | `packages/shared` | Domain types, role → permission matrix, error codes. |
 | Control plane | `apps/api` | REST API (Fastify), authentication (local IdP + TOTP, OIDC), RBAC enforcement, audit, onboarding, metrics. |
-| Access broker / PEP | `apps/api/src/routes/portal.ts` | `POST /api/portal/apps/:id/access` and the identity-aware reverse proxy at `/a/<alias>/*`. Creates and terminates access sessions; injects signed identity headers. |
+| Access broker / PEP | `apps/api/src/routes/portal.ts` | `POST /api/portal/apps/:id/access` and the identity-aware reverse proxy on each app's own origin (`<alias>.<apps domain>`; `/a/<alias>/…` on the console only redirects there). Creates and terminates access sessions; injects signed identity headers. |
 | Tunnel hub | `apps/api/src/services/tunnel.ts` | Queues jobs per connector group; hands each job to exactly one connector; only that connector may answer. |
 | Connector | `apps/connector` | Outbound-only agent: registers with a one-time token, heartbeats, long-polls for jobs, forwards to allowlisted app targets only. |
 | Web console | `apps/web` | React admin console, application-owner views and the end-user portal. |
@@ -111,7 +111,7 @@ Upstream apps can trust the identity headers (`X-DNB-Header-Version: 2`) by veri
 ```
 X-DNB-Signature = "v2=" + hex(HMAC_SHA256(secret, join("\n", [X-DNB-Timestamp, X-DNB-User-Id, X-DNB-User-Email,
                      X-DNB-Group-Ids, X-DNB-Groups, X-DNB-Auth-Strength, X-DNB-Access, X-DNB-Session, METHOD, raw-path-and-query,
-                     X-DNB-Content-SHA256])))
+                     X-DNB-Content-SHA256, X-DNB-Principal-Type, X-DNB-Agent-Id])))   # agent id is empty for people
 ```
 
 `X-DNB-Groups` and `X-DNB-User-Name` are comma-separated **percent-encoded** values (decode each item after splitting); authorize on `X-DNB-Group-Ids` where possible. Reject timestamps older than ~60 s, and check `X-DNB-Content-SHA256` against the body you received. The path is the raw, still percent-encoded request target the browser sent.
@@ -159,7 +159,7 @@ Migrations live in `apps/api/src/db/migrations`, are plain SQL and are applied i
 | `users`, `groups`, `group_memberships`, `roles`, `role_assignments` | Built-in roles: `super_admin`, `security_admin`, `app_owner`, `auditor`, `user`. Memberships record `source` (`local`/`idp`). |
 | `identity_providers` | Client secrets are AES-256-GCM encrypted, write-only through the API. |
 | `user_sessions` | SHA-256 of the opaque token, auth strength, idle + absolute expiry. |
-| `devices`, `device_posture_checks` | Device credential stored hashed; certificate fingerprint placeholder. |
+| `devices`, `device_posture_checks` | Device and browser credentials stored hashed; fingerprint of the current (and, for a grace period, previous) device certificate. History is kept for 90 days. |
 | `applications` | Type, internal host/port, alias, sensitivity, connector group, status, health, signing secret (encrypted). |
 | `connector_groups`, `connectors` | Enrollment token hash + expiry; connector secret hash; heartbeat metrics. |
 | `policies`, `policy_bindings` | Policy JSON (subjects, conditions, obligations) plus normalised target bindings for indexed lookup. Versioned, soft-deleted, with `status` for owner requests. |
@@ -186,13 +186,12 @@ See [threat-model.md](threat-model.md) for the full analysis. Highlights:
 | Concern | Today | Production path |
 |---|---|---|
 | App isolation | Per-app origin `<alias>.<apps domain>` | Optional per-app TLS client certs to upstream |
-| Control-plane replicas | ✅ N replicas: connector presence in Postgres, HMAC-authenticated replica-to-replica forwarding (`/internal/v1/dispatch`, `/internal/v1/stream`), job leases | Shared rate-limit store (rate limits are per replica today) |
+| Control-plane replicas | ✅ N replicas: connector presence in Postgres, HMAC-authenticated replica-to-replica forwarding (`/internal/v1/dispatch`, `/internal/v1/stream`), job leases | The plain per-IP limit is still per replica (session, tenant, agent and sign-in budgets are cluster-wide) |
 | Tunnel transport | ✅ Web and TCP traffic over one multiplexed connector WebSocket with per-stream flow control; web is streamed (no size cap); long-poll kept as a fallback | Regional data-plane brokers separate from the control plane; mTLS connector identity; HTTP/2 to upstreams; per-app upstream CA pinning |
 | Non-web apps | ✅ `dnb connect` plus a multiplexed connector WebSocket stream, with continuous verification | Signed native `dnb` binaries; SSH certificate issuance |
-| Device identity | Bearer token + fingerprint placeholder | Device CA issuing short-lived client certificates; MDM (Intune/Jamf) and EDR (CrowdStrike/Defender) integrations feeding posture and risk. |
-| SAML | Data model + admin UI (metadata stored) | ACS endpoint with signed-assertion validation. |
+| Device identity | ✅ Device CA with 30-day certificates, mTLS binding, signed MDM/EDR webhooks | Keys in the TPM / Secure Enclave; native vendor adapters |
 | Browser isolation | Decision + obligation recorded and surfaced | Route through a remote browser isolation service. |
-| Sessions | PostgreSQL | Redis cache in front of PostgreSQL for hot-path session lookups. |
+| Sessions | ✅ PostgreSQL with an in-process authorization cache, invalidated by `NOTIFY` | — |
 | Tracing | W3C `traceparent` propagated and logged | OTel SDK preloaded via `--import` (see operations.md). |
 
 ## 9. Technology choices
@@ -280,9 +279,12 @@ Agents (AI agents and service accounts) are their own principal type, scoped to 
   - Linux: dm-crypt/LUKS under `/` (follows LVM); ufw, firewalld, nftables or iptables; EDR process names; DMI serial.
   - macOS: FileVault, Application Firewall, `ps`, `ioreg`.
   - Windows: BitLocker, `netsh advfirewall`, `tasklist`, `Win32_BIOS`.
-- **Service templates:** systemd (hardened unit), launchd, and a Windows service script in `apps/agent/packaging`.
+- **Service templates:** systemd (hardened unit), launchd, and a Windows install script (scheduled task running as SYSTEM) in `apps/agent/packaging`.
 
 ## Operating at scale
+
+- **Housekeeping** (`services/jobs.ts`, hourly, one replica at a time) deletes posture history older than 90 days, agent tokens a week after they expire, and enrollment codes nobody used 30 days after they expire.
+- **WebSocket keepalive.** Every connector channel, tunnel and replica relay is pinged every 20 s and dropped after three unanswered pings, so a connection that died silently (NAT timeout, laptop asleep) is noticed within about a minute.
 
 - **Authorization cache** (`services/authCache.ts`).
   - **What is cached:** sessions, app sessions, user facts, policies, settings, risk scores, app lookups, connector health and policy decisions, for up to `DNB_AUTH_CACHE_SECONDS` (default 15; 0 disables).

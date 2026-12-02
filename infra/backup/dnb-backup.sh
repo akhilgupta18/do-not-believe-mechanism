@@ -27,6 +27,7 @@
 #   DNB_BACKUP_KEEP_DAILY             newest backups kept, one per day (default: 7)
 #   DNB_BACKUP_KEEP_WEEKLY            plus the newest backup of each of this many weeks (default: 4)
 set -eu
+umask 077   # dumps (unencrypted until age has run) and backups are readable by this user only
 
 DB="${DNB_BACKUP_DATABASE:-dnb}"
 OWNER="${DNB_BACKUP_OWNER:-dnb}"
@@ -183,8 +184,10 @@ SQL
   if [ "$others" != 0 ] && [ "$force" = no ]; then
     die "$others connection(s) to $DB are open: stop the API first (docker compose stop api), or add --force"
   fi
-  log "replacing database $DB"
-  psql -X -q -v ON_ERROR_STOP=1 -d postgres -v db="$DB" -v owner="$OWNER" <<'SQL'
+  # Into a second database first: a restore that fails half-way (disk full, damaged archive) must leave the
+  # current one as it was. Needs free space for both until the swap.
+  log "restoring into ${DB}_restoring"
+  psql -X -q -v ON_ERROR_STOP=1 -d postgres -v db="${DB}_restoring" -v owner="$OWNER" <<'SQL'
 -- Roles and memberships live outside the database dump. On a brand-new server recreate what migration 011
 -- set up: the NOLOGIN role row-level security runs under, granted to the owner (the API refuses to start
 -- without it).
@@ -193,7 +196,17 @@ SELECT format('GRANT dnb_app TO %I', :'owner') \gexec
 DROP DATABASE IF EXISTS :"db" WITH (FORCE);
 CREATE DATABASE :"db" OWNER :"owner";
 SQL
-  pg_restore --exit-on-error --no-password -d "$DB" "$WORK/db.dump"
+  if ! pg_restore --exit-on-error --no-password -d "${DB}_restoring" "$WORK/db.dump"; then
+    psql -X -q -d postgres -v db="${DB}_restoring" <<'SQL' || true
+DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+SQL
+    die "restore failed; database $DB was NOT changed"
+  fi
+  log "replacing database $DB"
+  psql -X -q -v ON_ERROR_STOP=1 -d postgres -v db="$DB" -v new="${DB}_restoring" <<'SQL'
+DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+ALTER DATABASE :"new" RENAME TO :"db";
+SQL
   log "restore OK. Start the API (docker compose start api): it applies any newer migrations on start."
   log "Sessions created after this backup are gone; users sign in again. Connectors reconnect on their own."
 }

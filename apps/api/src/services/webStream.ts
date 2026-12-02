@@ -30,14 +30,27 @@ export class TunnelSocket extends Duplex {
       this.s = s;
       this.connecting = false;
       s.on('data', (d: Buffer) => { this.touch(); if (!this.push(d)) s.pause(); });
-      s.on('close', () => { this.push(null); this.destroySoon(); });
+      s.on('close', () => {
+        this.push(null);
+        // Bytes the reader has not taken yet (a slow client) must still reach it: destroying now would cut the
+        // end off the response. With nothing buffered (an idle pooled connection) it goes away at once.
+        if (this.readableLength === 0) this.hangUp(); else this.once('end', () => this.hangUp());
+      });
       this.emit('connect');
       this.emit('ready');
       this.touch();
     }, (e: Error) => this.destroy(e));
     this.ready.catch(() => undefined);
   }
-  private destroySoon() { setImmediate(() => { if (!this.destroyed) this.destroy(); }); }
+  private hangUp() { setImmediate(() => { if (!this.destroyed) this.destroy(); }); }
+  /**
+   * Same contract as net.Socket#destroySoon. Node's HTTP client calls it after a `Connection: close` response and
+   * asserts that the socket is no longer writable when it returns: deferring the end would crash the process.
+   */
+  destroySoon() {
+    if (this.writable) this.end();
+    if (this.writableFinished) this.destroy(); else this.once('finish', () => this.destroy());
+  }
   override _write(chunk: Buffer, _enc: BufferEncoding, cb: (e?: Error | null) => void) {
     this.touch();
     const go = (s: TunnelStream) => { if (s.write(chunk)) cb(); else s.once('drain', () => cb()); };

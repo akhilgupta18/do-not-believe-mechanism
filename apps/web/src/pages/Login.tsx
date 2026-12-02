@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, KeyRound, LogIn, Sparkles, Fingerprint } from 'lucide-react';
 import { http, isApiError } from '../lib/api';
-import { safeNext, useSession } from '../lib/session';
+import { destination, rememberNext, useSession } from '../lib/session';
 import { passkeyErrorMessage, passkeysSupported, signInWithPasskey } from '../lib/passkeys';
 import { useApiQuery, useDocumentTitle } from '../lib/hooks';
 import type { Providers, SessionInfo } from '../lib/types';
@@ -21,6 +21,7 @@ const SSO_ERRORS: Record<string, string> = {
   provider_disabled: 'This sign-in option is not enabled.',
   assertion_invalid: 'Your identity provider\'s response could not be verified. Contact your administrator.',
   missing_email: 'Your identity provider did not send an email address. Contact your administrator.',
+  quota_exceeded: 'Your organization has reached its user limit, so your account could not be created. Contact your administrator.',
   sso_failed: 'Single sign-on failed. Please try again or contact your administrator.',
 };
 export const ssoErrorMessage = (code: string | null): string | null => (code ? SSO_ERRORS[code] ?? SSO_ERRORS.sso_failed! : null);
@@ -32,16 +33,6 @@ export const DEMO_ACCOUNTS = [
   { email: 'dave@demo.dnb.local', name: 'Dave Auditor', role: 'Auditor', note: 'Read-only console · MFA' },
   { email: 'erin@demo.dnb.local', name: 'Erin Contractor', role: 'Contractor', note: 'Unmanaged personal laptop · MFA' },
 ];
-
-/** Where to go after sign-in. `/a/...` and other server routes need a full page load. */
-function destination(s: SessionInfo | null, next: string | null): { href: string; spa: boolean } {
-  const n = safeNext(next);
-  if (n && n !== '/' && !n.startsWith('/login')) {
-    const spa = n.startsWith('/admin') || n.startsWith('/portal') || n.startsWith('/accept-invite');
-    if (!(n.startsWith('/admin') && !s?.isAdmin)) return { href: n, spa };
-  }
-  return { href: s?.isAdmin ? '/admin' : '/portal', spa: true };
-}
 
 export function LoginPage() {
   useDocumentTitle('Sign in');
@@ -173,7 +164,7 @@ export function LoginPage() {
             {idps.length > 0 && (
               <div className="mt-6 space-y-2">
                 {idps.map((p) => (
-                  <a key={p.id} href={p.startUrl} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white text-sm font-medium shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
+                  <a key={p.id} href={p.startUrl} onClick={() => rememberNext(next)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white text-sm font-medium shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
                     <KeyRound className="h-4 w-4" aria-hidden /> Continue with {p.name}
                   </a>
                 ))}

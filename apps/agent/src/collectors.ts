@@ -147,7 +147,15 @@ async function windows(p: Probe): Promise<Facts> {
   return { osType: 'windows', osVersion: cleanVersion(ver), diskEncrypted: encrypted, edrRunning: !!edr, firewallEnabled: fw, serialNumber: firstLine(bios.out) || undefined, hostname: osHostname(), evidence: ev };
 }
 
+/** One odd BIOS string must not make the server refuse the whole check-in (the device would go stale). */
+const clean = (s: string | undefined, max: number) => s?.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').trim().slice(0, max).trim() || undefined;
+
 export async function collectFacts(platform: NodeJS.Platform = process.platform, probe: Probe = systemProbe): Promise<Facts> {
+  const f = await collect(platform, probe);
+  return { ...f, serialNumber: clean(f.serialNumber, 100), hostname: clean(f.hostname, 253) ?? 'unknown' };
+}
+
+async function collect(platform: NodeJS.Platform, probe: Probe): Promise<Facts> {
   if (platform === 'linux') return linux(probe);
   if (platform === 'darwin') return macos(probe);
   if (platform === 'win32') return windows(probe);

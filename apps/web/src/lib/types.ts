@@ -34,6 +34,8 @@ export interface PortalMe {
   device: { id: string; name: string; osType: string; osVersion: string; managed: boolean; posture: PostureStatus; failedChecks: string[]; lastCheckinAt: string | null; checks: PostureCheckResult[] } | null;
   requiredActions: { kind: string; title: string; description: string }[];
   demoCountry?: string | null;
+  /** Who to ask when access is denied (Settings → Support contact). */
+  supportContact?: string;
 }
 export type PortalAppStatus = 'available' | 'action_required' | 'unavailable' | 'denied';
 export interface PortalApp {
@@ -93,7 +95,7 @@ export interface ConnectorGroup {
   id: string; name: string; description: string; location: string; created_at: string; enroll_token_expires_at: string | null;
   connectors: ConnectorLite[]; app_count: number; health: GroupHealth;
 }
-export interface EnrollmentToken { token: string; expiresInMinutes: number; docker: string; kubernetes: string; helm: string; local: string; networkRequirements: string[] }
+export interface EnrollmentToken { token: string; expiresInMinutes: number; maxRegistrations: number; docker: string; kubernetes: string; helm: string; local: string; networkRequirements: string[] }
 
 export interface PolicyItem extends Policy { status: 'active' | 'requested' | 'rejected'; version: number; createdBy?: string | null; createdAt?: string; updatedAt?: string; summary: string }
 export type PolicyDraft = Omit<Policy, 'id'>;

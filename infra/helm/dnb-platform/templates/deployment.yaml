@@ -64,6 +64,11 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # The gateway streams uploads and downloads and enforces its own size limit (DNB_MAX_UPLOAD_MB); nginx's
+    # default of 1 MB would refuse larger uploads with a 413 before they reach it.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
     {{- if .Values.deviceMtls.enabled }}
     # Optional client certificates (device certificates). The broker verifies chain + device binding per
     # tenant; the CA secret lists the tenant device CAs so browsers offer the right certificate

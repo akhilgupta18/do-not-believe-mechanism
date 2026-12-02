@@ -10,7 +10,7 @@ import { AppError, notFound } from '../lib/errors.ts';
 import { getSettings } from '../services/tenant.ts';
 import { canonical } from '../lib/audit.ts';
 import { asSystem, dbScope } from '../db/scope.ts';
-import { aliasFromHost } from '../config.ts';
+import { aliasFromHost, envNumber } from '../config.ts';
 import { recomputeAllPostures } from '../services/posture.ts';
 import { backupStatus, updateBackupMetrics } from '../services/backups.ts';
 
@@ -130,7 +130,7 @@ export default async function opsRoutes(app: FastifyInstance) {
     await audit.record({ ...auditBase(req), action: 'audit.exported', result: 'success', details: { from: query.from } });
     // The WHOLE history, streamed in seq-ordered batches: constant memory, and never silently truncated
     // (the old fixed LIMIT dropped the newest events of large tenants without any indication).
-    const batch = Math.max(1, Number(process.env.DNB_AUDIT_EXPORT_BATCH ?? 5000));
+    const batch = envNumber('DNB_AUDIT_EXPORT_BATCH', 5000, { min: 1 });
     const tenantId = a.tenantId; const from = query.from ?? null;
     async function* lines() {
       let after = '0';
@@ -229,9 +229,11 @@ export default async function opsRoutes(app: FastifyInstance) {
     const decisions = await db.query<{ hour: string; allowed: number; denied: number }>(
       `SELECT date_trunc('hour', occurred_at) AS hour, count(*) FILTER (WHERE action = 'access.allowed')::int AS allowed, count(*) FILTER (WHERE action IN ('access.denied','access.challenge'))::int AS denied
          FROM audit_events WHERE tenant_id = $1 AND occurred_at > now() - interval '24 hours' AND action LIKE 'access.%' GROUP BY 1 ORDER BY 1`, [a.tenantId]);
+    // Application owners: only events about their own apps, exactly as in their audit view.
+    const owned = await auditScope(a.tenantId, a.userId, can(a, 'audit:read'));
     const topDenials = await db.query(
-      `SELECT details->>'code' AS code, count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND action IN ('access.denied','access.challenge') AND occurred_at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC LIMIT 5`, [a.tenantId]);
-    const recent = await db.query(`SELECT id, occurred_at, action, actor_label, target_label, result, reason FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 8`, [a.tenantId]);
+      `SELECT details->>'code' AS code, count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND action IN ('access.denied','access.challenge') AND occurred_at > now() - interval '7 days' AND ($2::text[] IS NULL OR target_id = ANY($2)) GROUP BY 1 ORDER BY 2 DESC LIMIT 5`, [a.tenantId, owned]);
+    const recent = await db.query(`SELECT id, occurred_at, action, actor_label, target_label, result, reason FROM audit_events WHERE tenant_id = $1 AND ($2::text[] IS NULL OR target_id = ANY($2)) ORDER BY seq DESC LIMIT 8`, [a.tenantId, owned]);
     const unhealthyApps = await db.query(
       `SELECT ap.id, ap.name FROM applications ap WHERE ap.tenant_id = $1 AND ap.status = 'published' AND ap.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM connectors c WHERE c.connector_group_id = ap.connector_group_id AND c.status = 'healthy' AND c.deleted_at IS NULL)`, [a.tenantId]);

@@ -13,7 +13,8 @@ export function EmergencyLoginPage() {
   useDocumentTitle('Emergency sign-in');
   const [params] = useSearchParams();
   const { session } = useSession();
-  const [org, setOrg] = useState(params.get('org') ?? session?.tenant?.slug ?? '');
+  const [typedOrg, setOrg] = useState<string | null>(params.get('org'));
+  const org = typedOrg ?? session?.tenant?.slug ?? ''; // the session may load after the page
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');

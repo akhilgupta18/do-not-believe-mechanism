@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { envNumber } from '../config.ts';
 import { currentScope, type DbScope } from './scope.ts';
 
 /**
@@ -92,7 +93,7 @@ async function createPgliteDb(dataDir?: string): Promise<Db> {
 
 async function createPgDb(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
-  const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10) });
+  const pool = new pg.Pool({ connectionString: url, max: envNumber('DATABASE_POOL_MAX', 10, { min: 1 }) });
   // An idle pooled connection can be ended by the server (restart, failover, admin terminate). pg then
   // emits 'error' on the pool; unhandled, that would crash the process. The pool replaces the client.
   pool.on('error', (err) => console.error(JSON.stringify({ level: 'warn', msg: 'idle database connection lost; it will be replaced', code: (err as { code?: string }).code })));
@@ -136,6 +137,7 @@ async function createPgDb(url: string): Promise<Db> {
     ping: async () => { await pool.query('SELECT 1'); return true; },
     tx: async (fn) => {
       const client = (await pool.connect()) as Client;
+      let broken: Error | undefined;
       try {
         await applyScope(client, currentScope());
         await client.query('BEGIN');
@@ -143,8 +145,11 @@ async function createPgDb(url: string): Promise<Db> {
         const r = await fn(inner);
         await client.query('COMMIT');
         return r;
-      } catch (e) { await client.query('ROLLBACK'); throw e; }
-      finally { client.release(); }
+      } catch (e) {
+        // A connection that can't roll back is dead: drop it from the pool, and report the ORIGINAL error.
+        try { await client.query('ROLLBACK'); } catch (r) { broken = r as Error; }
+        throw e;
+      } finally { client.release(broken); }
     },
     close: async () => { for (const stop of [...listeners]) await stop(); await pool.end(); },
     listen: async (channel, cb, onGap) => {
@@ -153,11 +158,20 @@ async function createPgDb(url: string): Promise<Db> {
       const connect = async (): Promise<void> => {
         if (stopped) return;
         const c = new pg.Client({ connectionString: url });
+        // Exactly one retry per attempt: a failed connect() both rejects AND emits 'end', and scheduling from
+        // each would double the number of reconnect loops every second for as long as the database is down.
+        let lost = false;
+        const retry = () => {
+          if (stopped || lost) return;
+          lost = true; onGap?.();
+          setTimeout(() => void connect().catch(() => undefined), 1000).unref();
+        };
         c.on('notification', (n) => { if (n.channel === channel) cb(n.payload ?? ''); });
         c.on('error', () => undefined);
-        c.on('end', () => { if (stopped) return; onGap?.(); setTimeout(() => void connect().catch(() => undefined), 1000); });
-        try { await c.connect(); await c.query(`LISTEN ${channel}`); client = c; onGap?.(); }
-        catch { onGap?.(); try { await c.end(); } catch { /* ignore */ } if (!stopped) setTimeout(() => void connect().catch(() => undefined), 1000); }
+        c.on('end', retry);
+        client = c;
+        try { await c.connect(); await c.query(`LISTEN ${channel}`); onGap?.(); }
+        catch { retry(); try { await c.end(); } catch { /* ignore */ } }
       };
       await connect();
       const stop = async () => { stopped = true; listeners.delete(stop); try { await client?.end(); } catch { /* ignore */ } };

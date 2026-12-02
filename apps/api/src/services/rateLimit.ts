@@ -51,7 +51,8 @@ export class SharedRateLimiter {
         for (const r of rows) this.global.set(`${cur}|${r.key}`, r.count);
         return;
       }
-      const entries = [...this.local]; this.local.clear();
+      // Sorted: replicas upserting overlapping keys in the same order can't deadlock each other.
+      const entries = [...this.local].sort(([a], [b]) => (a < b ? -1 : 1)); this.local.clear();
       const windows = entries.map(([k]) => new Date(Number(k.split('|')[0])).toISOString());
       const keys = entries.map(([k]) => k.slice(k.indexOf('|') + 1));
       const counts = entries.map(([, c]) => c);
@@ -65,7 +66,8 @@ export class SharedRateLimiter {
         }
       } catch {
         // DB unavailable: keep counting locally (fail open on the shared part only).
-        for (const [k, c] of entries) this.local.set(k, (this.local.get(k) ?? 0) + c);
+        // Past minutes no longer matter: dropping them keeps memory bounded during a long outage.
+        for (const [k, c] of entries) if (Number(k.split('|')[0]) >= cur) this.local.set(k, (this.local.get(k) ?? 0) + c);
       }
       if (++this.sweeps % 60 === 0) await asSystem(() => this.db.query(`DELETE FROM rate_counters WHERE window_start < now() - interval '10 minutes'`)).catch(() => undefined);
     })().finally(() => { this.flushing = undefined; });

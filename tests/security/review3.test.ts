@@ -98,8 +98,7 @@ describe('privacy and enumeration', () => {
   });
 
   it('sign-in discovery (organization by email domain) is rate-limited', async () => {
-    const p = await createHarness({ env: 'development', signInDiscoveryMissesPerMinute: 30 } as never).catch(() => undefined);
-    if (!p) return;
+    const p = await createHarness({ env: 'development', signInDiscoveryMissesPerMinute: 30 } as never);
     try {
       // Multi-tenant deployment (with a single tenant, discovery answers the same org for everything:
       // nothing to enumerate). Lookups that find no organization are throttled per source IP.

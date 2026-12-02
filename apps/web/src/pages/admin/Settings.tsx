@@ -108,7 +108,7 @@ export default function SettingsPage() {
         <CardHeader title="Organization" />
         <CardBody className="grid gap-4 md:grid-cols-2">
           <Field label="Organization name" error={errors.tenantName}><Input value={form.tenantName} disabled={ro || !can('onboarding:write')} onChange={(e) => setForm({ ...form, tenantName: e.target.value })} /></Field>
-          <Field label="Support contact" hint="Shown to users when access is denied."><Input value={form.supportContact} disabled={ro} maxLength={120} onChange={(e) => setForm({ ...form, supportContact: e.target.value })} /></Field>
+          <Field label="Support contact" hint="Who to contact, e.g. “the IT help desk, ext. 4000”. Shown to users when access is denied."><Input value={form.supportContact} disabled={ro} maxLength={120} onChange={(e) => setForm({ ...form, supportContact: e.target.value })} /></Field>
         </CardBody>
       </Card>
 
@@ -133,7 +133,7 @@ export default function SettingsPage() {
       </Card>
 
       <Card>
-        <CardHeader title={<>Device <Term tip={GLOSSARY.posture}>posture</Term> profile</>} description="What a device must satisfy to be considered healthy. Changes apply at the next check-in or re-check." />
+        <CardHeader title={<>Device <Term tip={GLOSSARY.posture}>posture</Term> profile</>} description="What a device must satisfy to be considered healthy. Changes apply to access decisions immediately." />
         <CardBody className="space-y-5">
           <div className="grid gap-3 md:grid-cols-2">
             <Checkbox disabled={ro} checked={form.posture.requireManaged} onChange={(v) => setP({ requireManaged: v })} label="Require managed devices (MDM)" />

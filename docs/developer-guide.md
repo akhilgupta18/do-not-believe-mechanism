@@ -26,7 +26,7 @@ apps/connector    Outbound-only connector + demo private apps
 packages/policy   Policy engine, posture engine, NL translator, templates (pure TS)
 packages/shared   Domain types, RBAC matrix, error codes
 tests/            api/, security/, helpers/harness.ts (in-memory DB + cookie client + fake connector)
-infra/            docker/, kubernetes/, helm/, terraform/ (placeholder), observability/
+infra/            single-server/, connector-docker/, backup/, docker/, kubernetes/, helm/, terraform/ (placeholder), observability/
 docs/             You are here
 ```
 

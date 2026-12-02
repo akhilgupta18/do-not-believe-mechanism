@@ -14,10 +14,16 @@ export function deployInstructions(publicUrl: string, token: string, groupName: 
   const slug = groupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default';
   return {
     docker: `docker run -d --name dnb-connector-${slug} --restart unless-stopped \\\n  -e DNB_CONTROL_PLANE_URL=${publicUrl} \\\n  -e DNB_ENROLLMENT_TOKEN=${token} \\\n  -v dnb-connector-${slug}:/var/lib/dnb-connector \\\n  ${CONNECTOR_IMAGE}`,
+    // Names and labels carry the group: two groups can run in the same namespace.
     kubernetes: `apiVersion: v1
+kind: Namespace
+metadata:
+  name: dnb-connector
+---
+apiVersion: v1
 kind: Secret
 metadata:
-  name: dnb-connector-enrollment
+  name: dnb-connector-${slug}-enrollment
   namespace: dnb-connector
 stringData:
   DNB_ENROLLMENT_TOKEN: "${token}"
@@ -30,17 +36,17 @@ metadata:
 spec:
   serviceName: dnb-connector-${slug}
   replicas: ${replicas}   # the enrollment token allows ${replicas} registration(s) within 1 hour
-  selector: { matchLabels: { app: dnb-connector } }
+  selector: { matchLabels: { app: dnb-connector, group: ${slug} } }
   template:
-    metadata: { labels: { app: dnb-connector } }
+    metadata: { labels: { app: dnb-connector, group: ${slug} } }
     spec:
-      securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: connector
           image: ${CONNECTOR_IMAGE}
           env:
             - { name: DNB_CONTROL_PLANE_URL, value: "${publicUrl}" }
-          envFrom: [{ secretRef: { name: dnb-connector-enrollment } }]
+          envFrom: [{ secretRef: { name: dnb-connector-${slug}-enrollment } }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 256Mi } }
           volumeMounts: [{ name: state, mountPath: /var/lib/dnb-connector }]
@@ -182,10 +188,12 @@ export default async function connectorRoutes(app: FastifyInstance) {
     return { ok: true, heartbeatIntervalSeconds: HEARTBEAT_SECONDS, apps };
   });
 
-  route(app, { method: 'GET', url: '/connector/v1/poll', summary: 'Long-poll for tunnel jobs (outbound-only transport)', tag: 'Connector protocol', auth: 'connector', query: z.object({ wait: z.coerce.number().int().min(0).max(30).default(25) }) }, async (req, _r, { query }) => {
+  route(app, { method: 'GET', url: '/connector/v1/poll', summary: 'Long-poll for tunnel jobs (outbound-only transport)', tag: 'Connector protocol', auth: 'connector', query: z.object({ wait: z.coerce.number().int().min(0).max(30).default(25) }) }, async (req, reply, { query }) => {
+    const gone = new AbortController();
+    reply.raw.once('close', () => { if (!reply.raw.writableFinished) gone.abort(); });
     const c = await connectorAuth(req);
     await app.deps.cluster.announce(c.id, c.connector_group_id, 'poll');
-    const jobs = await hub.poll(c.id, c.connector_group_id, query.wait * 1000);
+    const jobs = await hub.poll(c.id, c.connector_group_id, query.wait * 1000, undefined, gone.signal);
     return { jobs };
   });
 

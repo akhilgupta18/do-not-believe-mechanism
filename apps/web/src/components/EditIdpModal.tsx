@@ -20,9 +20,9 @@ const fromIdp = (r: IdpRow): Form => ({
 });
 
 /**
- * Edit an identity provider after creation. Connection settings (issuer, client ID, secret) make
- * the provider untested again, so the API disables it until a new test login succeeds — we say so
- * before saving.
+ * Edit an identity provider after creation. Changing WHO the provider is (issuer, client ID,
+ * SAML endpoints or certificate) makes it untested again, so the API disables it until a new test login
+ * succeeds; we say so before saving. Rotating the client secret does not.
  */
 export function EditIdpModal({ idp, groups, open, onClose, onSaved }: { idp: IdpRow; groups: GroupRow[]; open: boolean; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
@@ -33,12 +33,12 @@ export function EditIdpModal({ idp, groups, open, onClose, onSaved }: { idp: Idp
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
   const orig = fromIdp(idp);
 
-  const connectionChanged = f.issuerUrl.trim() !== orig.issuerUrl || f.clientId.trim() !== orig.clientId || f.clientSecret !== ''
+  const connectionChanged = f.issuerUrl.trim() !== orig.issuerUrl || f.clientId.trim() !== orig.clientId
     || f.samlSsoUrl.trim() !== orig.samlSsoUrl || f.samlIdpEntityId.trim() !== orig.samlIdpEntityId || f.samlCert.trim() !== '';
   const claimsChanged = JSON.stringify(f.claims) !== JSON.stringify(orig.claims);
   const mappings = f.groupMappings.filter((m) => m.claim.trim() && m.groupId);
   const mappingsChanged = JSON.stringify(mappings) !== JSON.stringify(orig.groupMappings);
-  const dirty = connectionChanged || claimsChanged || mappingsChanged || f.name.trim() !== orig.name || f.scopes.trim() !== orig.scopes || f.trustEmail !== orig.trustEmail;
+  const dirty = connectionChanged || f.clientSecret !== '' || claimsChanged || mappingsChanged || f.name.trim() !== orig.name || f.scopes.trim() !== orig.scopes || f.trustEmail !== orig.trustEmail;
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -97,14 +97,14 @@ export function EditIdpModal({ idp, groups, open, onClose, onSaved }: { idp: Idp
             <Field label="Issuer URL" required error={errors.issuerUrl}><Input value={f.issuerUrl} onChange={(e) => set({ issuerUrl: e.target.value })} placeholder="https://login.example.com" /></Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Client ID" required error={errors.clientId}><Input value={f.clientId} onChange={(e) => set({ clientId: e.target.value })} autoComplete="off" /></Field>
-              <Field label="Client secret" hint={idp.has_client_secret ? 'A secret is set. Enter a new one to rotate it.' : 'Not set.'} error={errors.clientSecret}>
+              <Field label="Client secret" hint={idp.has_client_secret ? 'A secret is set. Enter a new one to rotate it (the provider stays enabled).' : 'Not set.'} error={errors.clientSecret}>
                 <Input type="password" value={f.clientSecret} onChange={(e) => set({ clientSecret: e.target.value })} autoComplete="new-password" placeholder={idp.has_client_secret ? '••••••••  (unchanged)' : ''} />
               </Field>
             </div>
             <Field label="Scopes" hint="Space-separated. Must include openid." error={errors.scopes}><Input value={f.scopes} onChange={(e) => set({ scopes: e.target.value })} /></Field>
             {connectionChanged && (
               <Notice tone="warning" title="This needs a new test login">
-                Changing the issuer, client ID or secret means the configuration is untested. {idp.enabled ? 'The provider will be disabled when you save, so people cannot sign in with it' : 'You will be able to enable it'} until a test login succeeds.
+                Changing the issuer or client ID means the configuration is untested. {idp.enabled ? 'The provider will be disabled when you save, so people cannot sign in with it' : 'You will be able to enable it'} until a test login succeeds.
               </Notice>
             )}
           </fieldset>

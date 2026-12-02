@@ -1,3 +1,4 @@
+import { envNumber } from '../config.ts';
 import type { Db } from '../db/index.ts';
 
 /**
@@ -23,7 +24,7 @@ export class AuthCache {
   /** Bumped by ANY invalidation: a load that overlapped one is returned but not stored. */
   private changes = 0;
   private stop?: () => Promise<void>;
-  readonly ttlMs = Math.max(0, Number(process.env.DNB_AUTH_CACHE_SECONDS ?? 15)) * 1000;
+  readonly ttlMs = envNumber('DNB_AUTH_CACHE_SECONDS', 15, { integer: false }) * 1000;
   stats = { hits: 0, misses: 0, invalidations: 0 };
 
   /** Get or load. `tenantOf` names the tenant whose changes invalidate the value. Falsy values are not cached. */

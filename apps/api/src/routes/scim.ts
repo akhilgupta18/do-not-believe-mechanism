@@ -71,6 +71,7 @@ export default async function scimRoutes(app: FastifyInstance) {
       try { done(null, body ? JSON.parse(String(body)) : {}); } catch { done(new ScimError(400, 'Request body is not valid JSON.', 'invalidSyntax')); }
     });
     scim.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
+      if ((err as { code?: string }).code === '23505') err = new ScimError(409, 'That name is already in use.', 'uniqueness'); // e.g. renaming a group to an existing name
       const status = err instanceof ScimError ? err.status : err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
       if (status >= 500) req.log.error({ err: { message: err.message } }, 'scim error');
       return reply.status(status).type('application/scim+json').send({ schemas: [ERR], status: String(status), ...(err instanceof ScimError && err.scimType ? { scimType: err.scimType } : {}), detail: status >= 500 ? 'Internal error.' : err.message });
@@ -138,7 +139,8 @@ export default async function scimRoutes(app: FastifyInstance) {
     const assertEmail = (email: string) => { if (isReservedEmail(email)) throw new ScimError(400, 'userName uses a domain reserved for emergency accounts.', 'invalidValue'); if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ScimError(400, 'userName must be an email address.', 'invalidValue'); };
 
     const setActive = async (c: ScimCtx, req: FastifyRequest, u: UserRow, active: boolean) => {
-      if ((u.status === 'active') === active) return;
+      // An invited user is neither: deactivating one must end the invitation too, not leave its link usable.
+      if (u.status === (active ? 'active' : 'disabled')) return;
       await db.query(`UPDATE users SET status = $2, updated_at = now() WHERE id = $1`, [u.id, active ? 'active' : 'disabled']);
       if (!active) {
         await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [u.id]);
@@ -154,8 +156,9 @@ export default async function scimRoutes(app: FastifyInstance) {
       return { col: allowed[m[1]!.toLowerCase()]!, value: m[2]!.replace(/\\(.)/g, '$1') };
     };
     const paging = (q: Record<string, string>) => {
-      const startIndex = Math.max(1, Number.parseInt(q.startIndex ?? '1', 10) || 1);
-      const count = Math.min(200, Math.max(0, Number.parseInt(q.count ?? '100', 10) || 100));
+      const int = (v: string | undefined, dflt: number) => { const n = Number.parseInt(v ?? '', 10); return Number.isNaN(n) ? dflt : n; };
+      const startIndex = Math.min(10_000_000, Math.max(1, int(q.startIndex, 1)));
+      const count = Math.min(200, Math.max(0, int(q.count, 100))); // 0 = only the total (RFC 7644 3.4.2.4)
       return { startIndex, count };
     };
 
@@ -202,7 +205,8 @@ export default async function scimRoutes(app: FastifyInstance) {
       assertEmail(f.email);
       if (f.email !== u.email && await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND lower(email) = $2 AND id <> $3 AND deleted_at IS NULL`, [c.tenantId, f.email, u.id])) throw new ScimError(409, 'userName already in use.', 'uniqueness');
       await db.query(`UPDATE users SET email = $2, display_name = $3, scim_external_id = COALESCE($4, scim_external_id), updated_at = now() WHERE id = $1`, [u.id, f.email, f.display.slice(0, 120), f.externalId]);
-      await setActive(c, req, u, f.active);
+      // Left out = unchanged: an update without `active` must not re-enable someone an administrator disabled.
+      if ((req.body as Record<string, unknown> | undefined)?.active !== undefined) await setActive(c, req, u, f.active);
       await record(c, req, 'scim.user_updated', { type: 'user', id: u.id, label: f.email });
       return send(reply, 200, await userOut(c, (await getUser(c, u.id))!));
     });
@@ -279,7 +283,8 @@ export default async function scimRoutes(app: FastifyInstance) {
       // memberships made in the console (source local/idp) are never taken over or removed.
       const valid = ids.length ? (await t.query<{ id: string }>(`SELECT id FROM users u WHERE tenant_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL AND kind = 'person'
           AND NOT EXISTS (SELECT 1 FROM role_assignments r WHERE r.user_id = u.id AND r.role_key IN ('super_admin', 'security_admin'))`, [c.tenantId, ids])).map((r) => r.id) : [];
-      if (mode === 'replace') await t.query(`DELETE FROM group_memberships WHERE group_id = $1 AND source = 'scim'`, [groupId]);
+      if (mode === 'replace') await t.query(`DELETE FROM group_memberships m WHERE group_id = $1 AND source = 'scim'
+          AND NOT EXISTS (SELECT 1 FROM role_assignments r WHERE r.user_id = m.user_id AND r.role_key IN ('super_admin', 'security_admin'))`, [groupId]);
       if (mode === 'remove') { if (valid.length) await t.query(`DELETE FROM group_memberships WHERE group_id = $1 AND user_id = ANY($2::text[]) AND source = 'scim'`, [groupId, valid]); return; }
       for (const uid of valid) await t.query(`INSERT INTO group_memberships (tenant_id, group_id, user_id, source) VALUES ($1,$2,$3,'scim') ON CONFLICT (group_id, user_id) DO NOTHING`, [c.tenantId, groupId, uid]);
     };
@@ -324,7 +329,7 @@ export default async function scimRoutes(app: FastifyInstance) {
       const c = await auth(req);
       const g = await getWritableGroup(c, (req.params as { id: string }).id);
       const body = (req.body ?? {}) as Record<string, any>;
-      const name = noCtl(String(body.displayName ?? g.name).trim()).slice(0, 80);
+      const name = noCtl(String(body.displayName ?? '').trim()).slice(0, 80) || g.name;
       await db.tx(async (t) => {
         await t.query(`UPDATE groups SET name = $2, updated_at = now() WHERE id = $1`, [g.id, name]);
         await setMembers(c, t, g.id, memberIds(body.members), 'replace');
@@ -346,10 +351,11 @@ export default async function scimRoutes(app: FastifyInstance) {
           else if (path.toLowerCase() === 'members') {
             const ids = memberIds(op.value);
             if (op.op === 'add') { await setMembers(c, t, g.id, ids, 'add'); added += ids.length; }
+            else if (op.op === 'remove' && op.value === undefined) { await setMembers(c, t, g.id, [], 'replace'); removed++; } // no value = all members (RFC 7644 3.5.2.2)
             else if (op.op === 'remove') { await setMembers(c, t, g.id, ids, 'remove'); removed += ids.length; }
             else { await setMembers(c, t, g.id, ids, 'replace'); added += ids.length; }
           } else if (path.toLowerCase() === 'displayname' || (!path && op.value && typeof op.value === 'object' && 'displayName' in (op.value as object))) {
-            renamed = noCtl(String(path ? op.value : (op.value as { displayName: unknown }).displayName).trim()).slice(0, 80);
+            renamed = noCtl(String(path ? op.value : (op.value as { displayName: unknown }).displayName).trim()).slice(0, 80) || g.name;
             await t.query(`UPDATE groups SET name = $2, updated_at = now() WHERE id = $1`, [g.id, renamed]);
           } else if (!path && op.value && typeof op.value === 'object' && 'members' in (op.value as object)) {
             const ids = memberIds((op.value as { members: unknown }).members);

@@ -115,6 +115,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'auth.login': 'Signed in',
   'auth.logout': 'Signed out',
   'auth.mfa_challenge': 'MFA challenge',
+  'auth.break_glass': 'Emergency sign-in',
   'auth.step_up': 'Stepped up with security key',
   'access.allowed': 'Access allowed',
   'access.denied': 'Access denied',
@@ -200,6 +201,13 @@ export const AUDIT_ACTION_PREFIXES = [
   { value: 'idp.', label: 'Identity providers' },
   { value: 'admin.', label: 'Settings' },
   { value: 'audit.', label: 'Audit' },
+  { value: 'agent.', label: 'AI agents' },
+  { value: 'passkey.', label: 'Passkeys' },
+  { value: 'scim.', label: 'Provisioning (SCIM)' },
+  { value: 'integration.', label: 'MDM & EDR integrations' },
+  { value: 'tunnel.', label: 'TCP tunnels' },
+  { value: 'break_glass.', label: 'Emergency accounts' },
+  { value: 'tenant.', label: 'Organization' },
 ];
 
 export const DEVICE_REQ_LABEL: Record<string, string> = {
@@ -215,6 +223,6 @@ export const GLOSSARY = {
   authStrength: 'How strongly you proved who you are in this session: password only, MFA, or a phishing-resistant security key.',
   riskScore: 'A 0–100 score combining open risk signals for the user and device. Higher is riskier.',
   browserIsolation: 'The app is rendered in a remote isolated browser, so no data lands on an untrusted device.',
-  enrollmentToken: 'A one-time token the connector exchanges for its own credential. It expires after 1 hour and cannot be reused.',
+  enrollmentToken: 'A short-lived token each connector exchanges for its own credential. It expires after 1 hour and works for a limited number of connectors.',
   guardrails: 'Guardrails are minimum requirements enforced for every app in a sensitivity tier, regardless of what individual policies allow.',
 };

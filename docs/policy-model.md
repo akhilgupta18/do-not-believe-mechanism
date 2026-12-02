@@ -10,7 +10,7 @@ Implementation: `packages/policy/src/evaluator.ts`, which has around 35 unit tes
   "effect": "allow",                 // allow | deny
   "mode": "enforce",                 // enforce | monitor (log-only)
   "enabled": true,
-  "priority": 100,                   // ordering for explanations; deny always wins regardless
+  "priority": 100,                   // lower first: the first satisfied allow grants, with its obligations; deny always wins
   "subjects": { "groups": ["grp_engineering"], "users": [], "roles": [], "everyone": false },
   "targets":  { "applications": ["app_gitlab"], "sensitivities": [], "all": false },
   "actions":  ["connect", "read", "write"],      // omitted = all actions
@@ -43,7 +43,7 @@ Implementation: `packages/policy/src/evaluator.ts`, which has around 35 unit tes
 3. **Monitor-mode** policies are evaluated and recorded under `decision.monitor` (and audited as `policy.monitor_mismatch` when they disagree), but never change the outcome.
 4. **Deny policies are mandatory requirements.** If a deny policy matches, access is denied unless *all* its conditions pass. A deny policy with no conditions blocks unconditionally (`EXPLICIT_DENY`). Deny overrides allow.
 5. **Default deny.** No matching allow policy → `DENY / NOT_ENTITLED` ("You are not a member of a group that has access to this application.").
-6. If any matching allow policy is fully satisfied, access is granted. Obligations then determine the outcome: `BROWSER_ISOLATION` > `ALLOW_READ_ONLY` > `ALLOW`. A read-only grant denies `write` and `admin` actions.
+6. If any matching allow policy is fully satisfied, access is granted. When several are, the one with the lowest `priority` number (then by name) grants, and its obligations apply. Those obligations determine the outcome: `BROWSER_ISOLATION` > `ALLOW_READ_ONLY` > `ALLOW`. A read-only grant denies `write` and `admin` actions.
 7. Otherwise, the engine explains the **closest** allow policy (the one with the fewest failed conditions) and converts its failures into the most helpful outcome:
    - only MFA missing → `REQUIRE_MFA`
    - only MFA or phishing-resistant auth missing → `REQUIRE_STEP_UP`

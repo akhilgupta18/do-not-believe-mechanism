@@ -24,7 +24,8 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_APPS_DOMAIN` | ✓ | dev: `apps.localhost` | Every web app is served at `https://<alias>.<DNB_APPS_DOMAIN>` (its own origin, isolated from the console). Needs wildcard DNS and a wildcard certificate. Must not contain the console host. |
 | `TRUST_PROXY` |  | false | Client IP from `X-Forwarded-For`: `true` = trust exactly **one** hop (the ingress); a number = that many hops; otherwise a CIDR/IP list of trusted proxies. Never set it higher than your real proxy chain, or clients can spoof their IP |
 | `DNB_METRICS_TOKEN` |  | — | Bearer token required on `/metrics`. Without it, `/metrics` answers only loopback/RFC 1918/CGNAT/ULA source IPs |
-| `DNB_MAX_UPLOAD_MB` |  | 1024 | Largest request body proxied to an app (streamed; bodies are never held in memory) |
+| `DNB_MAX_UPLOAD_MB` |  | 1024 | Largest request body proxied to an app (streamed; bodies are never held in memory). The ingress must not limit bodies below this: the chart sets nginx's `proxy-body-size: "0"` and turns buffering off |
+| `DATABASE_POOL_MAX` |  | 10 | PostgreSQL connections per replica (replicas × this must stay below the server's `max_connections`) |
 | `DNB_UPSTREAM_IDLE_SECONDS` |  | 120 | An app that sends nothing for this long is timed out (504) |
 | `DNB_KMS_PROVIDER` |  | local | `local` (KEK = `DNB_ENCRYPTION_KEY`) or `vault-transit` (`DNB_VAULT_ADDR`, `DNB_VAULT_TOKEN`, `DNB_VAULT_TRANSIT_KEY`, optional `DNB_VAULT_TRANSIT_MOUNT`, `DNB_VAULT_NAMESPACE`) |
 | `DNB_ENCRYPTION_KEYS_PREVIOUS` |  | — | Comma-separated old KEKs (base64) kept during a local KEK rotation |

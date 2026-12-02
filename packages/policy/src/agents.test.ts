@@ -69,6 +69,15 @@ describe('agent policy evaluation', () => {
     expect(entitled([allow], { ...user, groups: [] }, app, 'read')).toBe(false);
   });
 
+  it('entitled(): a read-only grant that ranks first limits the agent exactly as it limits the person', () => {
+    const user = { id: 'usr_a', email: 'a', groups: ['g1'], roles: [] };
+    const ro = P({ id: 'ro', priority: 50, subjects: { groups: ['g1'] }, obligations: { readOnly: true } });
+    const full = P({ id: 'full', priority: 100, subjects: { groups: ['g1'] } });
+    expect(entitled([full, ro], user, app, 'write')).toBe(false);
+    expect(entitled([full, ro], user, app, 'read')).toBe(true);
+    expect(entitled([full, { ...ro, priority: 200 }], user, app, 'write')).toBe(true);
+  });
+
   it('HTTP methods map to actions', () => {
     expect(agentAction('GET')).toBe('read'); expect(agentAction('HEAD')).toBe('read'); expect(agentAction('OPTIONS')).toBe('read');
     expect(agentAction('post')).toBe('write'); expect(agentAction('DELETE')).toBe('write');

@@ -133,12 +133,14 @@ export function parseNaturalPolicy(text: string, refs: { groups: NamedRef[]; app
   };
 }
 
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
 /** Structured → plain English. Used for policy cards and explanation previews. */
 export function describePolicy(p: Pick<Policy, 'effect' | 'subjects' | 'targets' | 'conditions' | 'obligations' | 'mode'>, refs: { groups: NamedRef[]; apps: NamedRef[]; users?: NamedRef[]; agents?: NamedRef[] }): string {
   const nm = (ids: string[] | undefined, list: NamedRef[] = []) => (ids ?? []).map((id) => list.find((x) => x.id === id)?.name ?? 'unknown').join(', ');
   const agentWho = p.subjects.allAgents ? 'all agents' : p.subjects.agents?.length ? `agent${p.subjects.agents.length > 1 ? 's' : ''} ${nm(p.subjects.agents, refs.agents)}` : '';
-  const who = agentWho || (p.subjects.everyone ? 'everyone' : [nm(p.subjects.groups, refs.groups), nm(p.subjects.users, refs.users)].filter(Boolean).join(', ') || p.subjects.roles?.join(', ') || 'nobody');
-  const what = p.targets.all ? 'all applications' : p.targets.sensitivities?.length ? `all ${p.targets.sensitivities.join('/')} sensitivity apps` : nm(p.targets.applications, refs.apps) || 'no applications';
+  const who = agentWho || (p.subjects.everyone ? 'everyone' : [nm(p.subjects.groups, refs.groups), nm(p.subjects.users, refs.users), ...(p.subjects.roles ?? []).map((r) => `role ${r}`)].filter(Boolean).join(', ') || 'nobody');
+  const what = p.targets.all ? 'all applications' : [p.targets.sensitivities?.length ? `all ${p.targets.sensitivities.join('/')} sensitivity apps` : '', nm(p.targets.applications, refs.apps)].filter(Boolean).join(', ') || 'no applications';
   const c = p.conditions; const q: string[] = [];
   if (c.requireManagedDevice) q.push('from managed devices');
   if (c.device === 'healthy') q.push('with a healthy device posture');
@@ -148,8 +150,10 @@ export function describePolicy(p: Pick<Policy, 'effect' | 'subjects' | 'targets'
   if (c.minAuthStrength === 'phishing_resistant') q.push('with phishing-resistant MFA');
   if (c.allowedCountries?.length) q.push(`from ${c.allowedCountries.join(', ')}`);
   if (c.blockedCountries?.length) q.push(`except from ${c.blockedCountries.join(', ')}`);
-  if (c.timeWindow) q.push(`between ${c.timeWindow.startHour}:00 and ${c.timeWindow.endHour}:00 ${c.timeWindow.timezone}`);
+  if (c.timeWindow) q.push(`between ${c.timeWindow.startHour}:00 and ${c.timeWindow.endHour}:00 ${c.timeWindow.timezone}${c.timeWindow.days.length < 7 ? ` on ${c.timeWindow.days.map((d) => DAYS[d]).join('/')}` : ''}`);
   if (c.maxRiskScore !== undefined) q.push(`when risk score ≤ ${c.maxRiskScore}`);
+  if (c.maxSessionAgeMinutes !== undefined) q.push(`within ${c.maxSessionAgeMinutes} min of signing in`);
+  if (c.allowUnmanagedViaIsolation) q.push('(other devices: isolated browser, low-sensitivity apps only)');
   if (c.apiRules?.methods?.length) q.push(`using ${c.apiRules.methods.join('/')}`);
   if (c.apiRules?.pathPrefixes?.length) q.push(`on ${c.apiRules.pathPrefixes.join(', ')}`);
   if (c.sourceIpRanges?.length) q.push(`from ${c.sourceIpRanges.join(', ')}`);

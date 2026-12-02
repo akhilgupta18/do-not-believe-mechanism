@@ -21,6 +21,7 @@ for (const [net, bits] of [
 ] as const) BLOCKED.addSubnet(net, bits, 'ipv4');
 for (const [net, bits] of [
   ['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2001:db8::', 32], ['100::', 64],
+  ['fec0::', 10], ['2001::', 32], ['2002::', 16], // site-local; Teredo and 6to4 embed an IPv4 address
 ] as const) BLOCKED.addSubnet(net, bits, 'ipv6');
 
 /** Normalise IPv4-mapped / IPv4-compatible IPv6 (::ffff:a9fe:a9fe, ::ffff:1.2.3.4, ::1.2.3.4) to IPv4. */

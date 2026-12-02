@@ -4,7 +4,7 @@ import { AUTH_STRENGTH_RANK } from '@dnb/shared';
 import { describePolicy, entitled, type AccessAction } from '@dnb/policy';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
-import { auditBase, requireAuth, requirePerm, route, safeName, safeText } from '../lib/http.ts';
+import { auditBase, denyInEmergencySession, requireAuth, requirePerm, route, safeName, safeText } from '../lib/http.ts';
 import { loadPolicies, loadUserFacts } from '../services/context.ts';
 import { broadcastAgentKill } from '../services/agents.ts';
 
@@ -166,6 +166,7 @@ export default async function agentRoutes(app: FastifyInstance) {
     body: z.object({ agentId: z.string().max(64), applications: z.array(z.string().max(64)).min(1).max(50), actions: z.array(z.enum(['read', 'write', 'connect'])).min(1).max(3), expiresInHours: z.number().int().min(1).max(720).default(8), note: safeText(300).default('') }),
   }, async (req, reply, { body }) => {
     const a = requireAuth(req);
+    denyInEmergencySession(a, 'delegate access to agents'); // it would outlive the emergency session by up to 30 days
     // Granting an agent your access is sensitive: a password-only session cannot do it.
     if (AUTH_STRENGTH_RANK[a.authStrength] < AUTH_STRENGTH_RANK.mfa) throw new AppError('REAUTH_REQUIRED', 'Delegating access to an agent requires signing in with MFA or a passkey.');
     const ag = await db.one<{ id: string; name: string }>(`SELECT id, name FROM agents WHERE tenant_id = $1 AND id = $2 AND status = 'active' AND deleted_at IS NULL`, [a.tenantId, body.agentId]);

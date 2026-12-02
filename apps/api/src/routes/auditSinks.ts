@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { encrypt, newId } from '../lib/crypto.ts';
+import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { auditBase, patchSchema, requirePerm, route, safeName } from '../lib/http.ts';

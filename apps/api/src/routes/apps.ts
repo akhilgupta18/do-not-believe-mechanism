@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import { APP_TYPES, SENSITIVITIES, type AppType } from '@dnb/shared';
 import { describePolicy } from '@dnb/policy';
-import { encrypt, newId } from '../lib/crypto.ts';
+import { newId } from '../lib/crypto.ts';
 import { appOrigin } from '../config.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, can, patchSchema, requirePerm, route, type AuthContext, likeParam, safeName, safeText } from '../lib/http.ts';
@@ -79,6 +79,9 @@ export function canWriteApp(a: AuthContext, app: { owner_user_id: string | null 
   return can(a, 'apps:write') || (can(a, 'apps:write:owned') && app.owner_user_id === a.userId);
 }
 
+/** Application owners see the apps they own, in the list and by id; security admins and auditors see all. */
+const seesAllApps = (a: AuthContext) => can(a, 'apps:write') || a.roles.includes('auditor');
+
 export default async function appRoutes(app: FastifyInstance) {
   const { db, audit, hub, config } = app.deps;
 
@@ -91,7 +94,7 @@ export default async function appRoutes(app: FastifyInstance) {
     query: z.object({ q: z.string().max(100).optional(), type: z.string().max(20).optional(), sensitivity: z.string().max(20).optional(), status: z.string().max(20).optional(), mine: z.enum(['true', 'false']).optional() }),
   }, async (req, _r, { query }) => {
     const a = requirePerm(req, 'apps:read');
-    const ownedOnly = query.mine === 'true' || (!can(a, 'apps:write') && !a.roles.includes('auditor'));
+    const ownedOnly = query.mine === 'true' || !seesAllApps(a);
     const rows = await db.query(
       `SELECT ${APP_COLS},
               (SELECT count(*)::int FROM connectors c WHERE c.connector_group_id = a.connector_group_id AND c.status = 'healthy' AND c.deleted_at IS NULL) AS healthy_connectors
@@ -108,7 +111,7 @@ export default async function appRoutes(app: FastifyInstance) {
   route(app, { method: 'GET', url: '/api/apps/:id', summary: 'Application detail: health, policies, who has access', tag: 'Applications', permission: 'apps:read' }, async (req) => {
     const a = requirePerm(req, 'apps:read');
     const row = await load(a.tenantId, req.params.id!);
-    if (!row) throw notFound('Application');
+    if (!row || (!seesAllApps(a) && row.owner_user_id !== a.userId)) throw notFound('Application');
     const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity));
     const groups = await db.query<{ id: string; name: string }>(`SELECT id, name FROM groups WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]);
     const apps = await db.query<{ id: string; name: string }>(`SELECT id, name FROM applications WHERE tenant_id = $1 AND deleted_at IS NULL`, [a.tenantId]);
@@ -129,7 +132,7 @@ export default async function appRoutes(app: FastifyInstance) {
   route(app, { method: 'GET', url: '/api/apps/:id/access', summary: 'Who has access (entitlement review)', tag: 'Applications', permission: 'apps:read' }, async (req) => {
     const a = requirePerm(req, 'apps:read');
     const row = await load(a.tenantId, req.params.id!);
-    if (!row) throw notFound('Application');
+    if (!row || (!seesAllApps(a) && row.owner_user_id !== a.userId)) throw notFound('Application');
     const policies = (await loadPolicies(db, a.tenantId)).filter((p) => p.enabled && p.mode === 'enforce' && p.effect === 'allow' && (p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity)));
     // Three queries for the whole tenant (not three per user): this is an entitlement review over everyone.
     const [users, memberships, roleRows] = await Promise.all([

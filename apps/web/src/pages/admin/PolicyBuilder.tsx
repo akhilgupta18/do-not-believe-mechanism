@@ -295,7 +295,7 @@ export default function PolicyBuilderPage() {
                   <Section title="Basics">
                     <div className="grid gap-4 md:grid-cols-2">
                       <Field label="Name" required error={err('name')}><Input value={draft.name} onChange={(e) => update((d) => ({ ...d, name: e.target.value }))} maxLength={120} placeholder="Engineering → GitLab" /></Field>
-                      <Field label="Priority" error={err('priority')} hint="Lower numbers are listed first. Deny always wins regardless.">
+                      <Field label="Priority" error={err('priority')} hint="When several allow policies apply, the lowest number decides (with its obligations). Deny always wins.">
                         <Input type="number" min={0} max={10000} value={draft.priority} onChange={(e) => update((d) => ({ ...d, priority: Number(e.target.value) }))} />
                       </Field>
                     </div>
@@ -339,7 +339,7 @@ export default function PolicyBuilderPage() {
                     {whatMode === 'apps' && <MultiSelect label="Applications" options={(appsQ.data?.items ?? []).filter((a) => a.status !== 'decommissioned').map((a) => ({ value: a.id, label: a.name, hint: a.sensitivity }))} value={t.applications ?? []} onChange={(v) => update((d) => ({ ...d, targets: { applications: v } }))} />}
                     {whatMode === 'tiers' && (
                       <div className="flex flex-wrap gap-4">
-                        {SENS.map((x) => <Checkbox key={x} label={`${x[0]!.toUpperCase()}${x.slice(1)}`} checked={!!t.sensitivities?.includes(x)} onChange={(v) => update((d) => ({ ...d, targets: { sensitivities: v ? [...(d.targets.sensitivities ?? []), x] : (d.targets.sensitivities ?? []).filter((y) => y !== x) } }))} />)}
+                        {SENS.map((x) => <Checkbox key={x} label={`${x[0]!.toUpperCase()}${x.slice(1)}`} checked={!!t.sensitivities?.includes(x)} onChange={(v) => update((d) => ({ ...d, targets: { ...d.targets, sensitivities: v ? [...(d.targets.sensitivities ?? []), x] : (d.targets.sensitivities ?? []).filter((y) => y !== x) } }))} />)}
                       </div>
                     )}
                   </Section>

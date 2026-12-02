@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { encrypt, newId } from '../lib/crypto.ts';
+import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
 import { discover, redirectUri } from '../services/oidc.ts';
@@ -89,8 +89,8 @@ export default async function identityRoutes(app: FastifyInstance) {
 
   route(app, { method: 'PATCH', url: '/api/identity-providers/:id', summary: 'Update an identity provider', tag: 'Identity', permission: 'idp:write', body: idpBody.partial().extend({ enabled: z.boolean().optional() }) }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'idp:write');
-    const cur = await db.one<{ name: string; last_test_result: { ok?: boolean } | null; kind: string; issuer_url: string | null; client_id: string | null; enabled: boolean }>(
-      `SELECT name, last_test_result, kind, issuer_url, client_id, enabled FROM identity_providers WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
+    const cur = await db.one<{ name: string; last_test_result: { ok?: boolean } | null; kind: string; issuer_url: string | null; client_id: string | null; enabled: boolean; saml_sso_url: string | null; saml_idp_entity_id: string | null; saml_idp_cert: string | null }>(
+      `SELECT name, last_test_result, kind, issuer_url, client_id, enabled, saml_sso_url, saml_idp_entity_id, saml_idp_cert FROM identity_providers WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, [a.tenantId, req.params.id]);
     if (!cur) throw notFound('Identity provider');
     // Changing where/how we connect makes the provider untested again: it is disabled and the old
     // test result cleared, preserving the invariant "enabled ⇒ passed a test login".
@@ -98,12 +98,15 @@ export default async function identityRoutes(app: FastifyInstance) {
     // power to sign in as anyone linked to this provider, super admins included, so it is super-admin
     // only. A client-secret rotation alone does not change who the IdP is and keeps it enabled.
     const connectionChanged = (body.issuerUrl !== undefined && body.issuerUrl !== cur.issuer_url) || (body.clientId !== undefined && body.clientId !== cur.client_id)
-      || body.samlSsoUrl !== undefined || body.samlIdpEntityId !== undefined || body.samlCert !== undefined;
+      || (body.samlSsoUrl !== undefined && body.samlSsoUrl !== cur.saml_sso_url) || (body.samlIdpEntityId !== undefined && body.samlIdpEntityId !== (cur.saml_idp_entity_id ?? ''))
+      // The same certificate in other line breaks is the same certificate (the setup wizard sends everything again).
+      || (body.samlCert !== undefined && certList(body.samlCert).join() !== (cur.saml_idp_cert ? certList(cur.saml_idp_cert).join() : ''));
     if (connectionChanged && !a.roles.includes('super_admin')) {
       throw new AppError('FORBIDDEN', 'Only a super admin can change which identity provider this connection trusts (issuer, client ID or SAML certificate). You can still rotate the client secret.');
     }
     if (body.enabled === false && cur.enabled) await assertNotLastSso(a.tenantId, req.params.id!);
     if (body.samlCert) certList(body.samlCert);
+    if (body.samlSsoUrl && !/^https:\/\//.test(body.samlSsoUrl) && !config.allowPrivateIdpUrls) throw new AppError('VALIDATION_FAILED', 'The SSO URL must use https://', { fields: [{ path: 'samlSsoUrl', message: 'Must be https' }] });
     if (connectionChanged && body.enabled) throw new AppError('VALIDATION_FAILED', 'Save the new connection settings and run a test login before enabling.');
     if (connectionChanged) {
       if (body.issuerUrl) await discover(body.issuerUrl, config.allowPrivateIdpUrls); // fail fast on a bad issuer

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { WebSocket } from 'ws';
+import { keepAlive } from '@dnb/shared/keepalive';
 
 /**
  * Streaming tunnel fabric (control-plane side): native TCP apps (SSH, databases, Kubernetes) and,
@@ -201,6 +202,7 @@ export class StreamHub {
     };
     this.conns.set(connectorId, conn);
     this.onAttach?.(connectorId, groupId);
+    keepAlive(ws);
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
         const buf = data as Buffer;

@@ -69,7 +69,9 @@ export class TunnelHub {
   private assign(job: TunnelJob, connectorId: string) { const p = this.pending.get(job.id); if (p) p.connectorId = connectorId; }
   private removeWaiter(w: Waiter) { clearTimeout(w.timer); this.waiters = this.waiters.filter((x) => x !== w); }
 
-  poll(connectorId: string, groupId: string, waitMs = 25_000, max = 16): Promise<TunnelJob[]> {
+  /** `gone` aborts when the connector's connection closes: a job must not be handed to a poll nobody reads. */
+  poll(connectorId: string, groupId: string, waitMs = 25_000, max = 16, gone?: AbortSignal): Promise<TunnelJob[]> {
+    if (gone?.aborted) return Promise.resolve([]);
     this.attached.set(connectorId, Date.now());
     this.groupSeen.set(groupId, Date.now());
     const q = this.queues.get(groupId) ?? [];
@@ -83,6 +85,7 @@ export class TunnelHub {
     return new Promise((resolve) => {
       const w: Waiter = { connectorId, groupId, resolve, timer: setTimeout(() => { this.removeWaiter(w); resolve([]); }, waitMs) };
       this.waiters.push(w);
+      gone?.addEventListener('abort', () => { if (this.waiters.includes(w)) { this.removeWaiter(w); resolve([]); } }, { once: true });
     });
   }
 

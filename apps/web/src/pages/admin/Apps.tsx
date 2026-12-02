@@ -23,7 +23,7 @@ export default function AppsPage() {
     if (health === 'no_connector') return a.healthy_connectors === 0;
     if (health === 'healthy') return a.health_status === 'healthy' && (a.healthy_connectors ?? 0) > 0;
     if (health === 'unreachable') return a.health_status === 'unreachable';
-    return !a.health_status;
+    return !a.health_status || a.health_status === 'unknown';
   }), [apps.data, health]);
   const filtered = !!(dq || type || sensitivity || status || health);
   const canCreate = canAny('apps:write', 'apps:write:owned');

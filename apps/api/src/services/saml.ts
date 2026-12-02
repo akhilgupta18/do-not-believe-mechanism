@@ -36,7 +36,7 @@ export class DbCacheProvider implements CacheProvider {
   private db: Db;
   constructor(db: Db) { this.db = db; }
   async saveAsync(key: string, value: string): Promise<CacheItem | null> {
-    await this.db.query(`DELETE FROM saml_requests WHERE created_at < now() - interval '10 minutes'`);
+    await this.db.query(`DELETE FROM saml_requests WHERE created_at < now() - interval '10 minutes' AND id NOT LIKE 'assertion:%'`);
     const r = await this.db.query(`INSERT INTO saml_requests (id, value) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id`, [key, JSON.stringify({ v: value, meta: this.pendingMeta })]);
     return r.length ? { value, createdAt: Date.now() } : null;
   }
@@ -112,8 +112,11 @@ export function attr(profile: Profile, name: string | undefined): unknown {
   return p[name] ?? (p.attributes as Record<string, unknown> | undefined)?.[name];
 }
 
-const MFA_MARKERS = ['multifactor', 'mfa', 'multipleauthn', 'otp', 'timesynctoken', 'mobiletwofactor'];
-const PHR_MARKERS = ['x509', 'smartcard', 'phr', 'hwk', 'fido', 'webauthn', 'passkey'];
+// Long names match anywhere ("MultifactorUnregistered"); short codes only as a whole word, or "passphrase"
+// would count as "phr" (phishing-resistant).
+const MFA_MARKERS = { anywhere: ['multifactor', 'multipleauthn', 'timesynctoken', 'mobiletwofactor'], word: ['mfa', 'otp', 'totp', 'hotp'] };
+const PHR_MARKERS = { anywhere: ['x509', 'smartcard', 'webauthn', 'passkey'], word: ['phr', 'phrh', 'hwk', 'fido', 'fido2'] };
+const marks = (v: string, m: typeof MFA_MARKERS) => m.anywhere.some((x) => v.includes(x)) || v.split(/[^a-z0-9]+/).some((w) => m.word.includes(w));
 
 /**
  * Only Assertion/AuthnStatement/AuthnContext/AuthnContextClassRef counts (parsed, not a regex over the
@@ -134,8 +137,8 @@ export function samlAuthStrength(profile: Profile, mfaAttr?: string): AuthStreng
   const classRefs = authnClassRefs(xml).map((v) => v.toLowerCase().split(/[:/#]/).filter(Boolean).at(-1) ?? '');
   const extra = attr(profile, mfaAttr);
   const values = [...classRefs, ...(Array.isArray(extra) ? extra : extra ? [extra] : []).map((v) => String(v).toLowerCase())];
-  if (values.some((v) => PHR_MARKERS.some((m) => v.includes(m)))) return 'phishing_resistant';
-  if (values.some((v) => MFA_MARKERS.some((m) => v.includes(m)))) return 'mfa';
+  if (values.some((v) => marks(v, PHR_MARKERS))) return 'phishing_resistant';
+  if (values.some((v) => marks(v, MFA_MARKERS))) return 'mfa';
   return 'password';
 }
 

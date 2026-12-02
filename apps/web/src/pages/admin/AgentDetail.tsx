@@ -9,7 +9,7 @@ import type { AppRow } from '../../lib/types';
 import { toDraft } from '../../lib/policyDraft';
 import type { Policy } from '../../lib/types';
 import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, Skeleton, Switch, useToast } from '../../components/ui';
-import { ErrorBanner, KeyValue, Notice, PageHeader } from '../../components/common';
+import { ErrorBanner, FieldGroup, KeyValue, Notice, PageHeader } from '../../components/common';
 import { MultiSelect } from '../../components/MultiSelect';
 import { SecretReveal, type NewCredential } from './Agents';
 
@@ -29,18 +29,23 @@ function AccessRuleModal({ agent, open, onClose, onDone }: { agent: Detail; open
   const [f, setF] = useState({ apps: [] as string[], methods: ['GET'], paths: '', ips: '', rpm: '120', delegatedOnly: false, logAll: true });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  // Methods and paths describe HTTP: on an SSH, database or other TCP app such a rule would never match.
+  const chosen = (apps.data?.items ?? []).filter((a) => f.apps.includes(a.id));
+  const tcpOnly = chosen.length > 0 && chosen.every((a) => a.app_type !== 'web');
+  const mixed = !tcpOnly && chosen.some((a) => a.app_type !== 'web');
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (mixed) { setErrors({ apps: 'Web apps and TCP apps (SSH, databases…) need separate rules: methods and paths apply only to web apps.' }); return; }
     if (!f.apps.length) { setErrors({ apps: 'Choose at least one application.' }); return; }
     // No methods would mean "any method" to the engine: never what unticking every box intends.
-    if (!f.methods.length) { setErrors({ methods: 'Choose at least one HTTP method.' }); return; }
+    if (!tcpOnly && !f.methods.length) { setErrors({ methods: 'Choose at least one HTTP method.' }); return; }
     const pathPrefixes = f.paths.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
     const sourceIpRanges = f.ips.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
     setBusy(true);
     try {
       await http.post('/api/policies', {
         name: `${agent.name} → ${f.apps.length} app${f.apps.length > 1 ? 's' : ''}`, effect: 'allow', subjects: { agents: [agent.id] }, targets: { applications: f.apps },
-        conditions: { apiRules: { methods: f.methods, ...(pathPrefixes.length ? { pathPrefixes } : {}) }, ...(sourceIpRanges.length ? { sourceIpRanges } : {}), ...(f.delegatedOnly ? { delegatedOnly: true } : {}) },
+        conditions: { ...(tcpOnly ? {} : { apiRules: { methods: f.methods, ...(pathPrefixes.length ? { pathPrefixes } : {}) } }), ...(sourceIpRanges.length ? { sourceIpRanges } : {}), ...(f.delegatedOnly ? { delegatedOnly: true } : {}) },
         obligations: { requestsPerMinute: Number(f.rpm) || undefined, logRequests: f.logAll ? 'all' : 'writes' },
       });
       toast.success('Access rule created', 'It applies to the agent\'s next request.');
@@ -51,18 +56,18 @@ function AccessRuleModal({ agent, open, onClose, onDone }: { agent: Detail; open
     <Modal open={open} onClose={onClose} title={`Give ${agent.name} access`} description="Agents get exactly this API surface: nothing else, and never critical apps unless named here."
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" form="rule-form" loading={busy}>Create rule</Button></>}>
       <form id="rule-form" onSubmit={submit} className="space-y-4" noValidate>
-        <Field label="Applications" required error={errors.apps}>
+        <FieldGroup legend="Applications" error={errors.apps}>
           <MultiSelect label="Applications" value={f.apps} onChange={(v) => setF({ ...f, apps: v })} invalid={!!errors.apps}
             options={(apps.data?.items ?? []).map((a) => ({ value: a.id, label: a.name, hint: `${a.sensitivity} · ${a.app_type}` }))} />
-        </Field>
-        <Field label="HTTP methods" hint="GET/HEAD are reads; anything else is a write." error={errors.methods}>
+        </FieldGroup>
+        {tcpOnly ? <Notice>This gives the agent TCP connections to {chosen.length === 1 ? 'this app' : 'these apps'}; HTTP methods and paths don't apply.</Notice> : <><FieldGroup legend="HTTP methods" hint="GET/HEAD are reads; anything else is a write." error={errors.methods}>
           <div className="flex flex-wrap gap-3">{METHODS.map((m) => (
             <label key={m} className="inline-flex items-center gap-1.5 text-sm"><input type="checkbox" checked={f.methods.includes(m)} onChange={(e) => setF({ ...f, methods: e.target.checked ? [...f.methods, m] : f.methods.filter((x) => x !== m) })} />{m}</label>
           ))}</div>
-        </Field>
+        </FieldGroup>
         <Field label="Allowed path prefixes" hint="Space- or comma-separated, e.g. /api/tickets /api/search. Empty = every path." error={errors['conditions.apiRules.pathPrefixes']}>
           <Input value={f.paths} onChange={(e) => setF({ ...f, paths: e.target.value })} placeholder="/api/tickets" />
-        </Field>
+        </Field></>}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Source networks (CIDR)" hint="Optional, e.g. 10.20.0.0/16" error={errors['conditions.sourceIpRanges.0']}><Input value={f.ips} onChange={(e) => setF({ ...f, ips: e.target.value })} placeholder="10.20.0.0/16" /></Field>
           <Field label="Requests per minute"><Input type="number" min={1} value={f.rpm} onChange={(e) => setF({ ...f, rpm: e.target.value })} /></Field>

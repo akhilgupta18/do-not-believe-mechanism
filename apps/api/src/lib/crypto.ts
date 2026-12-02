@@ -43,7 +43,7 @@ export function encrypt(plain: string, key: Buffer): string {
 export function decrypt(env: string, key: Buffer): string {
   const [v, iv, tag, ct] = env.split('.');
   if (v !== 'v1' || !iv || !tag || !ct) throw new Error('bad ciphertext');
-  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'));
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'), { authTagLength: 16 });
   d.setAuthTag(Buffer.from(tag, 'base64url'));
   return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
 }

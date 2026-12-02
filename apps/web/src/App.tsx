@@ -1,7 +1,7 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ShieldOff } from 'lucide-react';
-import { useSession } from './lib/session';
+import { destination, forgetNext, peekNext, useSession } from './lib/session';
 import { Logo } from './components/common';
 import { ButtonLink, EmptyState, Skeleton } from './components/ui';
 import { LoginPage } from './pages/Login';
@@ -98,9 +98,13 @@ function AdminIndex() {
 
 function Home() {
   const { session, loading } = useSession();
+  const signedIn = !!session?.user && !session.mfaPending;
+  // Back from single sign-on: continue to where the user was going (see rememberNext).
+  const to = destination(session, peekNext());
+  useEffect(() => { if (!signedIn) return; forgetNext(); if (!to.spa) window.location.assign(to.href); }, [signedIn]);
   if (loading && !session) return <FullPageLoader />;
   if (!session?.user || session.mfaPending) return <Navigate to="/login" replace />;
-  return <Navigate to={session.isAdmin ? '/admin' : '/portal'} replace />;
+  return to.spa ? <Navigate to={to.href} replace /> : <FullPageLoader />;
 }
 
 function NotFound() {

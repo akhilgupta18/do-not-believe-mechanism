@@ -144,7 +144,7 @@ results.push(await scenario('proxy POST 2 MB upload', 4, DUR, async (agent, i) =
   const r = await http(apiPort, agent, 'POST', '/echo', { host: appHost, cookie: appCookies[i % appCookies.length]!, 'content-type': 'application/octet-stream' }, Buffer.alloc(2 * 1048576, 'u'), true);
   return { ok: r.status === 200 && r.body.includes('2097152'), bytes: 2 * 1048576, err: `HTTP ${r.status}` };
 }, pids));
-results.push(await scenario('proxy GET 32 MB (limit)', 1, Math.min(DUR, 5000), appGet('/bytes?n=33554432', 33554432), pids, 'expected to fail today: 10 MiB tunnel cap'));
+results.push(await scenario('proxy GET 32 MB', 1, Math.min(DUR, 5000), appGet('/bytes?n=33554432', 33554432), pids));
 
 // Native TCP through the WebSocket stream channel (the existing streaming path).
 async function tcpThroughput(totalMb: number): Promise<Result> {

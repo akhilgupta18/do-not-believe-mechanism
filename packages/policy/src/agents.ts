@@ -1,5 +1,5 @@
 import type { AccessAction, AccessContext, Decision, DecisionOutcome, Policy, PolicyObligations, PolicyTrace, ReasonCode, ConditionResult } from './types.ts';
-import { localTime } from './evaluator.ts';
+import { byPriority, localTime } from './evaluator.ts';
 import { ipInCidr } from './cidr.ts';
 
 /**
@@ -129,7 +129,7 @@ export function evaluateAgent(policies: Policy[], ctx: AgentContext): Decision {
   const trace: PolicyTrace[] = [];
   let firstAllow: { p: Policy; failed: ConditionResult[] } | null = null;
   let allow: Policy | null = null;
-  for (const p of [...relevant].sort((a, b) => a.priority - b.priority)) {
+  for (const p of [...relevant].sort(byPriority)) {
     const targetMatched = agentTarget(p, ctx) && actionOk(p, ctx.action);
     const conds = targetMatched ? conditions(p, ctx, now) : [];
     const satisfied = targetMatched && conds.every((c) => c.passed);

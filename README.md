@@ -42,8 +42,8 @@ Other entry points: `docker compose up` (real Postgres; see [deployment](docs/de
 
 ## Commands
 ```bash
-make test     # 129 backend + 16 web tests: policy engine, RBAC, API, integration (real connector), security regressions, web UI
-make e2e      # 7 browser end-to-end tests (headless Chromium against the full stack)
+make test     # policy engine, RBAC, API, integration (real connector), security regressions, web UI
+make e2e      # browser end-to-end tests (headless Chromium against the full stack)
 make lint     # type-check everything + production web build
 make help     # all targets
 ```
@@ -55,7 +55,7 @@ make help     # all targets
 | **Policy engine** | RBAC + ABAC (identity, groups, roles, device posture and ownership, location, time, auth strength, risk, session age, connector health, action). Default deny, deny-overrides, sensitivity **guardrails**, monitor mode, read-only/isolation obligations, explanations with remediation, templates, a plain-English translator, simulation and dry-run impact analysis. |
 | **Identity** | Local IdP (scrypt, TOTP MFA, **passkeys/WebAuthn**, lockout, invites) and OIDC (PKCE, JWKS verification, claim + group mapping, JIT provisioning) with a guided setup wizard and test login. **SAML 2.0** sign-in, **SCIM 2.0 provisioning** (Okta and Entra ID). |
 | **Device trust** | Registration, posture engine (managed, disk encryption, EDR, firewall, OS version, check-in freshness), history, remediation messages; **device certificates** from a per-tenant CA with mTLS binding; signed **MDM/EDR webhooks** (Intune, Jamf, CrowdStrike, Defender via relay). |
-| **Apps & connectors** | 8-step app wizard, connector groups, single-use enrollment, copy-paste Docker/K8s/Helm commands, live health, connectivity tests, signed identity headers to upstream apps. |
+| **Apps & connectors** | 8-step app wizard, connector groups, short-lived enrollment tokens, copy-paste Docker/K8s/Helm commands, live health, connectivity tests, signed identity headers to upstream apps. |
 | **Access broker** | Portal with live per-app status, identity-aware reverse proxy for web apps (each on its own origin), **native TCP tunnelling** for SSH, databases and Kubernetes via the `dnb connect` client, continuous re-verification, session management. |
 | **Audit** | Every security-relevant event, append-only at the database level, SHA-256 hash chain with integrity verification, **signed real-time streaming to your SIEM** (Splunk HEC, NDJSON, JSON) and externally verifiable chain anchors. |
 | **Operations** | Prometheus metrics + alert rules, JSON logs with redaction, request IDs, W3C trace context, Kubernetes manifests and Helm charts. |
@@ -75,7 +75,6 @@ Milestones 1–8 are implemented, including browser end-to-end tests. Remaining 
 - hardware-backed device keys
 - native MDM/EDR vendor connectors (today: signed webhooks)
 - a remote browser-isolation service
-- a shared rate-limit store
 - signed native `dnb` binaries
 
 ## Security

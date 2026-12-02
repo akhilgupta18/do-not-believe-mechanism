@@ -55,7 +55,7 @@ const toIso = (local: string, endOfDay = false) => (local ? new Date(`${local}T$
 export default function AuditPage() {
   useDocumentTitle('Audit log');
   const { can } = useSession();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [action, setAction] = useState('');
   const [result, setResult] = useState('');
   const [q, setQ] = useState('');
@@ -118,7 +118,7 @@ export default function AuditPage() {
         {error ? <div className="p-4"><ErrorBanner error={error} onRetry={() => void load()} /></div> : null}
         {loading ? <SkeletonRows rows={8} /> : items.length === 0 ? (
           <EmptyState icon={<ScrollText className="h-6 w-6" />} title={filtered ? 'No events match these filters' : 'No audit events yet'} description={filtered ? 'Try widening the date range or clearing filters.' : 'Events appear as people sign in and use apps.'}
-            action={filtered && <Button variant="secondary" onClick={() => { setAction(''); setResult(''); setQ(''); setFrom(''); setTo(''); }}>Clear filters</Button>} />
+            action={filtered && <Button variant="secondary" onClick={() => { setAction(''); setResult(''); setQ(''); setFrom(''); setTo(''); setParams({}, { replace: true }); }}>Clear filters</Button>} />
         ) : (
           <>
             <div className="hidden grid-cols-[10rem_14rem_1fr_6rem_auto] gap-3 bg-slate-50/80 px-5 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-900/60 md:grid" aria-hidden>

@@ -5,7 +5,7 @@ import { useSession } from '../../lib/session';
 import { useApiQuery, useDocumentTitle } from '../../lib/hooks';
 import { formatDateTime } from '../../lib/format';
 import { Badge, Button, Card, CardBody, CardHeader, CodeBlock, ConfirmDialog, EmptyState, Field, Select, Textarea, useToast } from '../../components/ui';
-import { ErrorBanner, Notice, PageHeader } from '../../components/common';
+import { ErrorBanner, FieldGroup, Notice, PageHeader } from '../../components/common';
 import { MultiSelect } from '../../components/MultiSelect';
 
 interface Data {
@@ -59,14 +59,14 @@ export default function PortalAgentsPage() {
             <form onSubmit={submit} className="grid gap-4 md:grid-cols-2" noValidate>
               <Field label="Agent" required error={errors.agentId}><Select value={f.agentId} onChange={(e) => setF({ ...f, agentId: e.target.value })} placeholder="Choose an agent…" options={q.data!.agents.map((a) => ({ value: a.id, label: a.name }))} /></Field>
               <Field label="For how long"><Select value={f.hours} onChange={(e) => setF({ ...f, hours: e.target.value })} options={[['1', '1 hour'], ['8', '8 hours'], ['24', '1 day'], ['168', '1 week'], ['720', '30 days']].map(([value, label]) => ({ value: value!, label: label! }))} /></Field>
-              <Field label="Apps" required error={errors.applications} className="md:col-span-2">
+              <FieldGroup legend="Apps" error={errors.applications} className="md:col-span-2">
                 <MultiSelect label="Apps" value={f.apps} onChange={(v) => setF({ ...f, apps: v })} invalid={!!errors.applications} emptyText="You have no apps to delegate." options={mine.map((a) => ({ value: a.id, label: a.name, hint: a.appType }))} />
-              </Field>
-              <Field label="It may" required error={errors.actions}>
+              </FieldGroup>
+              <FieldGroup legend="It may" error={errors.actions}>
                 <div className="flex gap-4">{[['read', 'Read'], ['write', 'Change things'], ['connect', 'Open TCP connections']].map(([v, l]) => (
                   <label key={v} className="inline-flex items-center gap-1.5 text-sm"><input type="checkbox" checked={f.actions.includes(v!)} onChange={(e) => setF({ ...f, actions: e.target.checked ? [...f.actions, v!] : f.actions.filter((x) => x !== v) })} />{l}</label>
                 ))}</div>
-              </Field>
+              </FieldGroup>
               <Field label="Note (optional)"><Textarea rows={1} value={f.note} maxLength={300} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. triage my tickets this week" /></Field>
               <div className="md:col-span-2"><Button type="submit" loading={busy} disabled={weak}>Grant</Button></div>
             </form>

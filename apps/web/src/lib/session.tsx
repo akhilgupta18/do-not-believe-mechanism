@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { http, onCsrfRefresh, setCsrfToken } from './api';
+import { http, onCsrfRefresh, onSessionLost, setCsrfToken } from './api';
 import type { SessionInfo } from './types';
 
 interface SessionCtx {
@@ -45,7 +45,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
     onCsrfRefresh(async () => { await refresh(); });
-    return () => onCsrfRefresh(null);
+    // Re-read the session: if it is really over, the route guard sends the user to sign-in and back here afterwards.
+    onSessionLost(() => { void refresh(); });
+    return () => { onCsrfRefresh(null); onSessionLost(null); };
   }, [refresh]);
 
   const logout = useCallback(async () => {
@@ -69,6 +71,25 @@ export function useSession(): SessionCtx {
   const c = useContext(Ctx);
   if (!c) throw new Error('useSession must be used inside <SessionProvider>');
   return c;
+}
+
+const NEXT_KEY = 'dnb_next';
+/** Single sign-on leaves this site and comes back to "/": remember (in this tab) where the user was going. */
+export function rememberNext(next: string | null | undefined) {
+  const n = safeNext(next);
+  try { if (n && n !== '/') sessionStorage.setItem(NEXT_KEY, n); else sessionStorage.removeItem(NEXT_KEY); } catch { /* storage blocked: they land on the home page */ }
+}
+export function peekNext(): string | null { try { return safeNext(sessionStorage.getItem(NEXT_KEY)); } catch { return null; } }
+export function forgetNext() { try { sessionStorage.removeItem(NEXT_KEY); } catch { /* ignore */ } }
+
+/** Where to go after sign-in. Server routes (e.g. the app launch confirmation) need a full page load. */
+export function destination(s: SessionInfo | null, next: string | null): { href: string; spa: boolean } {
+  const n = safeNext(next);
+  if (n && n !== '/' && !n.startsWith('/login')) {
+    const spa = n.startsWith('/admin') || n.startsWith('/portal') || n.startsWith('/accept-invite');
+    if (!(n.startsWith('/admin') && !s?.isAdmin)) return { href: n, spa };
+  }
+  return { href: s?.isAdmin ? '/admin' : '/portal', spa: true };
 }
 
 /** Only allow same-site relative redirects ("/x", never "//evil" or "https://…"). */

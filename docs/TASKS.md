@@ -35,7 +35,7 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 
 ## Milestone 5: Access broker MVP ✅
 - ✅ Portal APIs: apps with live status, access request → session, sessions, termination
-- ✅ Identity-aware reverse proxy `/a/<alias>/`, continuous re-verification, signed identity headers
+- ✅ Identity-aware reverse proxy on per-app origins, continuous re-verification, signed identity headers
 - ✅ Access allowed/denied flows with plain-language reasons; audit for every decision
 - ✅ Non-web protocols: real decision + session; native TCP through `dnb connect` (signed native binaries remain)
 - 🟡 Browser isolation: decision/obligation only; RBI integration is roadmap
@@ -150,7 +150,7 @@ In order: earlier items are prerequisites or the biggest risks.
 
 ## Backlog (prioritised)
 1. ✅ Multiple control-plane replicas (Postgres presence + HMAC replica-to-replica forwarding + job leases; no Redis needed). Suite also runs on real PostgreSQL (`make test-pg`, CI job).
-2. Per-app subdomains for proxied apps (threat model R3)
+2. ✅ Per-app subdomains for proxied apps (threat model R3)
 3. ✅ WebAuthn passkeys: passwordless phishing-resistant sign-in, real step-up, self-service on the portal Security page, admin revocation, clone detection
 4. ✅ Native TCP tunnelling: multiplexed connector WebSocket stream, `dnb connect` client, continuous verification, demo TCP service (signed native binaries remain)
 5. ✅ Device CA (CSR enrollment, 30-day mTLS-bound certificates, revocation, posture requirement) and signed MDM/EDR signal webhooks (compliance = authoritative *managed*; EDR alerts → risk). Remaining: hardware-backed agent keys and native vendor connectors (current integration is a signed webhook a relay can call).
