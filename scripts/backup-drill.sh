@@ -116,11 +116,16 @@ echo "all $n local backups kept"
 
 step "Scheduled mode backs up at once when the last good backup is over 24 hours old"
 docker exec "$P-pg" psql -U postgres -d dnb -qc "UPDATE backup_runs SET finished_at = finished_at - interval '2 days'"
+docker exec "$P-pg" psql -U postgres -d dnb -qc "ALTER TABLE backup_runs RENAME TO backup_runs_later"   # as on a new install: the API has not created it yet
 docker run -d --name "$P-run" --network "$NET" --read-only -e TMPDIR=/backups/.tmp -v "$P-backups:/backups" \
   -e PGHOST="$P-pg" -e PGUSER=postgres -e PGPASSWORD="$PGPW" -e DNB_BACKUP_AGE_RECIPIENTS="$PUBKEY" "$BACKUP_IMAGE" run >/dev/null
+for _ in $(seq 30); do docker logs "$P-run" 2>&1 | grep -q "waiting for the API" && break; sleep 1; done
+docker logs "$P-run" 2>&1 | grep -q "waiting for the API" || { echo "did not wait for the API's tables"; exit 1; }
+docker exec "$P-pg" psql -U postgres -d dnb -qc "ALTER TABLE backup_runs_later RENAME TO backup_runs"
 for _ in $(seq 30); do docker logs "$P-run" 2>&1 | grep -q "scheduled daily" && break; sleep 1; done
 docker logs "$P-run" 2>&1 | grep -E "backing up now|backup OK|scheduled daily" | cut -c22-
 docker logs "$P-run" 2>&1 | grep -q "backup OK" || { echo "no catch-up backup"; exit 1; }
+docker logs "$P-run" 2>&1 | grep -q "could not record" && { echo "the catch-up backup was not recorded"; exit 1; }
 docker stop "$P-run" >/dev/null && docker rm "$P-run" >/dev/null
 
 step "Retention: 60 days of daily backups keep 7 daily + 4 weekly"

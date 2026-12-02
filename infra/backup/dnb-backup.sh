@@ -224,7 +224,7 @@ keygen() {
   k="$(age-keygen 2>/dev/null)"            # kept in memory only: the private key never touches this server's disk
   pub="$(printf '%s\n' "$k" | grep -o 'age1[0-9a-z]*')"
   cat >&2 <<EOF
-Public key (put this in .env as DNB_BACKUP_AGE_RECIPIENTS):
+Public key (single server: BACKUP_AGE_RECIPIENTS in .env; elsewhere: DNB_BACKUP_AGE_RECIPIENTS):
 
     $pub
 
@@ -238,6 +238,13 @@ run() {
   case "$SCHEDULE" in [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;; *) die "DNB_BACKUP_SCHEDULE_UTC must be HH:MM (UTC, 00:00-23:59)" ;; esac
   # Not configured yet (or the database is still starting): say why and retry, instead of a restart loop.
   until (check); do log "backups are NOT running: fix the configuration above (retrying in 10 minutes)"; sleep 600 & wait $!; done
+  # New install or upgrade: the API is still creating the tables. A backup now could not be recorded, and the
+  # console would warn about a missing backup until tomorrow. Back up anyway if the API never gets there.
+  n=0
+  while [ "$(psql -X -At -d "$DB" -c "SELECT to_regclass('public.backup_runs') IS NOT NULL" 2>/dev/null)" != t ] && [ "$n" -lt 60 ]; do
+    [ "$n" -gt 0 ] || log "waiting for the API to prepare the database (up to 5 minutes)"
+    n=$((n + 1)); sleep 5 & wait $!
+  done
   # New install, or the container was down at the scheduled time: don't wait up to a day for the first backup.
   recent="$(psql -X -At -d "$DB" -c "SELECT count(*) FROM backup_runs WHERE ok AND finished_at > now() - interval '24 hours'" 2>/dev/null || echo 0)"
   if [ "$recent" = 0 ]; then log "no successful backup in the last 24 hours: backing up now"; backup || true; fi
