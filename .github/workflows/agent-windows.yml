@@ -1,0 +1,34 @@
+name: Windows agent installer
+# Installs the device agent on a real Windows machine with apps/agent/packaging/install-windows.ps1, against the
+# real API. Only when the agent or this test changes (Windows minutes cost double), or started by hand.
+on:
+  push:
+    paths: ["apps/agent/**", "tests/windows/**", ".github/workflows/agent-windows.yml"]
+    branches: ["**"]
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "agent-windows-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  install:
+    name: Install, check in, reinstall, recover
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Build dnb-agent.exe (Node single executable)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sea"
+          npx esbuild apps/agent/src/cli.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/sea/agent.mjs" \
+            --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          cd "$RUNNER_TEMP/sea"
+          echo '{"main":"agent.mjs","mainFormat":"module","output":"dnb-agent.exe","disableExperimentalSEAWarning":true}' > sea.json
+          node --build-sea sea.json
+          ./dnb-agent.exe facts
+      - name: Install and check
+        shell: powershell   # Windows PowerShell 5.1, what administrators have by default
+        run: .\tests\windows\install.ps1 -AgentExe "$env:RUNNER_TEMP\sea\dnb-agent.exe"

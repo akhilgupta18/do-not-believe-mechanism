@@ -18,5 +18,6 @@ sends a CSR, and stores its state in a 0600 file. Certificates renew with a fres
 their lifetime remains. "Managed" is never self-asserted: an admin or a signed MDM webhook attests it.
 
 Service templates: `dnb-agent.service` (systemd), `com.donotbelieve.agent.plist` (launchd),
-`install-windows.ps1` (Windows: a scheduled task that runs as SYSTEM from boot). Production builds should ship as signed native binaries
+`install-windows.ps1` (Windows: a scheduled task that runs as SYSTEM from boot;
+tested on Windows Server by `.github/workflows/agent-windows.yml`, which also shows how to build `dnb-agent.exe`). Production builds should ship as signed native binaries
 (e.g. Node SEA), with the private key in the TPM or Secure Enclave. See docs/threat-model.md R2.

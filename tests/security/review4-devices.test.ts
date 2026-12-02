@@ -255,7 +255,7 @@ describe('review 4 — device agent (unit)', () => {
   it('DV-10 / DV-13 (static): the Windows installer secures the state directory before enrolling; Helm restricts who reaches the API pods', () => {
     const ps1 = readFileSync(join(__dirname, '../../apps/agent/packaging/install-windows.ps1'), 'utf8');
     expect(ps1.indexOf('/setowner')).toBeGreaterThan(-1);
-    expect(ps1.indexOf('/inheritance:r')).toBeLessThan(ps1.indexOf(' enroll '));
+    expect(ps1.indexOf('/inheritance:r')).toBeLessThan(ps1.indexOf('& $AgentPath enroll '));
     const tpl = readFileSync(join(__dirname, '../../infra/helm/dnb-platform/templates/deployment.yaml'), 'utf8');
     expect(tpl).toMatch(/kind: NetworkPolicy/);
     expect(readFileSync(join(__dirname, '../../infra/helm/dnb-platform/values.yaml'), 'utf8')).toMatch(/networkPolicy: \{ enabled: true/);
