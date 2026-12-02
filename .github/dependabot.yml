@@ -1,5 +1,24 @@
 version: 2
+# Security-first dependency policy.
+# - Routine version bumps are OFF (open-pull-requests-limit: 0): upgrades are done on purpose, in a quarterly
+#   upgrade pass on a branch with every suite run, not one PR per release.
+# - Dependabot SECURITY updates stay ON (repository Settings → Code security → Dependabot security updates):
+#   they ignore this limit and open a PR only when a dependency has a known vulnerability, with the smallest
+#   fixing version. CI also fails on high/critical findings on its own (npm audit, Trivy image scans).
 updates:
-  - { package-ecosystem: npm, directory: "/", schedule: { interval: weekly }, open-pull-requests-limit: 10, groups: { minor-and-patch: { update-types: [minor, patch] } } }
-  - { package-ecosystem: github-actions, directory: "/", schedule: { interval: weekly } }
-  - { package-ecosystem: docker, directory: "/infra/docker", schedule: { interval: weekly } }
+  - package-ecosystem: npm
+    directory: "/"
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+  - package-ecosystem: docker
+    directory: "/infra/docker"
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    ignore:
+      # The backup image's pg_dump must match the database's major version, and a PostgreSQL major upgrade
+      # needs a dump and restore: never bump it automatically, even for a security fix.
+      - { dependency-name: postgres, update-types: ["version-update:semver-major"] }

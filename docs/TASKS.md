@@ -156,7 +156,7 @@ In order: earlier items are prerequisites or the biggest risks.
 5. ✅ Device CA (CSR enrollment, 30-day mTLS-bound certificates, revocation, posture requirement) and signed MDM/EDR signal webhooks (compliance = authoritative *managed*; EDR alerts → risk). Remaining: hardware-backed agent keys and native vendor connectors (current integration is a signed webhook a relay can call).
 6. ✅ SAML 2.0 sign-in: strict signed-assertion validation, single-use InResponseTo, metadata import, SP metadata, wizard, test login
 7. ✅ SCIM 2.0 user/group provisioning (Okta and Entra ID payload shapes, per-tenant tokens, immediate deprovisioning)
-8. ✅ CI pipeline (`.github/workflows/ci.yml`): type-check, all test suites, browser E2E, API-doc drift check, `npm audit` (high+), Trivy image scans, Helm render; Dependabot for npm, Actions and base images
+8. ✅ CI pipeline (`.github/workflows/ci.yml`): type-check, all test suites, browser E2E, API-doc drift check, `npm audit` (high+), Trivy image scans, Helm render; Dependabot security updates (routine version bumps off; quarterly upgrade pass)
 9. ✅ Audit streaming to SIEM destinations (JSON, NDJSON, Splunk HEC; signed, ordered, at-least-once, backoff) and hourly hash-chain anchors with external verification
 
 > External dependencies and pre-customer gaps: see [future-work-and-dependencies.md](future-work-and-dependencies.md).

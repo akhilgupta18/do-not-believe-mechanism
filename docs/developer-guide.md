@@ -60,7 +60,10 @@ docs/             You are here
 - **e2e:** Playwright against the full stack
 - **supply-chain:** `npm audit --omit=dev --audit-level=high`, Docker builds with Trivy scans (high and critical fail the build), and Helm template rendering
 
-Dependabot (`.github/dependabot.yml`) proposes weekly dependency, Action and base-image updates.
+**Dependencies are upgraded for security, not on every release** (`.github/dependabot.yml`):
+- Dependabot *security* updates (repository Settings → Code security) open a PR only when a dependency has a known vulnerability. CI also fails on its own on high or critical findings (`npm audit`, Trivy image scans).
+- Routine version-bump PRs are off. Instead, a quarterly upgrade pass on a branch: `npm outdated`, upgrade what is worth it (majors one at a time, reading the changelog), run every suite including `make e2e` and `make backup-drill`.
+- PostgreSQL major versions are never bumped automatically: the backup image's `pg_dump` must match the server, and a major upgrade needs a dump and restore.
 
 ## Demo mode
 On unless `NODE_ENV=production` or `DNB_DEMO_MODE=false`. It enables:
