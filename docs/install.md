@@ -31,15 +31,15 @@ The apps domain must not contain the console host (apps never share the console'
 
 - `ghcr.io/akhilgupta18/dnb-api:<version>` (control plane, broker and console)
 - `ghcr.io/akhilgupta18/dnb-connector:<version>` (connector)
-- `ghcr.io/akhilgupta18/dnb-backup:<version>` (encrypted backups and restore, from 0.1.1)
+- `ghcr.io/akhilgupta18/dnb-backup:<version>` (encrypted backups and restore)
 
 If you can't pull them (air-gapped network, private registry), build and push your own from a checkout of this repository, then use your image names wherever this guide shows the ones above:
 
 ```bash
-docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.1 .
-docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.1 .
-docker build -f infra/docker/backup.Dockerfile    -t registry.example.com/dnb-backup:0.1.1 .
-for i in api connector backup; do docker push registry.example.com/dnb-$i:0.1.1; done
+docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.2 .
+docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.2 .
+docker build -f infra/docker/backup.Dockerfile    -t registry.example.com/dnb-backup:0.1.2 .
+for i in api connector backup; do docker push registry.example.com/dnb-$i:0.1.2; done
 ```
 
 When you use your own registry, also set `DNB_CONNECTOR_IMAGE` on the control plane so the connector commands shown in the console point at your image.
@@ -111,9 +111,14 @@ Continue with [Connectors on a Docker host](#connectors-on-a-docker-host) when y
 ### A6. Operate the single server
 
 - **Backups:** the `backup` service backs up the database daily, encrypted. Before the first start, run `docker compose run --rm backup keygen`, put the public key in `.env` as `BACKUP_AGE_RECIPIENTS` and store the private key offline. Set `BACKUP_S3_*` for an off-site copy. The console warns when backups stop. Restore with one command: see [Backup and restore](operations.md#backup-and-restore). Also keep a copy of `DNB_ENCRYPTION_KEY`, stored separately from the backups.
-- **Upgrade:** take a backup (`docker compose run --rm backup backup`), set `DNB_VERSION` in `.env` to the new release, then `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
-- **From 0.1.0 to 0.1.1:** 0.1.0 has no `backup` service, so take this one backup with `docker compose exec -T postgres pg_dumpall -U postgres > before-0.1.1.sql` (not encrypted: keep it safe). Then replace `docker-compose.yml` and `Caddyfile` with the new ones from `infra/single-server/`, add the `BACKUP_*` settings from `.env.example` to your `.env`, and upgrade as above. Upgrade the connectors too.
-- **Roll back:** set the previous `DNB_VERSION` and run `docker compose up -d`. If a migration must be undone, restore the pre-upgrade dump.
+- **Upgrade:**
+  1. Take a backup: `docker compose run --rm backup backup`. Note its name: you need it to undo the upgrade.
+  2. If the release changed `docker-compose.yml` or `Caddyfile` in `infra/single-server/`, replace yours, and add any new settings from `.env.example` to your `.env`.
+  3. Set `DNB_VERSION` in `.env` to the new release, then run `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
+  4. If the `Caddyfile` changed, run `docker compose restart caddy` (it reads the file only when it starts).
+  5. Upgrade the connectors the same way, in `infra/connector-docker/`. They keep their credentials.
+- **Roll back:** set the previous `DNB_VERSION` and run `docker compose up -d api`. The other services can stay as they are. The previous version runs on the newer database, and newer connectors keep working with it.
+- **Undo an upgrade completely** (only if the newer database itself is the problem; everything since the backup is lost): set the previous `DNB_VERSION`, then restore the backup you took before upgrading: `docker compose stop api`, then `docker compose run --rm -T backup restore <backup name> --yes < private-key.txt`, then `docker compose up -d api`.
 - **Logs:** `docker compose logs -f api` (structured JSON lines).
 - **Metrics:** set `DNB_METRICS_TOKEN`, then scrape `https://access.example.com/metrics` with that bearer token.
 
@@ -231,8 +236,8 @@ The console's **Onboarding** page tracks these steps.
 4. **Publish your first application:** Admin → Applications → *Register*. Enter the internal hostname and port as the connector sees them, pick the connector group, and run **Test connectivity**. It works immediately after saving.
    - If the app uses HTTPS with a certificate from an internal CA, give the control plane that CA: set `NODE_EXTRA_CA_CERTS=/path/ca.pem` on the API and mount the file.
 5. **Create a policy:** Admin → Policies → *New*. Start from a template such as *"Allow Engineering to access Wiki with MFA from registered devices"*, simulate it for one user, preview its impact, then save. Access is denied by default until a policy allows it.
-6. **Test as a user.** Invite a colleague (Admin → Users → *Invite*, or sign in through your IdP), open the **portal**, and launch the app. If access is refused, the portal says exactly why and how to fix it.
-7. **Devices.** Users run the device agent from Portal → My device. The default posture profile requires *managed* devices, so freshly enrolled devices stay `blocked` until an admin marks them managed or an MDM integration attests them. Relax this in Settings → Device posture while piloting.
+6. **Devices.** Apps of medium sensitivity (the default) or higher only open from a registered device, whatever the policy says. Users run the device agent from Portal → My device. The default posture profile requires *managed* devices, so freshly enrolled devices stay `blocked` until an admin marks them managed or an MDM integration attests them. Relax this in Settings → Device posture while piloting.
+7. **Test as a user.** Invite a colleague (Admin → Users → *Invite*, or sign in through your IdP), open the **portal**, and launch the app. If access is refused, the portal says exactly why and how to fix it.
 8. **Audit.** Admin → Audit → *Verify integrity*. Optionally stream to your SIEM (Audit → Streaming).
 
 More detail: [onboarding.md](onboarding.md) for administrators, and the guides in [DESIGN.md](DESIGN.md#part-iv--onboarding-guides) for application owners, end users, AI agents and auditors.

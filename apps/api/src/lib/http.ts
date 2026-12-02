@@ -160,7 +160,7 @@ export function buildOpenApi(publicUrl: string) {
   }
   return {
     openapi: '3.0.3',
-    info: { title: 'Do Not Believe Access Platform API', version: '0.1.1', description: 'Control-plane and broker API. State-changing requests with a session cookie must send the `X-CSRF-Token` header (value of the `dnb_csrf` cookie).' },
+    info: { title: 'Do Not Believe Access Platform API', version: '0.1.2', description: 'Control-plane and broker API. State-changing requests with a session cookie must send the `X-CSRF-Token` header (value of the `dnb_csrf` cookie).' },
     servers: [{ url: publicUrl }],
     components: {
       securitySchemes: {

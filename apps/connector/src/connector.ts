@@ -39,7 +39,7 @@ interface State { connectorId: string; secret: string; connectorGroupId: string 
 interface AssignedApp { id: string; host: string; port: number; protocol: string }
 interface Job { id: string; kind: 'http' | 'probe'; appId: string; target: { host: string; port: number; protocol: string }; method?: string; path?: string; headers?: Record<string, string>; bodyB64?: string }
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.1.2';
 const MAX_BODY = 10 * 1024 * 1024;
 /** Per-stream receive window (flow control v2, see apps/api/src/services/streams.ts). */
 const STREAM_WINDOW = 512 * 1024;

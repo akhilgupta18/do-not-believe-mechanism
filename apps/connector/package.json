@@ -1,6 +1,6 @@
 {
   "name": "@dnb/connector",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "bin": {
@@ -11,7 +11,7 @@
     "start": "node src/cli.ts"
   },
   "dependencies": {
-    "@dnb/shared": "0.1.1",
+    "@dnb/shared": "0.1.2",
     "ws": "^8.23.0"
   }
 }

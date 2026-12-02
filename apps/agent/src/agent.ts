@@ -7,7 +7,7 @@ import { homedir, platform } from 'node:os';
 import * as x509 from '@peculiar/x509';
 import { collectFacts, type Facts } from './collectors.ts';
 
-export const AGENT_VERSION = '0.1.1';
+export const AGENT_VERSION = '0.1.2';
 x509.cryptoProvider.set(webcrypto as unknown as Crypto);
 
 /**

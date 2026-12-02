@@ -74,7 +74,7 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Installation guide (`docs/install.md`): single server and Kubernetes, from DNS to the first user opening an app, troubleshooting, release procedure
 - ✅ Release workflow (`.github/workflows/release.yml`): on `vX.Y.Z`, tests, Trivy scan, multi-arch images with provenance and SBOM pushed to GHCR; charts default to their appVersion's image
 - ✅ Single-server production stack (`infra/single-server`: Caddy on-demand TLS approved by `/tls/ask`, PostgreSQL with a least-privilege app role, read-only API container) and Docker connector stack (`infra/connector-docker`); both validated in CI (`docker compose config`, `caddy validate`)
-- ✅ First release `v0.1.0` published (2026-11-26): `ghcr.io/akhilgupta18/dnb-api` and `dnb-connector` (`0.1.0`, `0.1`, `latest`; amd64 + arm64)
+- ✅ First release for customers: `v0.1.2` (`ghcr.io/akhilgupta18/dnb-api`, `dnb-connector` and `dnb-backup`: `0.1.2`, `0.1`, `latest`; amd64 + arm64). `v0.1.0` and `v0.1.1` were never installed by anyone and are withdrawn.
 - ⬜ Make the two GHCR packages public (package settings on GitHub), so users can pull without credentials
 
 ## Planned work (reviewed 2026-11-28)
@@ -131,7 +131,8 @@ In order: earlier items are prerequisites or the biggest risks.
 - ⬜ **Complete operator audit**: audit records for instance-wide key rotation, key status, CA bundle download, the key and audit CLIs and the key-destruction job; a deployment-level, hash-chained log for events with no organization (unknown-organization sign-ins, invalid connector/agent credentials, CSRF failures, rate-limited requests, operator API calls).
 
 **Docker-based (added 2026-11-28)**
-- ⬜ **Run the real single-server stack end to end**: `infra/single-server` with Caddy, PostgreSQL and the published images on this machine (local certificates instead of Let's Encrypt), a connector from `infra/connector-docker`, and the e2e suite run against it. Proves the install path customers follow (today only validated in CI).
+- ✅ **Run the real single-server stack end to end** (rehearsed by hand 2026-12-02 with Caddy, PostgreSQL, two connectors and a browser, local certificates, images built from the release tags): install 0.1.0, publish and open an app, upgrade to 0.1.1, back up and restore, roll back, undo the upgrade, fresh 0.1.1 install. Found and fixed: the rollback command, the key name `keygen` prints, an unrecorded first backup, the order of the first steps.
+- ⬜ **Single-server rehearsal as a CI job**: the same steps on every release, with the published images.
 - ⬜ **Helm chart on a real Kubernetes cluster**: kind or k3d in Docker, 2 API replicas, rolling upgrade, NetworkPolicy and PodDisruptionBudget checked; becomes a CI job.
 - ⬜ **One-line installer for the single server**: checks prerequisites, generates secrets and `.env`, starts the stack, prints the first-admin link; tested on fresh Ubuntu and Debian containers.
 - ⬜ **Offline installs**: image bundle and mirroring to a private registry, install verified with outbound networking cut off (for regulated and air-gapped customers).
