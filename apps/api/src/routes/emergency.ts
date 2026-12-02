@@ -91,6 +91,7 @@ export default async function emergencyRoutes(app: FastifyInstance) {
         await db.query(`UPDATE users SET failed_logins = 0 WHERE id = $1`, [u.id]);
         await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'break_glass_attempts','high',$4,'platform')`,
           [newId('risk'), tenant.id, u.id, `${MAX_FAILED} failed sign-ins to emergency account ${account}: someone may have its sealed password. Locked for ${LOCK_MINUTES} minutes; reseal it if the envelope was opened.`]);
+        await audit.record({ ...auditBase(req), tenantId: tenant.id, actor: { type: 'system', label: 'sign-in protection' }, action: 'user.locked', result: 'failure', reason: `${MAX_FAILED} failed sign-ins to this emergency account: someone may have its sealed password. Locked for ${LOCK_MINUTES} minutes.`, target: { type: 'user', id: u.id, label: account } });
       }
       return fail(!pwOk ? 'bad password' : step === null ? 'bad code' : 'code reuse');
     }

@@ -39,6 +39,7 @@ services:
       DNB_METRICS_TOKEN: "${DNB_METRICS_TOKEN:-}"
       DNB_PLATFORM_TOKEN: "${DNB_PLATFORM_TOKEN:-}"     # operator API (recovery, tenants); unset = disabled
       DNB_BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-26}" # console warning + metric when the last good backup is older; 0 = off
+      DNB_SMTP_ALLOWED_HOSTS: "${SMTP_ALLOWED_HOSTS:-}"       # internal mail relays that Settings -> Email may use
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     read_only: true
     tmpfs: [/tmp]

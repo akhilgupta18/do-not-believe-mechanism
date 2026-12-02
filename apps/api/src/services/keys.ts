@@ -104,6 +104,7 @@ export const SECRET_COLUMNS = [
   { table: 'tenant_device_cas', column: 'key_enc', purpose: 'device_ca.key', key: 'tenant_id' },
   { table: 'audit_sinks', column: 'auth_header_enc', purpose: 'audit_sink.auth_header', key: 'id' },
   { table: 'audit_sinks', column: 'signing_secret_enc', purpose: 'audit_sink.signing_secret', key: 'id' },
+  { table: 'email_settings', column: 'password_enc', purpose: 'email.password', key: 'tenant_id' },
   { table: 'signal_integrations', column: 'secret_enc', purpose: 'integration.secret', key: 'id' },
   { table: 'applications', column: 'signing_secret_enc', purpose: 'app.signing_secret', key: 'id' },
 ] as const;

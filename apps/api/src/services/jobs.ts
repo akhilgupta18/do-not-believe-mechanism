@@ -1,6 +1,7 @@
 import type { AppDeps } from '../app.ts';
 import { anchorChains, auditStreamSweep } from './auditStream.ts';
 import { ensureAuditPartitions } from '../db/auditRetention.ts';
+import { alertSweep, backupStateSweep } from './alerts.ts';
 import { recordEmergencyExpired, refreshEmergencyGauge } from './emergencyMode.ts';
 
 /**
@@ -12,18 +13,22 @@ export function startJobs(d: AppDeps): () => void {
   // upcoming months), then every 6 hours. Leased so only one replica does it.
   const partitions = () => d.cluster.lease('audit-partitions', 3000).then((mine) => (mine ? ensureAuditPartitions(d.db) : undefined)).catch((e) => console.error('audit partition maintenance failed', e));
   void partitions();
+  // While this API was down connectors could not send heartbeats: give them time to, or every restart would
+  // report all of them as offline.
+  const judgeFrom = Date.now() + d.config.connectorOfflineSeconds * 1000;
   const timers = [
-    setInterval(() => void connectorHealthSweep(d).catch((e) => console.error('connector sweep failed', e)), 10_000),
+    setInterval(() => void (Date.now() < judgeFrom ? Promise.resolve(0) : connectorHealthSweep(d)).catch((e) => console.error('connector sweep failed', e)), 10_000),
     setInterval(() => void kickRevokedStreams(d).catch((e) => console.error('stream revalidation failed', e)), 10_000),
     setInterval(() => void sessionSweep(d).catch((e) => console.error('session sweep failed', e)), 30_000),
     setInterval(() => void emergencyModeSweep(d).catch((e) => console.error('emergency mode sweep failed', e)), 30_000),
     setInterval(() => void auditStreamSweep(d).catch((e) => console.error('audit stream failed', e)), 5_000),
+    setInterval(() => void alertSweep(d).catch((e) => console.error('alert sweep failed', e)), 10_000),
+    setInterval(() => void backupStateSweep(d).catch((e) => console.error('backup state sweep failed', e)), 60_000),
     setInterval(() => void partitions(), 6 * 3600_000),
     setInterval(() => void d.cluster.lease('key-sweep', 240).then((mine) => (mine ? d.keys.sweepRetired() : undefined)).catch((e) => console.error('key sweep failed', e)), 5 * 60_000),
     setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.min(2 ** 31 - 1, Math.max(1, d.config.anchorMinutes) * 60_000)), // longer overflows to "every 1 ms"
     setInterval(() => void housekeeping(d).catch((e) => console.error('housekeeping failed', e)), 3600_000),
   ];
-  void connectorHealthSweep(d).catch(() => undefined);
   void emergencyModeSweep(d).catch(() => undefined);
   return () => timers.forEach(clearInterval);
 }

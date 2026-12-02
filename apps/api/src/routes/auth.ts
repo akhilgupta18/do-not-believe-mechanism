@@ -132,6 +132,7 @@ export default async function authRoutes(app: FastifyInstance) {
           await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source)
                           SELECT $1,$2,$3,'failed_logins','medium',$4,'platform' WHERE NOT EXISTS (SELECT 1 FROM risk_signals WHERE tenant_id = $2 AND user_id = $3 AND kind = 'failed_logins' AND status = 'open')`,
             [newId('risk'), tenantId, u.id, `${MAX_FAILED} consecutive failed sign-in attempts; account locked for ${LOCK_MINUTES} minutes.`]);
+          await audit.record({ ...auditBase(req), tenantId, actor: { type: 'system', label: 'sign-in protection' }, action: 'user.locked', result: 'failure', reason: `${MAX_FAILED} wrong passwords in a row; password sign-in is paused for ${LOCK_MINUTES} minutes.`, target: { type: 'user', id: u.id, label: u.email } });
         }
         return fail('bad_password');
       }
@@ -189,6 +190,7 @@ export default async function authRoutes(app: FastifyInstance) {
         await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'mfa_bruteforce','high',$4,'platform')`,
           [newId('risk'), a.tenantId, a.userId, `${MAX_ACCOUNT_MFA_FAILURES} incorrect MFA codes across sign-ins: the password is likely known to someone else. Account locked for ${LOCK_MINUTES} minutes.`]);
       }
+      if (accountLocked) await audit.record({ ...auditBase(req), actor: { type: 'system', label: 'sign-in protection' }, action: 'user.locked', result: 'failure', reason: `${MAX_ACCOUNT_MFA_FAILURES} wrong authenticator codes after the correct password: someone else probably knows the password. Locked for ${LOCK_MINUTES} minutes.`, target: { type: 'user', id: a.userId, label: a.email } });
       await audit.record({ ...auditBase(req), action: 'auth.mfa_challenge', result: 'failure', reason: replay ? 'TOTP code reuse' : accountLocked ? 'Too many MFA failures for this account; account locked' : exhausted ? `Invalid TOTP code; ${MAX_MFA_FAILURES} failures, sign-in cancelled` : 'Invalid TOTP code', target: { type: 'user', id: a.userId, label: a.email } });
       if (accountLocked) throw new AppError('UNAUTHENTICATED', 'Too many incorrect codes. Your account is temporarily locked; contact IT if this was not you.');
       if (exhausted) throw new AppError('UNAUTHENTICATED', 'Too many incorrect codes. Please sign in again.');

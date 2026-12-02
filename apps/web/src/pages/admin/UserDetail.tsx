@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Link2, LogOut, Pencil, Smartphone, Trash2, UserCheck, UserX } from 'lucide-react';
+import { Link2, LogOut, Mail, Pencil, Smartphone, Trash2, UserCheck, UserX } from 'lucide-react';
 import { http, isApiError } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { useApiQuery, useDocumentTitle } from '../../lib/hooks';
@@ -9,6 +9,7 @@ import { formatDateTime, timeAgo } from '../../lib/format';
 import type { GroupRow, UserDetail } from '../../lib/types';
 import { Badge, Button, Card, CardBody, CardHeader, Checkbox, CodeBlock, ConfirmDialog, EmptyState, Field, Input, Modal, Select, Skeleton, useToast } from '../../components/ui';
 import { Avatar, ErrorBanner, KeyValue, OutcomeBadge, PageHeader, PostureBadge } from '../../components/common';
+import { InviteResult, type InviteResponse } from '../../components/InviteResult';
 import { STATUS_TONE } from './Users';
 
 export default function UserDetailPage() {
@@ -28,6 +29,7 @@ export default function UserDetailPage() {
   const [name, setName] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [setupLink, setSetupLink] = useState<string | null>(null);
+  const [invite, setInvite] = useState<InviteResponse | null>(null);
   useEffect(() => { if (u) setRoles(u.roles.filter((r) => r !== 'user')); }, [u]);
 
   const canWrite = can('users:write');
@@ -54,6 +56,9 @@ export default function UserDetailPage() {
           {u.status === 'disabled'
             ? <Button variant="secondary" loading={busy === 'enable'} onClick={() => run('enable', () => http.patch(`/api/users/${id}`, { status: 'active' }), 'User enabled').catch(() => {})} icon={<UserCheck className="h-4 w-4" aria-hidden />}>Enable</Button>
             : u.status === 'active' && !isSelf && <Button variant="secondary" onClick={() => setConfirm('disable')} icon={<UserX className="h-4 w-4" aria-hidden />}>Disable</Button>}
+          {u.status === 'invited' && <Button variant="secondary" loading={busy === 'invite'}
+            onClick={() => { setBusy('invite'); http.post<InviteResponse>(`/api/users/${id}/resend-invite`).then(setInvite).catch((e) => toast.error(e)).finally(() => setBusy(null)); }}
+            icon={<Mail className="h-4 w-4" aria-hidden />}>Invite again</Button>}
           {!u.mfa_enrolled && !isSelf && u.status === 'active' && !u.idp_id && <Button variant="secondary" loading={busy === 'setup-link'}
             onClick={() => { setBusy('setup-link'); http.post<{ setupUrl: string }>(`/api/users/${id}/mfa-setup-link`).then((r) => setSetupLink(r.setupUrl)).catch((e) => toast.error(e)).finally(() => setBusy(null)); }}
             icon={<Link2 className="h-4 w-4" aria-hidden />}>MFA setup link</Button>}
@@ -199,6 +204,10 @@ export default function UserDetailPage() {
       <ConfirmDialog open={confirm === 'reset-mfa'} onClose={() => setConfirm(null)} title="Reset authenticator app?" confirmLabel="Reset authenticator"
         description="Use this when the user lost their phone. Their authenticator app is removed and they are signed out everywhere; they can set up a new one with the one-time link you get next. Verify the request through a trusted channel first."
         onConfirm={() => run('reset-mfa', async () => { const r = await http.post<{ setupUrl?: string }>(`/api/users/${id}/reset-mfa`); if (r.setupUrl) setSetupLink(r.setupUrl); }, 'Authenticator reset')} />
+      <Modal open={!!invite} onClose={() => setInvite(null)} size="lg" title="New invitation" description="The previous invitation link no longer works."
+        footer={<Button onClick={() => setInvite(null)}>Done</Button>}>
+        {invite && <InviteResult email={u.email} result={invite} />}
+      </Modal>
       <Modal open={!!setupLink} onClose={() => setSetupLink(null)} size="md" title="One-time MFA setup link"
         description={`Give this link to ${u.display_name} through a channel you trust (in person, a call you placed, your ticketing system). It works once, only for this user after they sign in, and expires in 24 hours.`}
         footer={<Button onClick={() => setSetupLink(null)}>Done</Button>}>

@@ -46,6 +46,7 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_GEO_HEADER` |  | (unset) | Name of a client-country header (e.g. `cf-ipcountry`). Only set it if your edge **sets and overwrites** that header on every request; otherwise clients can spoof their location. |
 | `DNB_CLIENT_CERT_HEADER` |  | (unset) | Header in which your ingress forwards the verified device client certificate (URL-encoded PEM, e.g. `ssl-client-cert`). Set it only if the ingress overwrites that header. It turns on mTLS binding for device agents. |
 | `DNB_INTERNAL_URL` | multi-replica | (unset) | How other replicas reach this one, e.g. `http://$(POD_IP):8080`. Setting it enables multi-replica mode. Never expose `/internal/` publicly. |
+| `DNB_SMTP_ALLOWED_HOSTS` |  | — | Mail relays on internal addresses that organizations may enter under Settings → Email, comma-separated: `host` (ports 25, 465, 587, 2525) or `host:port`. Only these may be used without encryption. Public mail servers need no entry |
 | `DNB_AUDIT_ANCHOR_MINUTES` |  | 60 | Hash-chain anchor interval |
 | `DNB_REVERIFY_SECONDS` |  | 30 | How long a continuous-verification decision is reused per app session and action |
 | `DNB_BOOTSTRAP_ADMIN_EMAIL` | first run | | Creates the tenant and prints a one-time super-admin invite link |

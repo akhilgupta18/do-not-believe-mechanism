@@ -76,7 +76,8 @@
 | DELETE | `/api/users/:id/passkeys/:pid` | `users:write` | Revoke a user's passkey |
 | GET | `/api/users` | `users:read` | List users |
 | GET | `/api/users/:id` | `users:read` | User detail with groups, roles, devices and sessions |
-| POST | `/api/users/invite` | `users:write` | Invite a user (returns a one-time invitation link) |
+| POST | `/api/users/invite` | `users:write` | Invite a user (emailed if a mail server is set up; also returns the one-time link) |
+| POST | `/api/users/:id/resend-invite` | `users:write` | New invitation link for someone who has not accepted yet (the previous link stops working) |
 | PATCH | `/api/users/:id` | `users:write` | Update a user (name, status) |
 | PUT | `/api/users/:id/roles` | `users:write` | Replace a user's roles |
 | POST | `/api/users/:id/revoke-sessions` | `users:write` | Sign the user out everywhere and end app sessions |
@@ -262,6 +263,12 @@
 | DELETE | `/api/settings/domains/:domain` | `settings:write` | Remove an email domain |
 | GET | `/api/settings/encryption` | `settings:read` | This organization's data encryption key (version, age, provider) |
 | POST | `/api/settings/encryption/rotate` | `settings:write` | Rotate this organization's data key and re-encrypt its secrets |
+| GET | `/api/settings/email` | `settings:read` | Outgoing mail server of this organization (never the password) |
+| PUT | `/api/settings/email` | `settings:write` | Set the outgoing mail server (invitations and alerts) |
+| DELETE | `/api/settings/email` | `settings:write` | Remove the mail server: no more invitation emails or alerts |
+| POST | `/api/settings/email/test` | `settings:write` | Send a test email to yourself |
+| GET | `/api/settings/alerts` | `settings:read` | Security alerts by email: what is sent and to whom |
+| PUT | `/api/settings/alerts` | `settings:write` | Choose which alerts are emailed and to whom |
 | GET | `/api/settings` | `settings:read` | Tenant settings (guardrails, posture profile, sign-in) |
 | PATCH | `/api/settings` | `settings:write` | Update tenant settings (super admin) |
 

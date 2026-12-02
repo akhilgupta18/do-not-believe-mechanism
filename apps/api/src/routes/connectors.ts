@@ -182,7 +182,7 @@ export default async function connectorRoutes(app: FastifyInstance) {
     await db.query(`UPDATE connectors SET status = $2, last_heartbeat_at = now(), version = COALESCE($3, version), hostname = COALESCE($4, hostname), metrics = $5, public_ip = $6, updated_at = now() WHERE id = $1`,
       [c.id, status, body.version ?? null, body.hostname ?? null, JSON.stringify(body.metrics ?? {}), req.clientIp]);
     if (c.status !== status) {
-      await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: status === 'healthy' ? 'connector.healthy' : 'connector.degraded', result: status === 'healthy' ? 'success' : 'failure', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id, reason: `Status ${c.status} → ${status}` });
+      await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: status === 'healthy' ? 'connector.healthy' : 'connector.degraded', result: status === 'healthy' ? 'success' : 'failure', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id, reason: `Status ${c.status} → ${status}`, details: { from: c.status } });
     }
     const apps = await db.query(`SELECT id, internal_host AS host, internal_port AS port, protocol FROM applications WHERE connector_group_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`, [c.connector_group_id]);
     return { ok: true, heartbeatIntervalSeconds: HEARTBEAT_SECONDS, apps };

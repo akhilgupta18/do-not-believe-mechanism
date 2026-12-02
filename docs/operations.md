@@ -46,6 +46,7 @@ This auto-instruments HTTP, Fastify and pg.
 | `dnb_http_errors_total` | counter | route | 5xx responses |
 | `dnb_audit_events_total` | counter | action, result | Audit throughput |
 | `dnb_audit_sink_deliveries_total` | counter | result | Audit batches delivered to SIEM destinations |
+| `dnb_emails_total` | counter | kind, result | Emails handed to the mail server (test, invite, alert) |
 | `dnb_database_up` | gauge | | 1 if this replica reached PostgreSQL at the last scrape (3 s timeout) |
 | `dnb_break_glass_sign_ins_total` | counter | result | Emergency (break-glass) sign-in attempts |
 | `dnb_emergency_mode_apps` | gauge | | Apps currently in emergency mode |
@@ -104,13 +105,25 @@ Users → user → **Revoke sessions** (ends portal and app sessions immediately
 ### Audit integrity alarm
 Audit log → **Verify integrity**. If `ok=false`, the response names the first broken event. Preserve the database snapshot, compare it with the exported NDJSON or SIEM copy, and treat it as a security incident.
 
+## Email and alerts
+Each organization sends through its own mail server. Without one, nothing is emailed and the console shows invitation links to copy.
+
+- **Set up:** Settings → Email, as a super admin: server, encryption, username and password, and a sender address the server may send from. **Send test email** goes to you.
+- **Use an app password or a send-only account, never a person's own mailbox password.** DNB has to present the password to the mail server, so it is stored encrypted (AES-256-GCM with the organization's key), not hashed: someone with both the database and the master key could read it. Either can be revoked without affecting anyone's own sign-in. Prefer a send-only account: with some providers an app password can also read the mailbox.
+- **Not supported:** Microsoft 365 and Google accounts that only allow OAuth sign-in. Use an SMTP relay, an app password or a mail service such as Amazon SES.
+- **Rules:** the certificate is always verified (internal CA: `NODE_EXTRA_CA_CERTS`). Ports 25, 465, 587 and 2525. A server on an internal address must first be allowed by the operator with `DNB_SMTP_ALLOWED_HOSTS` (single server: `SMTP_ALLOWED_HOSTS` in `.env`; Helm: `smtpAllowedHosts`); only such a relay may be used without encryption, and never with a password. Changing the server or username needs the password again.
+- **Invitations** are emailed when you invite someone. The link is also shown once, in case the email does not arrive. **Invite again** on the user's page sends a new link; the old one stops working.
+- **Alerts** start as soon as email is set up: emergency accounts and emergency mode, locked accounts (`user.locked`), connectors going offline and coming back, and failed, overdue or recovered backups (where backups are monitored). They go to all active super admins and security admins; add other addresses or turn kinds off under Settings → Alerts.
+- **Delivery:** alerts follow the audit log. The first is sent within about 10 seconds; what follows within two minutes arrives together in one email (15 minutes after an email about lockouts alone, because anyone can cause those). Emergency events never wait. If the mail server is down they wait and are retried (up to every 15 minutes), recorded once as `alerts.delivery_failing`. Settings shows the last error, and `dnb_emails_total{result="failure"}` counts failures.
+- **Do not rely on email alone:** if DNB itself is down it cannot send anything. Use the Prometheus alerts for that, and stream the audit log to a SIEM.
+
 ## Break-glass access
 Sealed emergency admin accounts for when single sign-on is down (identity provider outage, broken SSO configuration, expired IdP certificate). They work even when password sign-in is turned off.
 
 - **Set up (do it now, not during an outage):** Settings → Emergency access → **New emergency account**, as a super admin who signed in with MFA in the last 30 minutes. Up to two accounts. The organization, account ID (`bg-…`), a generated password and an authenticator secret (QR code) are shown **once**. Print or write them down, add the authenticator to a dedicated phone or hardware token kept with the envelope (or keep the secret with the password), seal the envelope, and store the two accounts in different places (e.g. the office safe and a director's home safe).
 - **Use:** on the sign-in page, **Emergency sign-in** (`/login/emergency`). The session is a full super-admin session for 60 minutes; sign in again if the outage lasts longer.
 - **What happens on every use:** a critical audit event `auth.break_glass` (also streamed to your SIEM), a critical risk signal, the `dnb_break_glass_sign_ins_total` metric and the `DNBBreakGlassUsed` alert, and a red banner on every admin's console with **End it now**. Failed attempts are audited too, and five in a row lock the account for 15 minutes and raise a high risk signal (`DNBBreakGlassAttempts` fires after three).
-- **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys.
+- **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys, the mail server or the alerts.
 - **After an emergency:** sign in normally and **Reseal** the account (new credentials; the opened envelope stops working). Until then, admins see "needs new credentials". Review the audit log for what the emergency session did.
 - **Test every 90 days:** sign in with each account, check the alert reached you, then reseal it.
 

@@ -19,7 +19,7 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 | Ingress / load balancer (Kubernetes) | ingress-nginx, AWS ALB | Must support long-lived WebSockets, overwrite `X-Forwarded-For`, pass `Proxy-Authorization` (AI agents), and forward the client certificate when device mTLS is enabled. The single server uses the bundled Caddy. |
 | Monitoring | Their Prometheus/Grafana or Datadog; their paging | `/metrics`, alert rules and runbooks are provided ([operations.md](operations.md)). |
 | Backups | Database backups / PITR; WORM storage (e.g. S3 Object Lock) for audit archives | Never store the encryption key with the backups. Run `npm run dr-drill` quarterly. |
-| Email | Their SMTP relay or provider (SES, SendGrid, Microsoft 365) | ❌ The platform sends **no email** today (see §3). |
+| Email | Their SMTP server or provider (SES, SendGrid, Microsoft 365 with SMTP sign-in) | ✅ Invitations and security alerts (Settings → Email). Optional. |
 
 ## 2. What the customer integrates
 
@@ -47,7 +47,7 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 ## 4. Gaps to close before a real customer
 
 1. **MDM and EDR adapters (Intune, Jamf, CrowdStrike).** The biggest practical gap: without them, "managed" and "compliant" have to be set by an admin by hand. Buildable now, given sandbox or trial tenants for each vendor.
-2. **Email and notifications.** Invites, device-agent enrollment commands and security alerts are shown in the console, not emailed. With SSO plus SCIM most users never need an invite, but admins need alert and lockout emails, and optionally Slack or Teams. Self-hosted, this sends through the customer's own SMTP relay.
+2. **Email and notifications.** Invitations and alerts (emergency access, lockouts, connectors, backups) are emailed through the customer's own SMTP server. Still to do: Slack and Teams, and OAuth sign-in for mail accounts that no longer allow SMTP passwords.
 3. **Signed native device agent.** Rolling out to 1,000 laptops through an MDM realistically needs signed builds: an Apple Developer ID with notarization (macOS), a code-signing certificate (Windows). Production keys should live in the TPM / Secure Enclave.
 4. **Procurement evidence.** An external penetration test report and a security whitepaper (how the software protects data, what it stores, where). Self-hosted, customers assess the *software*; SOC 2 / ISO 27001 cover a vendor's own operations, so they become necessary only when we host (§6).
 5. **Cloud KMS adapters.** AWS KMS (planned in TASKS.md, tested with LocalStack, then a real account) and GCP KMS (§8) `KeyProvider` implementations.

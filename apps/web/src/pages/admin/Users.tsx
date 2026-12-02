@@ -7,8 +7,9 @@ import { useApiQuery, useDebounced, useDocumentTitle } from '../../lib/hooks';
 import { ROLE_DESCRIPTION, ROLE_LABEL } from '../../lib/labels';
 import { timeAgo } from '../../lib/format';
 import type { GroupRow, UserRow } from '../../lib/types';
-import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, Select, SecretField, SkeletonRows, Table, TBody, TD, TH, THead, TR, useToast } from '../../components/ui';
-import { Avatar, ErrorBanner, FieldGroup, Notice, PageHeader, SearchInput } from '../../components/common';
+import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, Select, SkeletonRows, Table, TBody, TD, TH, THead, TR, useToast } from '../../components/ui';
+import { Avatar, ErrorBanner, FieldGroup, PageHeader, SearchInput } from '../../components/common';
+import { InviteResult, type InviteResponse } from '../../components/InviteResult';
 import { MultiSelect } from '../../components/MultiSelect';
 
 export const STATUS_TONE = { active: 'success', invited: 'info', disabled: 'danger' } as const;
@@ -25,7 +26,7 @@ function InviteModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ inviteUrl: string; expiresInDays: number; note: string } | null>(null);
+  const [result, setResult] = useState<InviteResponse | null>(null);
   const isSuper = session?.user?.roles.includes('super_admin');
 
   const reset = () => { setEmail(''); setName(''); setGroupIds([]); setRoles([]); setErrors({}); setError(null); setResult(null); };
@@ -40,9 +41,9 @@ function InviteModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
     if (Object.keys(errs).length) return;
     setBusy(true);
     try {
-      const r = await http.post<{ inviteUrl: string; expiresInDays: number; note: string }>('/api/users/invite', { email: email.trim(), displayName: name.trim(), groupIds, roles: ['user', ...roles] });
+      const r = await http.post<InviteResponse>('/api/users/invite', { email: email.trim(), displayName: name.trim(), groupIds, roles: ['user', ...roles] });
       setResult(r);
-      toast.success('Invitation created');
+      toast.success(r.emailed ? 'Invitation sent' : 'Invitation created');
     } catch (err) { setError(err); if (isApiError(err)) setErrors(err.fields); } finally { setBusy(false); }
   };
 
@@ -51,11 +52,7 @@ function InviteModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
       description={result ? undefined : 'They\'ll get a one-time link to set their password. Put them in groups now so policies apply from day one.'}
       footer={result ? <Button onClick={close}>Done</Button> : <><Button variant="secondary" onClick={close}>Cancel</Button><Button type="submit" form="invite-form" loading={busy} icon={<UserPlus className="h-4 w-4" aria-hidden />}>Create invitation</Button></>}>
       {result ? (
-        <div className="space-y-4">
-          <Notice tone="success" title={`Send this link to ${email}`}>{result.note} It expires in {result.expiresInDays} days.</Notice>
-          <SecretField value={result.inviteUrl} label="Invitation link" />
-          <p className="text-xs text-slate-500">For security, the link is shown only once and is not emailed automatically.</p>
-        </div>
+        <InviteResult email={email.trim()} result={result} />
       ) : (
         <form id="invite-form" onSubmit={submit} className="space-y-4" noValidate>
           {error ? <ErrorBanner error={error} /> : null}

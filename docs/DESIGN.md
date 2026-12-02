@@ -627,6 +627,11 @@ Open **risk signals** add to a user's risk score (low 10, medium 25, high 50, cr
 
 # Part III — Security, data and operations
 
+### 14.5 Email and alerts
+- **Mail server per organization** (`email_settings`, Settings → Email): SMTP with a verified certificate, the password envelope-encrypted and tied to the server and username it was entered for. Public addresses and mail ports only, checked on the address actually connected to; internal relays need the operator's allowlist (`DNB_SMTP_ALLOWED_HOSTS`).
+- **Invitations** are sent while the admin waits, with the link on screen as a fallback.
+- **Alerts** (`alert_channels`, Settings → Alerts) read the audit log from a cursor, like a SIEM destination: emergency access, lockouts (`user.locked`), connectors, and backups (a change of the installation's backup state becomes one audit event per organization). Events during a pause are sent together: 2 minutes, or 15 after lockouts alone, since anyone can cause those. Emergency events never wait. Failures back off and are retried; a lease keeps replicas from sending twice.
+
 ## 15. Security architecture
 
 ### 15.1 Controls at a glance
@@ -658,7 +663,7 @@ KEK provider (env key, or HashiCorp Vault Transit; AWS/GCP KMS via the KeyProvid
         └── AES-256-GCM secrets:  v2.<dataKeyId>.<iv>.<tag>.<ciphertext>,  AAD = "<dataKeyId>|<purpose>"
 ```
 
-- **Encrypted fields**: MFA seeds, IdP client secrets, device-CA private keys, SIEM auth headers and signing secrets, integration webhook secrets, app signing secrets. The system key protects the OIDC state cookie and derives the replica-to-replica HMAC key.
+- **Encrypted fields**: MFA seeds, IdP client secrets, device-CA private keys, SIEM auth headers and signing secrets, the mail server password, integration webhook secrets, app signing secrets. The system key protects the OIDC state cookie and derives the replica-to-replica HMAC key.
 - **Binding**: a ciphertext can't be moved to another field (AAD) or opened in another tenant (key ownership check).
 - **Performance**: unwrapped keys cached 10 minutes; KMS calls stay off the hot path.
 - **Rotation**: KEK rotation re-wraps data keys only; tenant key rotation (operator or the tenant's super admin) creates a new version and re-encrypts that tenant's secrets. The old key is retired, and a leased sweep re-encrypts stragglers and destroys it once unreferenced after a 10-minute grace period (safe with many replicas).
@@ -678,7 +683,7 @@ Main tables (PostgreSQL; all customer tables carry `tenant_id` and are under for
 | Apps & access | `applications`, `connector_groups`, `connectors`, `policies`, `policy_bindings`, `access_sessions` (launch codes, nonce, app/tunnel token hashes) |
 | Agents | `agents`, `agent_credentials`, `agent_tokens`, `agent_delegations` |
 | Audit & risk | `audit_events` (monthly partitions), `audit_checkpoints`, `audit_sinks`, `risk_signals` |
-| Platform | `data_keys`, `replicas`, `connector_presence`, `job_leases`, `rate_counters`, `schema_migrations` |
+| Platform | `data_keys`, `replicas`, `connector_presence`, `job_leases`, `rate_counters`, `email_settings`, `alert_channels`, `instance_state`, `backup_runs`, `schema_migrations` |
 
 Conventions: ids are prefixed random 128-bit (`usr_…`, `app_…`); every secret or token is stored hashed (SHA-256) or envelope-encrypted, never in clear; soft deletes (`deleted_at`) where history matters; forward-only migrations.
 

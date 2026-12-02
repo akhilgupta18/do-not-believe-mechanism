@@ -5,6 +5,7 @@ import { ROLE_PERMISSIONS, type RoleKey } from '@dnb/shared';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { inviteUrl } from '../config.ts';
+import { inviteMessage, sendEmail } from '../services/email.ts';
 import { auditBase, patchSchema, requirePerm, route, likeParam, safeName, safeText, isReservedEmail } from '../lib/http.ts';
 
 const ROLE_KEYS = Object.keys(ROLE_PERMISSIONS) as [RoleKey, ...RoleKey[]];
@@ -29,6 +30,20 @@ export default async function directoryRoutes(app: FastifyInstance) {
     await audit.record({ ...auditBase(req), action: 'user.mfa_setup_link_issued', result: 'success', target: { type: 'user', id: userId, label: email } });
     // The token travels in the URL fragment: browsers never send it to servers, proxies or logs.
     return { setupUrl: `${config.webOrigin}/portal/security#mfa-setup=${token}`, setupExpiresInHours: 24 };
+  };
+
+  const INVITE_DAYS = 7;
+  /** Email the invitation if the organization has a mail server. The link is always returned too: email can fail or land in spam. */
+  const deliverInvite = async (req: Parameters<typeof auditBase>[0], a: { tenantId: string; email: string }, id: string, email: string, token: string, wanted: boolean) => {
+    const url = inviteUrl(config, token);
+    const link = { id, inviteUrl: url, expiresInDays: INVITE_DAYS };
+    const org = await db.one<{ name: string }>(`SELECT name FROM tenants WHERE id = $1`, [a.tenantId]);
+    const r = wanted ? await sendEmail(app.deps, a.tenantId, 'invite', inviteMessage({ to: email, organization: org?.name ?? '', inviter: a.email, url, days: INVITE_DAYS })) : null;
+    if (!r) return { ...link, emailed: false, note: 'This link is shown once. Send it to the user over a trusted channel.' };
+    await audit.record({ ...auditBase(req), action: 'user.invite_emailed', result: r.ok ? 'success' : 'failure', reason: r.ok ? undefined : r.error, target: { type: 'user', id, label: email } });
+    return r.ok
+      ? { ...link, emailed: true, note: 'The invitation was emailed. If it does not arrive, send this link over a trusted channel. It is shown once.' }
+      : { ...link, emailed: false, emailError: r.error, note: 'The invitation could not be emailed. Send this link over a trusted channel. It is shown once.' };
   };
 
   // ---- Users ------------------------------------------------------------------------------------
@@ -68,8 +83,8 @@ export default async function directoryRoutes(app: FastifyInstance) {
   });
 
   route(app, {
-    method: 'POST', url: '/api/users/invite', summary: 'Invite a user (returns a one-time invitation link)', tag: 'Users', permission: 'users:write',
-    body: z.object({ email: z.string().email().max(254), displayName: safeName(120), groupIds: z.array(z.string().max(64)).max(50).default([]), roles: z.array(z.enum(ROLE_KEYS)).max(5).default(['user']) }),
+    method: 'POST', url: '/api/users/invite', summary: 'Invite a user (emailed if a mail server is set up; also returns the one-time link)', tag: 'Users', permission: 'users:write',
+    body: z.object({ email: z.string().email().max(254), displayName: safeName(120), groupIds: z.array(z.string().max(64)).max(50).default([]), roles: z.array(z.enum(ROLE_KEYS)).max(5).default(['user']), sendEmail: z.boolean().default(true) }),
   }, async (req, reply, { body }) => {
     const a = requirePerm(req, 'users:write');
     if (body.roles.includes('super_admin') && !a.roles.includes('super_admin')) throw new AppError('FORBIDDEN', 'Only super admins can grant the super admin role.');
@@ -90,7 +105,24 @@ export default async function directoryRoutes(app: FastifyInstance) {
       await audit.record({ ...auditBase(req), action: 'user.invited', result: 'success', target: { type: 'user', id, label: body.email }, details: { roles: body.roles, groupIds: body.groupIds } }, t);
     });
     reply.status(201);
-    return { id, inviteUrl: inviteUrl(config, token), expiresInDays: 7, note: 'This link is shown once. Send it to the user over a trusted channel.' };
+    return deliverInvite(req, a, id, body.email.toLowerCase(), token, body.sendEmail);
+  });
+
+  route(app, {
+    method: 'POST', url: '/api/users/:id/resend-invite', summary: 'New invitation link for someone who has not accepted yet (the previous link stops working)', tag: 'Users', permission: 'users:write',
+    rateLimit: { max: 20, timeWindow: '1 minute' }, body: z.object({ sendEmail: z.boolean().default(true) }).prefault({}),
+  }, async (req, _r, { body }) => {
+    const a = requirePerm(req, 'users:write');
+    await assertCanManage(db, a, req.params.id!);
+    const token = newToken('inv');
+    const u = await db.one<{ id: string; email: string }>(`UPDATE users SET invite_token_hash = $3, invite_expires_at = now() + make_interval(days => $4), updated_at = now()
+        WHERE tenant_id = $1 AND id = $2 AND status = 'invited' AND deleted_at IS NULL AND kind = 'person' RETURNING id, email`, [a.tenantId, req.params.id, sha256(token), INVITE_DAYS]);
+    if (!u) {
+      if (await db.one(`SELECT 1 FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person'`, [a.tenantId, req.params.id])) throw new AppError('CONFLICT', 'This user has already accepted the invitation.');
+      throw notFound('User');
+    }
+    await audit.record({ ...auditBase(req), action: 'user.invite_renewed', result: 'success', target: { type: 'user', id: u.id, label: u.email } });
+    return deliverInvite(req, a, u.id, u.email, token, body.sendEmail);
   });
 
   route(app, {

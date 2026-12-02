@@ -35,7 +35,7 @@ Troubleshooting:
 - Groups missing → many IdPs need a "groups claim" setting on the app registration.
 
 ## 3. Users
-**Invite** creates a one-time link (valid 7 days) that you send over a trusted channel. Put users into **groups** that match teams; policies are written against groups. Roles are least privilege by default: everyone is a `user`. Grant `app_owner`, `auditor` or `security_admin` only where needed.
+**Invite** emails a one-time link (valid 7 days) if a mail server is set up (Settings → Email); otherwise it shows the link, and you send it over a trusted channel. Put users into **groups** that match teams; policies are written against groups. Roles are least privilege by default: everyone is a `user`. Grant `app_owner`, `auditor` or `security_admin` only where needed.
 
 ## 4. Connector
 Create a **connector group** for each network location, click **Deploy connector**, and copy the Docker, Kubernetes or Helm command. The page waits live for the connector to check in.

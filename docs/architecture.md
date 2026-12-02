@@ -132,7 +132,7 @@ Connectors and users can land on different replicas:
 - Each replica heartbeats into `replicas` (its `DNB_INTERNAL_URL`) and records attached connectors in `connector_presence`: the long-poll channel on every poll, the stream channel on attach and every 20 s.
 - If a request needs a connector that isn't attached locally, the replica forwards it to the owning replica: web jobs via `POST /internal/v1/dispatch`, TCP streams via a WebSocket relay on `/internal/v1/stream`.
 - Internal calls carry an HMAC over timestamp, method, path and body hash, with a key derived from `DNB_ENCRYPTION_KEY` and a 60 s window. They act only on the receiver's local connectors, so forwarding cannot loop, and they are blocked at the ingress.
-- Periodic jobs use leases: the audit anchor is a cluster-wide lease, and each SIEM destination has a per-claim delivery lease, so nothing runs twice.
+- Periodic jobs use leases: the audit anchor is a cluster-wide lease, and each SIEM destination and each alert channel has a per-claim delivery lease, so nothing runs twice.
 - Connector health, sessions and policy state already live in Postgres.
 
 ### 4.3 Connector lifecycle
@@ -260,7 +260,7 @@ Agents (AI agents and service accounts) are their own principal type, scoped to 
   - Providers: `local` (`DNB_ENCRYPTION_KEY`, plus `DNB_ENCRYPTION_KEYS_PREVIOUS` during rotation) and `vault-transit` (HashiCorp Vault: the KEK never leaves Vault).
   - AWS or GCP KMS plug in through the `KeyProvider` interface in `services/keys.ts`.
 - **Ciphertext v2** is `v2.<dataKeyId>.<iv>.<tag>.<ct>` (AES-256-GCM). The authenticated data is `<dataKeyId>|<purpose>`, so a value can't be moved to another field. A value can only be opened in the tenant that owns its key. Legacy v1 values still decrypt and are upgraded automatically at start-up (`migrateLegacy`).
-- **Encrypted fields:** MFA seeds, IdP client secrets, the device-CA private key, SIEM auth headers and signing secrets, integration webhook secrets, app signing secrets.
+- **Encrypted fields:** MFA seeds, IdP client secrets, the device-CA private key, SIEM auth headers and signing secrets, the mail server password, integration webhook secrets, app signing secrets.
 - **Caching.** Unwrapped data keys are cached for 10 minutes, so the KMS is off the hot path.
 - **Operations** (`npm run keys -- status | migrate-legacy | rotate-kek | rotate-tenant <id>`, and the operator API `/platform/v1/keys…`):
   - KEK rotation re-wraps data keys only.

@@ -21,6 +21,9 @@ ingress:
 deviceMtls: { enabled: false, caSecret: dnb-device-cas }
 # Restrict who can reach the API pods (recommended; set the namespaces of your ingress controller and monitoring).
 networkPolicy: { enabled: true, ingressNamespace: ingress-nginx, monitoringNamespace: monitoring }
+# Mail relays on internal addresses that Settings -> Email may use: "host" or "host:port". Public mail servers need nothing here.
+smtpAllowedHosts: []
+
 # Encrypted daily backups to an S3-compatible bucket (CronJob). With managed PostgreSQL, also turn on its
 # point-in-time recovery: that is the primary recovery path; these are portable, provider-independent copies.
 backup:

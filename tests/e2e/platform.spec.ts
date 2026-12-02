@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { FakeSmtp } from '../helpers/smtp.ts';
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
@@ -466,4 +467,47 @@ test('emergency mode: mark an app eligible, turn it on during an outage (everyon
   await expect(admin.getByText('An app is in emergency mode')).toHaveCount(0);
   await admin.getByRole('switch', { name: /Eligible for emergency mode/ }).click();
   await expect(admin.getByRole('switch', { name: /Eligible for emergency mode/ })).not.toBeChecked();
+});
+
+test('email: set up the mail server, invite someone by email, and get an alert about a locked account', async ({ browser }) => {
+  const smtp = await new FakeSmtp().start(undefined, 2599);
+  try {
+    const page = await as(browser, 'admin');
+    await page.goto('/admin/settings');
+    const card = page.locator('#email');
+    await card.getByLabel('Encryption').selectOption('none');
+    await card.getByLabel(/^Server/).fill('localhost'); await card.getByLabel(/^Port/).fill('2599');
+    await card.getByLabel(/^Sender address/).fill('it@corp.test'); await card.getByLabel(/^Sender name/).fill('Corp IT');
+    await card.getByRole('button', { name: 'Save mail server' }).click();
+    await card.getByRole('button', { name: 'Send test email' }).click();
+    await expect(card.getByText('Test email sent')).toBeVisible();
+    await expect(card.getByText('Working')).toBeVisible();
+    expect(smtp.mails.map((m) => m.to)).toEqual([['admin@demo.dnb.local']]);
+    await expect(page.locator('#alerts').getByText('admin@demo.dnb.local')).toBeVisible();
+    await card.scrollIntoViewIfNeeded(); await shot(page, '15-email-settings');
+
+    await page.goto('/admin/users');
+    await page.getByRole('button', { name: 'Invite user' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/^Email/).fill('erin@corp.test'); await dialog.getByLabel(/^Name/).fill('Erin Example');
+    await dialog.getByRole('button', { name: 'Create invitation' }).click();
+    await expect(dialog.getByText('Invitation emailed to erin@corp.test')).toBeVisible();
+    const link = /https?:\S+accept-invite#token=\S+/.exec(smtp.mails[1]!.text)![0];
+    const erin = await (await browser.newContext()).newPage();
+    await erin.goto(link);
+    await erin.locator('input[type=password]').first().waitFor();
+    for (const p of await erin.locator('input[type=password]').all()) await p.fill('Four-quiet-Lamps-27');
+    await erin.locator('button[type=submit]').click();
+    await erin.waitForURL(/\/portal/);
+
+    const api = (await browser.newContext()).request;
+    await api.get('/api/auth/session');
+    for (let i = 0; i < 5; i++) await api.post('/api/auth/login', { data: { email: 'erin@corp.test', password: 'wrong' } });
+    await expect.poll(() => smtp.mails.find((m) => m.subject.includes('Account locked'))?.text ?? '', { timeout: 30_000 }).toContain('erin@corp.test');
+
+    await page.goto('/admin/settings');
+    await page.locator('#email').getByRole('button', { name: 'Remove' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove mail server' }).click();
+    await expect(page.locator('#alerts').getByText('Set up email first')).toBeVisible();
+  } finally { await smtp.stop(); }
 });

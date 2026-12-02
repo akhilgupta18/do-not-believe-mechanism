@@ -10,6 +10,7 @@ import { Badge, Button, Card, CardBody, CardHeader, Checkbox, Field, Input, Moda
 import { ErrorBanner, Notice, PageHeader } from '../../components/common';
 import { EncryptionCard } from '../../components/EncryptionCard';
 import { DomainsCard } from '../../components/DomainsCard';
+import { AlertsCard, EmailCard } from '../../components/EmailCard';
 import { EmergencyAccessCard } from '../../components/EmergencyAccessCard';
 
 const OSES: { key: keyof PostureProfile['minOsVersions']; label: string }[] = [
@@ -173,6 +174,10 @@ export default function SettingsPage() {
           <p className="text-xs text-slate-500">Session lifetime: {q.data.session.ttlMinutes} min · idle timeout: {q.data.session.idleMinutes} min · app session: {q.data.session.accessSessionMinutes} min (configured by environment).</p>
         </CardBody>
       </Card>
+
+      <EmailCard />
+
+      <AlertsCard />
 
       <EmergencyAccessCard />
 

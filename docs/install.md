@@ -232,13 +232,14 @@ The console's **Onboarding** page tracks these steps.
 2. **Connect your identity provider** (Okta, Entra ID, Google, any OIDC or SAML 2.0): Admin → Identity providers → *Add*. The wizard shows the redirect URI or ACS URL to register at your IdP and runs a test login before you can enable it. Then, optionally:
    - provision users and groups with SCIM (Identity providers → Provisioning);
    - verify your email domain (Settings → Email domains) so people only need their work email to sign in.
-3. **Deploy a connector** in the network where your internal apps live. See [Connectors on a Docker host](#connectors-on-a-docker-host) or [On Kubernetes](#connectors-on-kubernetes).
-4. **Publish your first application:** Admin → Applications → *Register*. Enter the internal hostname and port as the connector sees them, pick the connector group, and run **Test connectivity**. It works immediately after saving.
+3. **Set up email** (Settings → Email): your own mail server, then **Send test email**. Invitations are then emailed, and administrators get alerts about emergency access, locked accounts, connectors and backups (Settings → Alerts). You can skip this: invitation links can be copied by hand. See [Email and alerts](operations.md#email-and-alerts).
+4. **Deploy a connector** in the network where your internal apps live. See [Connectors on a Docker host](#connectors-on-a-docker-host) or [On Kubernetes](#connectors-on-kubernetes).
+5. **Publish your first application:** Admin → Applications → *Register*. Enter the internal hostname and port as the connector sees them, pick the connector group, and run **Test connectivity**. It works immediately after saving.
    - If the app uses HTTPS with a certificate from an internal CA, give the control plane that CA: set `NODE_EXTRA_CA_CERTS=/path/ca.pem` on the API and mount the file.
-5. **Create a policy:** Admin → Policies → *New*. Start from a template such as *"Allow Engineering to access Wiki with MFA from registered devices"*, simulate it for one user, preview its impact, then save. Access is denied by default until a policy allows it.
-6. **Devices.** Apps of medium sensitivity (the default) or higher only open from a registered device, whatever the policy says. Users run the device agent from Portal → My device. The default posture profile requires *managed* devices, so freshly enrolled devices stay `blocked` until an admin marks them managed or an MDM integration attests them. Relax this in Settings → Device posture while piloting.
-7. **Test as a user.** Invite a colleague (Admin → Users → *Invite*, or sign in through your IdP), open the **portal**, and launch the app. If access is refused, the portal says exactly why and how to fix it.
-8. **Audit.** Admin → Audit → *Verify integrity*. Optionally stream to your SIEM (Audit → Streaming).
+6. **Create a policy:** Admin → Policies → *New*. Start from a template such as *"Allow Engineering to access Wiki with MFA from registered devices"*, simulate it for one user, preview its impact, then save. Access is denied by default until a policy allows it.
+7. **Devices.** Apps of medium sensitivity (the default) or higher only open from a registered device, whatever the policy says. Users run the device agent from Portal → My device. The default posture profile requires *managed* devices, so freshly enrolled devices stay `blocked` until an admin marks them managed or an MDM integration attests them. Relax this in Settings → Device posture while piloting.
+8. **Test as a user.** Invite a colleague (Admin → Users → *Invite*, or sign in through your IdP), open the **portal**, and launch the app. If access is refused, the portal says exactly why and how to fix it.
+9. **Audit.** Admin → Audit → *Verify integrity*. Optionally stream to your SIEM (Audit → Streaming).
 
 More detail: [onboarding.md](onboarding.md) for administrators, and the guides in [DESIGN.md](DESIGN.md#part-iv--onboarding-guides) for application owners, end users, AI agents and auditors.
 
@@ -279,7 +280,7 @@ helm upgrade --install dnb-connector ./infra/helm/dnb-connector -n dnb-connector
 | Connector logs `Registration failed` | The token expired (1 hour) or was already used for its number of registrations. Generate a new one. |
 | Connector logs `credential rejected` and exits with status 3 | The connector was revoked or deleted in the console. Remove its volume and enroll it again with a new token. |
 | Connector logs `Control plane URL must use https://` | Use the public `https://` console URL. Plain http is only allowed for localhost and the local demo. |
-| Opening an app shows "security certificate is not trusted" | The app uses an internal CA. Set `NODE_EXTRA_CA_CERTS` on the API (see step 4 above). |
+| Opening an app shows "security certificate is not trusted" | The app uses an internal CA. Set `NODE_EXTRA_CA_CERTS` on the API (see step 5 above). |
 | The first-admin link expired, or you are locked out | Set `DNB_PLATFORM_TOKEN` (`.env` or the Kubernetes secret) and restart, then issue a new super-admin invitation: `GET /platform/v1/tenants` for the id, then `POST /platform/v1/tenants/<id>/admin-invite` with `{"email":"you@example.com"}` and `Authorization: Bearer <token>` ([platform API](deployment.md#several-organizations-in-one-deployment-operator-api)). |
 
 ---

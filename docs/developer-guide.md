@@ -14,11 +14,13 @@ make e2e         # browser end-to-end tests (headless Chromium, full stack)
 make reset       # wipe .data/ (embedded DB, dev key, connector credential)
 ```
 
+To try email locally, run a mail catcher and allow it: `docker run -d -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit`, then `DNB_SMTP_ALLOWED_HOSTS=localhost:1025 make dev`. In Settings → Email enter `localhost`, port `1025`, encryption *None*. Messages appear at <http://localhost:8025>.
+
 ## Repository layout
 ```
 apps/api          Control plane, broker, auth, audit (Fastify)
   src/routes/     One file per resource; each route declares summary/permission/zod schema
-  src/services/   access (PDP glue + audit), tunnel hub, OIDC, posture, jobs, context
+  src/services/   access (PDP glue + audit), tunnel hub, OIDC, posture, email, alerts, jobs, context
   src/db/         migrations/*.sql, migrate runner, seed, bootstrap
   src/lib/        http helpers (route(), requirePerm, parse), audit, crypto, metrics, ssrf
 apps/web          React console + portal (Vite, Tailwind)
