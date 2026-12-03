@@ -82,3 +82,16 @@ While Alice has GitLab open:
 6. a backup fails.
 
 Then it stays up, so you can look around and cause more: email at <http://localhost:8025>, Slack and Teams at <http://localhost:8026>, the console at <http://localhost:8080>. From another machine: `ssh -L 8080:localhost:8080 -L 8025:localhost:8025 -L 8026:localhost:8026 <server>`. Nothing leaves the machine. `DEMO_ARGS="--once"` stops when it is done; `--screens` also saves screenshots in `test-results/demo/`.
+
+## Identity provider outage
+`make demo-outage` (no Docker needed) starts DNB with demo data, a small identity provider ("Acme SSO") and the page that stands in for Slack. It plays an outage and checks every step:
+
+1. calm times: single sign-on is set up, the administrator links their account to it, and passwords are turned off; GitLab is marked as critical; an emergency account is created;
+2. the identity provider stops, and nobody can sign in;
+3. an administrator signs in with the emergency account, and the alert arrives in the chat channel;
+4. emergency mode opens GitLab to that session; every other app stays closed;
+5. the identity provider is back: emergency mode and the session are ended, and the account gets new credentials (the opened envelope stops working);
+6. a second outage, of the endpoint security vendor: emergency mode lets a registered laptop open GitLab although its status is unknown;
+7. the audit log shows all of it.
+
+Then it stays up so you can play the administrator yourself: it prints the emergency credentials and the steps. Type `down` and `up` to stop and start the identity provider, `code` for the authentication code, `quit` to end. Console <http://localhost:8080>, alerts <http://localhost:8026>, identity provider <http://localhost:8027>. From another machine: `ssh -L 8080:localhost:8080 -L 8026:localhost:8026 -L 8027:localhost:8027 <server>`. `DEMO_ARGS="--once"` stops when it is done; `--screens` also saves screenshots in `test-results/demo-outage/`.

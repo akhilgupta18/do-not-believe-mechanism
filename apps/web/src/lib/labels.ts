@@ -126,6 +126,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'user.invite_emailed': 'Invitation emailed',
   'user.invite_renewed': 'Invitation renewed',
   'user.locked': 'Account locked',
+  'user.idp_linked': 'Account linked to single sign-on',
   'user.invite_accepted': 'Invitation accepted',
   'user.updated': 'User updated',
   'user.disabled': 'User disabled',

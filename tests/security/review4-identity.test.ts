@@ -243,6 +243,7 @@ describe('review 4: SSO-only tenants', () => {
     const loc = new URL(String(t.headers.location)); lastNonce = loc.searchParams.get('nonce')!;
     await admin.get(`/api/auth/oidc/callback?code=x&state=${loc.searchParams.get('state')}`);
     expect((await admin.patch(`/api/identity-providers/${id}`, { enabled: true })).status).toBe(200);
+    await s.db.query(`UPDATE users SET idp_id = $1, external_id = 'sso-admin' WHERE id = 'usr_admin'`, [id]);   // a super admin must be able to use it
     expect((await admin.patch('/api/settings', { localLoginEnabled: false })).status).toBe(200);
     return { admin, id };
   }
@@ -261,6 +262,7 @@ describe('review 4: SSO-only tenants', () => {
     await s.db.query(`UPDATE identity_providers SET enabled = false WHERE id = $1`, [id]);
     await s.db.query(`INSERT INTO identity_providers (id, tenant_id, name, kind, enabled, saml_sso_url, saml_idp_cert, claim_mappings, group_mappings)
                       SELECT 'idp_${'5'.repeat(32)}', tenant_id, 'SAML', 'saml', true, 'https://saml.example.com/sso', 'x', '{}'::jsonb, '[]'::jsonb FROM users WHERE id = 'usr_admin'`);
+    await s.db.query(`UPDATE users SET idp_id = 'idp_${'5'.repeat(32)}' WHERE id = 'usr_admin'`);
     expect((await admin.patch('/api/settings', { localLoginEnabled: false })).status).toBe(200);
     await s.db.query(`UPDATE identity_providers SET enabled = true WHERE id = $1`, [id]);
   });

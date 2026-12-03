@@ -83,6 +83,30 @@ describe('OIDC account linking cannot take over accounts (finding: oidc.ts:149)'
   });
 });
 
+describe('identity provider down: people get a page that says so, not a raw API error', () => {
+  beforeAll(async () => {
+    const dead = createServer(); await new Promise<void>((r) => dead.listen(0, '127.0.0.1', () => r()));
+    const { port } = dead.address() as { port: number }; await new Promise((r) => dead.close(r));
+    await h.db.query(`INSERT INTO identity_providers (id, tenant_id, name, kind, enabled, issuer_url, client_id)
+                      VALUES ('idp_dead', 'tnt_demo0000000000000000000000000', 'Dead IdP', 'oidc', true, $1, 'dnb-client')`, [`http://127.0.0.1:${port}`]);
+  });
+  it('sign-in goes back to the sign-in page, where the emergency link is', async () => {
+    const r = await new Client(h.app).get('/api/auth/oidc/idp_dead/start');
+    expect(r.status).toBe(302);
+    expect(r.headers.location).toBe('http://localhost:5173/login?error=idp_unreachable');
+  });
+  it('an admin\'s test login goes back to the provider page with the reason', async () => {
+    const admin = new Client(h.app); await admin.login('admin');
+    const r = await admin.get('/api/auth/oidc/idp_dead/start?test=1');
+    expect(r.headers.location).toBe('http://localhost:5173/admin/identity-providers/idp_dead?test=failed');
+    const row = await h.db.one<{ last_test_result: { ok: boolean; error: string } }>(`SELECT last_test_result FROM identity_providers WHERE id = 'idp_dead'`);
+    expect(row!.last_test_result).toMatchObject({ ok: false, error: expect.stringContaining('Could not reach the identity provider') });
+  });
+  it('an unknown provider is still a plain 404', async () => {
+    expect((await new Client(h.app).get('/api/auth/oidc/idp_nope/start')).status).toBe(404);
+  });
+});
+
 describe('MFA brute force and replay (finding: auth.ts:114)', () => {
   const startLogin = async (user: string) => {
     const c = new Client(h.app);

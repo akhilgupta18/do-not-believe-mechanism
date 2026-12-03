@@ -45,6 +45,8 @@
 | GET | `/api/auth/saml/:id/metadata` | public | SAML service provider metadata for this IdP connection |
 | GET | `/api/auth/saml/:id/start` | public | Begin SAML sign-in (redirects to the IdP) |
 | POST | `/api/auth/saml/acs` | public | SAML assertion consumer service (HTTP-POST binding) |
+| GET | `/api/auth/sso-link` | signed in | Single sign-on providers, and the one my account is linked to |
+| POST | `/api/auth/sso-link` | signed in | Start linking my account to a provider (needs a recent MFA sign-in); returns where to send the browser |
 | GET | `/api/auth/mfa/status` | signed in | Authenticator-app MFA status for the signed-in user |
 | POST | `/api/auth/mfa/enroll` | signed in | Start authenticator-app setup (returns the secret and an otpauth:// URI) |
 | POST | `/api/auth/mfa/enroll/verify` | signed in | Confirm authenticator-app setup with a current code |

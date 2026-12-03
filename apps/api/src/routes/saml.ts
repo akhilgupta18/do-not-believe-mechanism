@@ -1,13 +1,14 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import formbody from '@fastify/formbody';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import { sha256 } from '../lib/crypto.ts';
 import { hasPermission } from '@dnb/shared';
 import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
+import type { AppDeps } from '../app.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { requirePerm, route } from '../lib/http.ts';
-import { resolveFederatedUser, ssoErrorCode } from '../services/federation.ts';
+import { linkResult, linkSessionUser, resolveFederatedUser, ssoErrorCode } from '../services/federation.ts';
 import { acsUrl, attr, DbCacheProvider, parseIdpMetadata, samlAuthStrength, samlFor, spEntityId, type SamlIdpRow } from '../services/saml.ts';
 import { createUserSession } from './auth.ts';
 
@@ -28,6 +29,16 @@ const bindingCookie = (publicUrl: string) => {
   const secure = https || ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
   return { name: `${https ? '__Host-' : ''}dnb_saml`, opts: { path: '/', httpOnly: true, secure, sameSite: (secure ? 'none' : 'lax') as 'none' | 'lax', maxAge: 600 } };
 };
+
+/** Begin a sign-in, a test login or a "link my account": sets the binding cookie and returns the IdP URL. */
+export async function samlStart(d: Pick<AppDeps, 'db' | 'config'>, reply: FastifyReply, idp: SamlIdpRow, meta: { test?: boolean; link?: string }): Promise<string> {
+  const cache = new DbCacheProvider(d.db);
+  const nonce = randomBytes(24).toString('base64url');
+  cache.pendingMeta = { idpId: idp.id, test: !!meta.test, link: meta.link, binding: sha256(nonce) };
+  const bc = bindingCookie(d.config.publicUrl);
+  reply.setCookie(bc.name, nonce, bc.opts);
+  return samlFor(d.db, d.config, idp, cache).getAuthorizeUrlAsync(idp.id, undefined, {});
+}
 
 export default async function samlRoutes(app: FastifyInstance) {
   const { db, audit, config, metrics } = app.deps;
@@ -61,13 +72,7 @@ export default async function samlRoutes(app: FastifyInstance) {
     const test = (req.query as Record<string, string>).test === '1';
     if (test && !(req.auth?.state === 'active' && hasPermission(req.auth.roles, 'idp:write') && req.auth.tenantId === idp.tenant_id)) throw new AppError('FORBIDDEN', 'Only identity administrators can run a test login.');
     if (!idp.enabled && !test) throw new AppError('NOT_FOUND', 'This sign-in option is not enabled.');
-    const cache = new DbCacheProvider(db);
-    const nonce = randomBytes(24).toString('base64url');
-    cache.pendingMeta = { idpId: idp.id, test, binding: sha256(nonce) };
-    const bc = bindingCookie(config.publicUrl);
-    reply.setCookie(bc.name, nonce, bc.opts);
-    const url = await samlFor(db, config, idp, cache).getAuthorizeUrlAsync(idp.id, undefined, {});
-    return reply.redirect(url);
+    return reply.redirect(await samlStart(app.deps, reply, idp, { test }));
   });
 
   // ---- Assertion consumer service ----------------------------------------------------------------
@@ -78,7 +83,8 @@ export default async function samlRoutes(app: FastifyInstance) {
       rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' }, // office-sized, like the other sign-in routes
       body: z.object({ SAMLResponse: z.string().min(20).max(400_000), RelayState: z.string().max(80).optional() }),
     }, async (req, reply, { body }) => {
-      const fail = (msg: string) => reply.redirect(toConsole(config.webOrigin, `/login?error=${ssoErrorCode(msg)}`));
+      let link: string | undefined;   // the session that asked to link its account, once we know this is such a request
+      const fail = (msg: string) => reply.redirect(toConsole(config.webOrigin, link ? linkResult(msg) : `/login?error=${ssoErrorCode(msg)}`));
       const idpId = body.RelayState ?? '';
       const idp = /^idp_[0-9a-f]{32}$/.test(idpId) ? await load(idpId) : undefined;
       if (!idp) return fail('Unknown sign-in request. Start again from the sign-in page.');
@@ -88,8 +94,10 @@ export default async function samlRoutes(app: FastifyInstance) {
         ({ profile } = await samlFor(db, config, idp, cache).validatePostResponseAsync({ SAMLResponse: body.SAMLResponse }));
       } catch (e) {
         const msg = (e as Error).message;
-        metrics.failedLogins.inc({ reason: 'saml' });
-        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: cache.consumedMeta?.test ? 'idp.test_login' : 'auth.login', result: 'failure', reason: `SAML response rejected: ${msg}`, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+        if (typeof cache.consumedMeta?.link === 'string') link = cache.consumedMeta.link;
+        else metrics.failedLogins.inc({ reason: 'saml' });
+        const kind = link ? 'user.idp_linked' : 'auth.login';
+        await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: cache.consumedMeta?.test ? 'idp.test_login' : kind, result: 'failure', reason: `SAML response rejected: ${msg}`, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
         if (cache.consumedMeta?.test) {
           await db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify({ ok: false, error: msg })]);
           return reply.redirect(toConsole(config.webOrigin, `/admin/identity-providers/${idp.id}?test=failed`));
@@ -111,6 +119,7 @@ export default async function samlRoutes(app: FastifyInstance) {
         await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: meta.test ? 'idp.test_login' : 'auth.login', result: 'failure', reason: 'SAML response posted by a browser that did not start this sign-in (possible login CSRF)', target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
         return fail('Sign-in request mismatch. Start again from the sign-in page.');
       }
+      if (typeof meta.link === 'string') link = meta.link;
       const m = idp.claim_mappings ?? {};
       const emailRaw = attr(profile, m.email === 'email' ? 'email' : m.email) ?? profile.email ?? profile.mail ?? profile.nameID;
       const email = String(Array.isArray(emailRaw) ? emailRaw[0] : emailRaw ?? '').trim().toLowerCase();
@@ -129,6 +138,14 @@ export default async function samlRoutes(app: FastifyInstance) {
       }
       if (!idp.enabled) return fail('This sign-in option is not enabled.');
       if (!email.includes('@')) return fail('Your identity provider did not send an email address.');
+      if (link) {
+        try { await linkSessionUser(app.deps, { idp, subject: String(profile.nameID), email, sessionId: link, ip: req.clientIp, requestId: req.id }); } catch (e) {
+          const msg = e instanceof AppError ? e.message : 'Unexpected error during sign-in.';
+          await audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'saml' }, action: 'user.idp_linked', result: 'failure', reason: msg, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+          return fail(msg);
+        }
+        return reply.redirect(toConsole(config.webOrigin, linkResult()));
+      }
       let user;
       try {
         user = await resolveFederatedUser(app.deps, { idp, subject: String(profile.nameID), email, name, emailVerified: idp.trust_email_for_linking, mappedGroups: mapped, allowNewUnverified: true });

@@ -5,7 +5,7 @@ import type { AppDeps, Req } from '../app.ts';
 import { AppError } from '../lib/errors.ts';
 import { safeFetchJson } from '../lib/ssrf.ts';
 import { createUserSession } from '../routes/auth.ts';
-import { resolveFederatedUser, ssoErrorCode } from './federation.ts';
+import { linkResult, linkSessionUser, resolveFederatedUser, ssoErrorCode } from './federation.ts';
 
 /**
  * OpenID Connect relying party: authorization code flow with PKCE (S256), state and nonce,
@@ -39,21 +39,31 @@ const STATE_COOKIE = 'dnb_oidc';
 
 export function redirectUri(publicUrl: string) { return `${publicUrl.replace(/\/$/, '')}/api/auth/oidc/callback`; }
 
-export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId: string, opts: { test?: boolean } = {}): Promise<string> {
+/** Where to send the browser: the identity provider, or a console path when the provider can't be reached. */
+export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId: string, opts: { /** "Link my account": the session that asked for it. */ linkSessionId?: string } = {}): Promise<string> {
   const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND kind = 'oidc' AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [idpId]);
   if (!idp) throw new AppError('NOT_FOUND', 'Identity provider not found.');
-  const isTest = opts.test || (req.query as Record<string, string>)?.test === '1';
+  const isTest = !opts.linkSessionId && (req.query as Record<string, string>)?.test === '1';
   // Test logins (from the setup wizard) are admin-only and never create a session.
   if (isTest && !(req.auth?.state === 'active' && hasPermission(req.auth.roles, 'idp:write') && req.auth.tenantId === idp.tenant_id)) {
     throw new AppError('FORBIDDEN', 'Only identity administrators can run a test login.');
   }
   if (!idp.enabled && !isTest) throw new AppError('NOT_FOUND', 'This sign-in option is not enabled.');
-  const disco = await discover(idp.issuer_url, d.config.allowPrivateIdpUrls);
+  let disco: Discovery;
+  try { disco = await discover(idp.issuer_url, d.config.allowPrivateIdpUrls); } catch (e) {
+    // A browser is waiting for a page here, and during an outage the sign-in page has the emergency link.
+    const msg = e instanceof AppError ? e.message : 'Unexpected error during sign-in.';
+    if (opts.linkSessionId) return linkResult(msg);
+    d.metrics.failedLogins.inc({ reason: 'oidc' });
+    if (!isTest) return `/login?error=${ssoErrorCode(msg)}`;
+    await d.db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify({ ok: false, error: msg })]);
+    return `/admin/identity-providers/${idp.id}?test=failed`;
+  }
   const state = randomBytes(16).toString('base64url');
   const nonce = randomBytes(16).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  const payload = await d.keys.encrypt(null, 'oidc.state', JSON.stringify({ idpId, state, nonce, verifier, test: isTest, exp: Date.now() + 10 * 60_000 }));
+  const payload = await d.keys.encrypt(null, 'oidc.state', JSON.stringify({ idpId, state, nonce, verifier, test: isTest, link: opts.linkSessionId, exp: Date.now() + 10 * 60_000 }));
   reply.setCookie(STATE_COOKIE, payload, { path: '/api/auth/oidc', httpOnly: true, sameSite: 'lax', secure: d.config.publicUrl.startsWith('https://'), maxAge: 600 });
   const u = new URL(disco.authorization_endpoint);
   u.search = new URLSearchParams({
@@ -112,11 +122,12 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
   const q = req.query as Record<string, string>;
   const raw = req.cookies[STATE_COOKIE];
   reply.clearCookie(STATE_COOKIE, { path: '/api/auth/oidc' });
-  const fail = (msg: string) => ({ redirect: `/login?error=${ssoErrorCode(msg)}` });
+  let st: { idpId: string; state: string; nonce: string; verifier: string; test: boolean; link?: string; exp: number } | undefined;
+  try { if (raw) st = JSON.parse(await d.keys.decrypt(null, 'oidc.state', raw)); } catch { /* not ours */ }
+  const link = st?.link;
+  const fail = (msg: string) => ({ redirect: link ? linkResult(msg) : `/login?error=${ssoErrorCode(msg)}` });
   if (q.error) return fail(`Your identity provider returned: ${q.error_description ?? q.error}`);
-  if (!raw) return fail('Sign-in session expired. Please try again.');
-  let st: { idpId: string; state: string; nonce: string; verifier: string; test: boolean; exp: number };
-  try { st = JSON.parse(await d.keys.decrypt(null, 'oidc.state', raw)); } catch { return fail('Sign-in session invalid. Please try again.'); }
+  if (!st) return fail('Sign-in session expired. Please try again.');
   if (st.exp < Date.now() || st.state !== q.state || !q.code) return fail('Sign-in state mismatch. Please try again.');
 
   const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [st.idpId]);
@@ -152,6 +163,10 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
     }
     const sub = String(claims.sub ?? '');
     if (!sub) throw new AppError('UPSTREAM_ERROR', 'The id_token has no subject (sub) claim.');
+    if (link) {
+      await linkSessionUser(d, { idp, subject: sub, email, sessionId: link, ip: req.clientIp, requestId: req.id });
+      return { redirect: linkResult() };
+    }
     const user = await resolveFederatedUser(d, { idp, subject: sub, email, name, // email_verified vouches for the `email` claim only; if another claim is mapped to email it is not verified.
       emailVerified: (m.email ?? 'email') === 'email' && (claims.email_verified === true || claims.email_verified === 'true'), mappedGroups: mapped });
     if (user.status !== 'active') return fail('Your account is disabled.');
@@ -163,8 +178,9 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
   } catch (e) {
     const msg = e instanceof AppError ? e.message : 'Unexpected error during sign-in.';
     await recordTest(false, { error: msg });
-    d.metrics.failedLogins.inc({ reason: 'oidc' });
-    await d.audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'oidc' }, action: st.test ? 'idp.test_login' : 'auth.login', result: 'failure', reason: msg, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
+    if (!link) d.metrics.failedLogins.inc({ reason: 'oidc' });
+    const kind = link ? 'user.idp_linked' : 'auth.login';
+    await d.audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'oidc' }, action: st.test ? 'idp.test_login' : kind, result: 'failure', reason: msg, target: { type: 'identity_provider', id: idp.id, label: idp.name }, sourceIp: req.clientIp, requestId: req.id });
     return st.test ? { redirect: `/admin/identity-providers/${idp.id}?test=failed` } : fail(msg);
   }
 }

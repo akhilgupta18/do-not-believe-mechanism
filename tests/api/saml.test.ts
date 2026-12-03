@@ -169,6 +169,21 @@ describe('SAML 2.0 sign-in', () => {
     expect(r.location).toMatch(/error=admin_link_refused$/);
   });
 
+  it('an administrator links their own account from the Security page; another email address is refused', async () => {
+    const admin = new Client(h.app); await admin.login('admin');
+    const linkAs = async (email: string, keys = idpKeys) => {
+      const url = new URL((await admin.post('/api/auth/sso-link', { providerId: idpId })).body.url);
+      const id = /ID="([^"]+)"/.exec(inflateRawSync(Buffer.from(url.searchParams.get('SAMLRequest')!, 'base64')).toString('utf8'))![1]!;
+      return (await post(admin, response(signAssertion(assertion({ inResponseTo: id, nameId: 'ada-saml', email }), keys.key, keys.cert), id))).location;
+    };
+    expect(await linkAs(`admin@${DEMO_DOMAIN}`, attackerKeys)).toMatch(/security\?sso_error=assertion_invalid$/);
+    expect(await linkAs('someone.else@corp.test')).toBe('http://localhost:5173/portal/security?sso_error=link_email_mismatch');
+    expect(await linkAs(`admin@${DEMO_DOMAIN}`)).toBe('http://localhost:5173/portal/security?sso=linked');
+    const c = new Client(h.app); const id = await start(c);
+    expect((await post(c, response(signAssertion(assertion({ inResponseTo: id, nameId: 'ada-saml', email: `admin@${DEMO_DOMAIN}` }), idpKeys.key, idpKeys.cert), id))).location).toBe('http://localhost:5173/');
+    expect((await c.get('/api/auth/session')).body.user.email).toBe(`admin@${DEMO_DOMAIN}`);
+  });
+
   it('SP metadata, IdP metadata parsing, and connection changes requiring a re-test', async () => {
     const md = await h.app.inject({ method: 'GET', url: `/api/auth/saml/${idpId}/metadata` });
     expect(md.body).toContain(`entityID="http://localhost:8080/api/auth/saml/${idpId}"`);

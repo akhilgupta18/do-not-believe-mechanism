@@ -9,6 +9,7 @@ import { formatDateTime, timeAgo } from '../../lib/format';
 import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Skeleton, useToast } from '../../components/ui';
 import { ErrorBanner, Notice } from '../../components/common';
 import { AuthenticatorCard } from '../../components/AuthenticatorCard';
+import { SsoLinkCard } from '../../components/SsoLinkCard';
 
 interface Passkey { id: string; name: string; device_type: string | null; backed_up: boolean; created_at: string; last_used_at: string | null }
 
@@ -62,7 +63,7 @@ export default function SecurityPage() {
 
       {needReauth && (
         <Notice tone="warning" title="Please sign in again first">
-          To protect your account, changing passkeys or your authenticator app needs a sign-in with MFA in the last {q.data?.reauthMinutes ?? 30} minutes.
+          To protect your account, changing passkeys, your authenticator app or single sign-on needs a sign-in with MFA in the last {q.data?.reauthMinutes ?? 30} minutes.
           <div className="mt-3"><Button size="sm" onClick={reauth} icon={<LogIn className="h-4 w-4" aria-hidden />}>Sign in again</Button></div>
         </Notice>
       )}
@@ -103,6 +104,8 @@ export default function SecurityPage() {
           )}
         </CardBody>
       </Card>
+
+      <SsoLinkCard onReauth={() => { setNeedReauth(true); window.scrollTo({ top: 0 }); }} />
 
       <ConfirmDialog open={!!removing} onClose={() => setRemoving(null)} title={`Remove "${removing?.name}"?`} confirmLabel="Remove passkey"
         description="You won't be able to sign in with it any more. Apps that need phishing-resistant sign-in will require another passkey."

@@ -14,6 +14,7 @@ import passkeyRoutes from './passkeys.ts';
 import tunnelRoutes from './tunnel.ts';
 import scimRoutes from './scim.ts';
 import samlRoutes from './saml.ts';
+import ssoLinkRoutes from './ssoLink.ts';
 import auditSinkRoutes from './auditSinks.ts';
 import integrationRoutes from './integrations.ts';
 import internalRoutes from './internal.ts';
@@ -42,6 +43,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await identityRoutes(app);
   await scimRoutes(app);
   await samlRoutes(app);
+  await ssoLinkRoutes(app);
   await auditSinkRoutes(app);
   await integrationRoutes(app);
   await internalRoutes(app);

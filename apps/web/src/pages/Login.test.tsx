@@ -84,6 +84,7 @@ describe('Login', () => {
   it('never renders free text from ?error= (content injection): unknown codes show a generic message', () => {
     expect(ssoErrorMessage('Call +1-555-0100 to restore access')).toMatch(/^Single sign-on failed/);
     expect(ssoErrorMessage('admin_link_refused')).toMatch(/Administrator accounts/);
+    expect(ssoErrorMessage('idp_unreachable')).toMatch(/not responding.*emergency sign-in/);
     expect(ssoErrorMessage(null)).toBeNull();
   });
 

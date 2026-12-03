@@ -229,7 +229,7 @@ Upgrades, rollback and runbooks: [deployment.md](deployment.md) and [operations.
 The console's **Onboarding** page tracks these steps.
 
 1. **Secure your account.** Portal → **Security**: add an authenticator app, and ideally a passkey. The invitation session can set up the first authenticator for 30 minutes.
-2. **Connect your identity provider** (Okta, Entra ID, Google, any OIDC or SAML 2.0): Admin → Identity providers → *Add*. The wizard shows the redirect URI or ACS URL to register at your IdP and runs a test login before you can enable it. Then, optionally:
+2. **Connect your identity provider** (Okta, Entra ID, Google, any OIDC or SAML 2.0): Admin → Identity providers → *Add*. The wizard shows the redirect URI or ACS URL to register at your IdP and runs a test login before you can enable it. Then link your own administrator account: Portal → *Security* → *Single sign-on* (administrators are never linked automatically). Then, optionally:
    - provision users and groups with SCIM (Identity providers → Provisioning);
    - verify your email domain (Settings → Email domains) so people only need their work email to sign in.
 3. **Set up email** (Settings → Email): your own mail server, then **Send test email**. Invitations are then emailed, and administrators get alerts about emergency access, locked accounts, connectors, backups and policy requests, by email and in Slack or Teams (Settings → Alerts). You can skip this: invitation links can be copied by hand. See [Email and alerts](operations.md#email-and-alerts).

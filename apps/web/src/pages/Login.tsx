@@ -13,9 +13,10 @@ import { AuthShell } from './AuthShell';
 export const DEMO_PASSWORD = 'demo-only-Passw0rd!';
 
 const SSO_ERRORS: Record<string, string> = {
+  idp_unreachable: 'Your organization\'s identity provider is not responding. Try again in a few minutes. If it stays down, administrators can use the emergency sign-in below.',
   sso_expired: 'Your sign-in took too long or was interrupted. Please try again.',
   account_disabled: 'Your account is disabled. Contact your IT administrator.',
-  admin_link_refused: 'Administrator accounts cannot be linked to single sign-on automatically. Ask another administrator to link your account.',
+  admin_link_refused: 'Administrator accounts are not linked to single sign-on automatically. Sign in another way (for example with your password), then link your account under Security.',
   identity_conflict: 'This email is already linked to a different sign-in identity. Contact your administrator.',
   unverified_email: 'Your identity provider did not confirm your email address, so we could not sign you in. Contact your administrator.',
   provider_disabled: 'This sign-in option is not enabled.',

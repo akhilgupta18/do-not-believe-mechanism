@@ -92,7 +92,7 @@ In order: earlier items are prerequisites or the biggest risks.
    - ✅ EDR, MDM or identity provider down: per-app *emergency mode* for critical apps marked eligible in advance; device checks relax to a registered device and break-glass sessions may connect; audited, at most 4 hours, ends by itself (app page → Emergency mode; docs/operations.md#emergency-mode);
    - ✅ DNB down: an outage runbook (what is down in five minutes, what stops working when, recovery for API/proxy, database and a lost server, out-of-band access, high availability), `DNBApiDown`/`DNBDatabaseDown` alerts, and API replicas spread across nodes and zones (docs/operations.md#outage-runbook).
 
-   *Demo:* stop the mock IdP, sign in with the break-glass account, see the alert.
+   *Demo:* `make demo-outage` (stop the demo identity provider, sign in with the break-glass account, see the alert, open a critical app).
 3. ✅ **Email and notifications**:
    - ✅ email: each organization's own SMTP server (Settings → Email), a test email, invitations by email, "Invite again";
    - ✅ alerts to administrators: emergency access, locked accounts, connectors, backups, policy requests waiting for approval; they follow the audit log, so an outage delays them but loses none;

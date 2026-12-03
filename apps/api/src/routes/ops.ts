@@ -7,6 +7,7 @@ import { isInternalSource } from '../lib/ssrf.ts';
 import { buildOpenApi, auditBase, requirePerm, route, can, likeParam, safeName, safeText } from '../lib/http.ts';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
+import { superAdminHasSso } from '../services/federation.ts';
 import { getSettings } from '../services/tenant.ts';
 import { canonical } from '../lib/audit.ts';
 import { asSystem, dbScope } from '../db/scope.ts';
@@ -190,6 +191,9 @@ export default async function opsRoutes(app: FastifyInstance) {
     if (body.localLoginEnabled === false) {
       const idp = await db.one(`SELECT 1 FROM identity_providers WHERE tenant_id = $1 AND enabled AND deleted_at IS NULL`, [a.tenantId]);
       if (!idp) throw new AppError('VALIDATION_FAILED', 'Enable and test an identity provider before disabling password sign-in, or you will lock everyone out.');
+      if (before.localLoginEnabled && !await superAdminHasSso(db, a.tenantId)) {
+        throw new AppError('VALIDATION_FAILED', 'No super admin can sign in with single sign-on yet, so turning off passwords would lock you out. Link your account first: Security → Single sign-on.', { fields: [{ path: 'localLoginEnabled', message: 'Link a super admin to single sign-on first' }] });
+      }
     }
     if (body.posture?.requireBrowserCertificate && !config.clientCertHeader) {
       throw new AppError('VALIDATION_FAILED', 'Browser certificates need mutual TLS at your ingress (set DNB_CLIENT_CERT_HEADER). Without it every app request would be refused.', { fields: [{ path: 'posture.requireBrowserCertificate', message: 'Ingress mTLS not configured' }] });

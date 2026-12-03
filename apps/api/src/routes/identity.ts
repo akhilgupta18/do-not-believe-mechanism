@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { newId } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requirePerm, route, safeName } from '../lib/http.ts';
+import { superAdminHasSso } from '../services/federation.ts';
 import { discover, redirectUri } from '../services/oidc.ts';
 import { acsUrl, certList, parseIdpMetadata, spEntityId } from '../services/saml.ts';
 
@@ -85,6 +86,7 @@ export default async function identityRoutes(app: FastifyInstance) {
     if (t?.local !== false) return;
     const others = await db.one<{ n: number }>(`SELECT count(*)::int AS n FROM identity_providers WHERE tenant_id = $1 AND id <> $2 AND enabled AND deleted_at IS NULL`, [tenantId, idpId]);
     if ((others?.n ?? 0) === 0) throw new AppError('CONFLICT', 'This is the only enabled identity provider and password sign-in is off: nobody could sign in. Turn password sign-in back on first (Settings), or enable another provider.');
+    if (await superAdminHasSso(db, tenantId) && !await superAdminHasSso(db, tenantId, idpId)) throw new AppError('CONFLICT', 'Super admins sign in only with this identity provider, and password sign-in is off. Link a super admin to another provider first (Security → Single sign-on), or turn password sign-in back on.');
   };
 
   route(app, { method: 'PATCH', url: '/api/identity-providers/:id', summary: 'Update an identity provider', tag: 'Identity', permission: 'idp:write', body: idpBody.partial().extend({ enabled: z.boolean().optional() }) }, async (req, _r, { body }) => {

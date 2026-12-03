@@ -34,7 +34,7 @@ export async function resolveFederatedUser(d: AppDeps, p: {
         const trusted = p.emailVerified || (byEmail.provisioned_by === 'scim' && !!byEmail.scim_idp && byEmail.scim_idp === idp.id);
         if (!trusted) throw new AppError('FORBIDDEN', 'Your identity provider did not confirm this email address is verified, so it cannot be linked to an existing account.');
         const privileged = await t.one(`SELECT 1 FROM role_assignments WHERE user_id = $1 AND role_key IN ('super_admin','security_admin')`, [byEmail.id]);
-        if (privileged) throw new AppError('FORBIDDEN', 'Administrator accounts cannot be linked automatically. An administrator must link this account explicitly.');
+        if (privileged) throw new AppError('FORBIDDEN', 'Administrator accounts cannot be linked automatically. Sign in another way and link the account under Security.');
         await t.query(`UPDATE users SET idp_id = $2, external_id = $3, status = CASE WHEN status = 'invited' THEN 'active' ELSE status END, invite_token_hash = NULL WHERE id = $1`, [byEmail.id, idp.id, subject]);
         u = { id: byEmail.id, status: byEmail.status === 'invited' ? 'active' : byEmail.status };
         await d.audit.record({ tenantId: idp.tenant_id, actor: { type: 'system', label: 'federation' }, action: 'user.idp_linked', result: 'success', target: { type: 'user', id: byEmail.id, label: email }, details: { idp: idp.name } }, t);
@@ -58,12 +58,47 @@ export async function resolveFederatedUser(d: AppDeps, p: {
 }
 
 /**
+ * Link an identity to the account of a signed-in person, who started this from that session (POST /api/auth/sso-link,
+ * recent MFA) and has just signed in at the provider. This is how administrators, who are never linked by email
+ * alone, get single sign-on. The email must match, so a browser signed in to the provider as someone else (or tricked
+ * into it) can't attach that identity here. It never creates a session.
+ */
+export async function linkSessionUser(d: AppDeps, p: { idp: { id: string; tenant_id: string; name: string }; subject: string; email: string; sessionId: string; ip?: string; requestId?: string }): Promise<void> {
+  await d.db.tx(async (t) => {
+    const u = await t.one<{ id: string; email: string; idp_id: string | null; external_id: string | null }>(
+      `SELECT u.id, u.email, u.idp_id, u.external_id FROM user_sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.id = $1 AND s.tenant_id = $2 AND s.state = 'active' AND s.revoked_at IS NULL AND s.expires_at > now() AND NOT s.break_glass
+          AND u.status = 'active' AND u.deleted_at IS NULL AND u.kind = 'person' FOR UPDATE OF u`, [p.sessionId, p.idp.tenant_id]);
+    if (!u) throw new AppError('UNAUTHENTICATED', 'Your session expired before the account was linked.');
+    if (u.email.toLowerCase() !== p.email) throw new AppError('FORBIDDEN', `The identity provider signed in another address (${p.email}) than this account's.`);
+    if (u.idp_id === p.idp.id && u.external_id === p.subject) return;
+    const taken = await t.one(`SELECT 1 FROM users WHERE idp_id = $1 AND external_id = $2 AND deleted_at IS NULL AND id <> $3`, [p.idp.id, p.subject, u.id]);
+    if (taken) throw new AppError('CONFLICT', 'Another account is linked to this: a different sign-in identity is needed.');
+    await t.query(`UPDATE users SET idp_id = $2, external_id = $3 WHERE id = $1`, [u.id, p.idp.id, p.subject]);
+    await d.audit.record({ tenantId: p.idp.tenant_id, actor: { type: 'user', id: u.id, label: u.email }, action: 'user.idp_linked', result: 'success', target: { type: 'user', id: u.id, label: u.email }, sourceIp: p.ip, requestId: p.requestId, details: { idp: p.idp.name, by: 'self', replaced: u.external_id ? u.idp_id : undefined } }, t);
+  });
+}
+
+/** Can a super admin sign in with single sign-on (leaving out one provider)? Without that, turning passwords off locks them out. */
+export async function superAdminHasSso(db: Pick<AppDeps['db'], 'one'>, tenantId: string, exceptIdpId?: string): Promise<boolean> {
+  return !!await db.one(
+    `SELECT 1 FROM users u JOIN role_assignments r ON r.user_id = u.id AND r.role_key = 'super_admin'
+       JOIN identity_providers i ON i.id = u.idp_id AND i.tenant_id = u.tenant_id AND i.enabled AND i.deleted_at IS NULL
+      WHERE u.tenant_id = $1 AND u.external_id IS NOT NULL AND u.status = 'active' AND u.deleted_at IS NULL AND u.kind = 'person' AND i.id IS DISTINCT FROM $2 LIMIT 1`, [tenantId, exceptIdpId ?? null]);
+}
+
+/** Where a finished or failed "link my account" flow lands. */
+export const linkResult = (error?: string) => `/portal/security?${error === undefined ? 'sso=linked' : `sso_error=${ssoErrorCode(error)}`}`;
+
+/**
  * Federated sign-in failures are reported to the browser as a fixed CODE, never as free text, so a
  * crafted /login?error=… link cannot display attacker-written messages. Details go to the audit log.
  */
-export const SSO_ERROR_CODES = ['quota_exceeded', 'sso_expired', 'account_disabled', 'admin_link_refused', 'identity_conflict', 'unverified_email', 'provider_disabled', 'assertion_invalid', 'missing_email', 'sso_failed'] as const;
+export const SSO_ERROR_CODES = ['idp_unreachable', 'link_email_mismatch', 'quota_exceeded', 'sso_expired', 'account_disabled', 'admin_link_refused', 'identity_conflict', 'unverified_email', 'provider_disabled', 'assertion_invalid', 'missing_email', 'sso_failed'] as const;
 export function ssoErrorCode(message: string): (typeof SSO_ERROR_CODES)[number] {
   const m = message.toLowerCase();
+  if (/could not (reach|resolve)|http 5\d\d/.test(m)) return 'idp_unreachable';   // first: the cause may say "certificate has expired"
+  if (/signed in another address/.test(m)) return 'link_email_mismatch';
   if (/your plan allows/.test(m)) return 'quota_exceeded';
   if (/expired|state mismatch|session invalid|start again|request mismatch|unknown sign-in request/.test(m)) return 'sso_expired';
   if (/disabled|not active/.test(m) && !/not enabled/.test(m)) return 'account_disabled';

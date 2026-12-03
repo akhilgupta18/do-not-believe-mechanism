@@ -132,6 +132,8 @@ Sealed emergency admin accounts for when single sign-on is down (identity provid
 - **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys, the mail server or the alerts.
 - **After an emergency:** sign in normally and **Reseal** the account (new credentials; the opened envelope stops working). Until then, admins see "needs new credentials". Review the audit log for what the emergency session did.
 - **Test every 90 days:** sign in with each account, check the alert reached you, then reseal it.
+- **An administrator cannot sign in with SSO** ("Administrator accounts are not linked automatically"): sign in with the password and link the account under Portal → Security → Single sign-on. If passwords are already off, sign in with an emergency account, turn password sign-in on in Settings, link the account from a normal sign-in, turn passwords off again and reseal the emergency account.
+- **See it work:** `make demo-outage` plays a whole outage with a local identity provider ([demo walkthrough](demo-walkthrough.md#identity-provider-outage)).
 
 ## Emergency mode
 For when something access decisions depend on is down, per app, for a few hours at a time:
@@ -276,7 +278,7 @@ The single-server stack runs a `backup` service (Helm: `backup.enabled`, a CronJ
 - [ ] `DNB_APPS_DOMAIN` is a dedicated domain (never the console host or its parent)
 - [ ] `/metrics` not exposed publicly (`DNB_METRICS_TOKEN` set; without it the API answers only direct private-network scrapes, never requests relayed by the ingress)
 - [ ] Devices managed by MDM have their MDM serial bound by an admin; SCIM tokens bound to their IdP
-- [ ] OIDC IdP configured, tested and enabled; password sign-in disabled; IdP enforces phishing-resistant MFA for admins
+- [ ] OIDC IdP configured, tested and enabled; every administrator's account linked to it (Portal → Security); password sign-in disabled; IdP enforces phishing-resistant MFA for admins
 - [ ] At least two super admins, and two sealed emergency accounts (Settings → Emergency access) stored in different places and tested in the last 90 days
 - [ ] Sensitivity guardrails enforced (Settings), and every app classified
 - [ ] Two or more connectors per group; connector egress restricted by NetworkPolicy or firewall to the control plane plus app CIDRs

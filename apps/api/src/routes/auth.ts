@@ -266,7 +266,7 @@ export default async function authRoutes(app: FastifyInstance) {
   // ---- OIDC (authorization code + PKCE) -------------------------------------------------------
   route(app, { method: 'GET', url: '/api/auth/oidc/:id/start', summary: 'Begin OIDC sign-in (redirects to the IdP)', tag: 'Auth', auth: 'none' }, async (req, reply) => {
     const url = await oidcStart(app.deps, req as Req, reply, req.params.id!);
-    return reply.redirect(url);
+    return reply.redirect(toConsole(config.webOrigin, url));
   });
   route(app, { method: 'GET', url: '/api/auth/oidc/callback', summary: 'OIDC redirect URI', tag: 'Auth', auth: 'none' }, async (req, reply) => {
     const result = await oidcCallback(app.deps, req as Req, reply);

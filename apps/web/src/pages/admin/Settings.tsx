@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, Save } from 'lucide-react';
 import { http } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -171,7 +172,7 @@ export default function SettingsPage() {
         <CardBody className="space-y-4">
           <Switch checked={form.localLoginEnabled} disabled={ro} onChange={(v) => setForm({ ...form, localLoginEnabled: v })} label="Allow password sign-in (local accounts)"
             description="Turn off once everyone signs in through your identity provider." />
-          {!form.localLoginEnabled && initial!.localLoginEnabled && <Notice tone="warning" icon={<AlertTriangle className="h-4 w-4" />} title="Risk of lock-out">Make sure an identity provider is enabled and tested and that your admins can sign in with it, and create sealed emergency accounts below in case it ever goes down. The API refuses this change otherwise.</Notice>}
+          {!form.localLoginEnabled && initial!.localLoginEnabled && <Notice tone="warning" icon={<AlertTriangle className="h-4 w-4" />} title="Risk of lock-out">Make sure an identity provider is enabled and tested, link your own account to it (<Link className="link" to="/portal/security">Security → Single sign-on</Link>; every administrator must do this), and create sealed emergency accounts below in case it ever goes down. Without an enabled provider and a linked super admin, this change is refused.</Notice>}
           <p className="text-xs text-slate-500">Session lifetime: {q.data.session.ttlMinutes} min · idle timeout: {q.data.session.idleMinutes} min · app session: {q.data.session.accessSessionMinutes} min (configured by environment).</p>
         </CardBody>
       </Card>

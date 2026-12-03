@@ -3,7 +3,7 @@
 NODE_BIN ?= $(HOME)/.local/node/bin
 export PATH := $(NODE_BIN):$(PATH)
 
-.PHONY: help install dev api web connector test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps backup-drill demo-notifications sonar
+.PHONY: help install dev api web connector test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps backup-drill demo-notifications demo-outage sonar
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -61,6 +61,10 @@ sonar: ## SonarQube check of your unpushed + uncommitted changes before committi
 demo-notifications: ## Demo of email, Slack and Teams alerts with a local mail catcher (needs Docker; Ctrl-C stops it)
 	npm run -s build -w @dnb/web
 	node --import tsx tools/demo/notifications.ts $(DEMO_ARGS)
+
+demo-outage: ## Demo of an identity provider outage: emergency account, alert, emergency mode (Ctrl-C stops it)
+	npm run -s build -w @dnb/web
+	node --import tsx tools/demo/outage.ts $(DEMO_ARGS)
 
 backup-drill: ## Backup and restore drill in Docker: back up, destroy the database, restore from S3, sign in
 	docker build -q -f infra/docker/api.Dockerfile -t dnb-api:local .
