@@ -37,6 +37,9 @@ PREFIX="${DNB_BACKUP_S3_PREFIX:-dnb}"
 SCHEDULE="${DNB_BACKUP_SCHEDULE_UTC:-02:30}"
 KEEP_DAILY="${DNB_BACKUP_KEEP_DAILY:-7}"
 KEEP_WEEKLY="${DNB_BACKUP_KEEP_WEEKLY:-4}"
+# `NAME=   # a comment` in .env: Docker Compose passes the comment as the value. Such a setting counts as not set.
+case "${DNB_BACKUP_S3_ENDPOINT:-}" in '#'*) unset DNB_BACKUP_S3_ENDPOINT ;; esac
+case "${AWS_ACCESS_KEY_ID:-}" in '#'*) unset AWS_ACCESS_KEY_ID ;; esac
 IDENTITY="${DNB_BACKUP_AGE_IDENTITY_FILE:-/run/secrets/dnb-backup-key}"
 NAME_RE='^dnb-[0-9]{8}T[0-9]{6}Z\.dump\.age$'
 WORK="${TMPDIR:-/tmp}/dnb-backup.$$"

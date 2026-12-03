@@ -3,7 +3,7 @@
 NODE_BIN ?= $(HOME)/.local/node/bin
 export PATH := $(NODE_BIN):$(PATH)
 
-.PHONY: help install dev api web connector verify test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps backup-drill demo-notifications demo-outage diagnostics-drill upgrade-drill test-keycloak sonar
+.PHONY: help install dev api web connector verify test test-pg test-web e2e e2e-setup lint build seed reset docker-up docker-down audit-deps backup-drill demo-notifications demo-outage docs-screenshots clients diagnostics-drill upgrade-drill test-keycloak sonar
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -73,6 +73,13 @@ backup-drill: ## Backup and restore drill in Docker: back up, destroy the databa
 	docker build -q -f infra/docker/api.Dockerfile -t dnb-api:local .
 	docker build -q -f infra/docker/backup.Dockerfile -t dnb-backup:local .
 	scripts/backup-drill.sh
+
+docs-screenshots: ## Take the pictures in docs/images again, from the real console with demo data
+	npm run -s build -w @dnb/web
+	. $(HOME)/.local/pwlibs/env.sh && node --import tsx tools/docs/screenshots.ts
+
+clients: ## Build dnb-agent and dnb as standalone programs for this computer: dist/clients (Node.js 26)
+	node scripts/build-clients.mjs
 
 diagnostics-drill: ## Support bundle drill in Docker: healthy, broken API, database down; nothing secret may be in it
 	docker build -q -f infra/docker/api.Dockerfile -t dnb-api:local .

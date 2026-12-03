@@ -4,7 +4,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { Client, createHarness, DEMO_DOMAIN, type Harness } from '../helpers/harness.ts';
 import { totp } from '../../apps/api/src/lib/crypto.ts';
 
-/** Linking an account to single sign-on from the Security page: the only way for administrators (docs/DESIGN.md). */
+/** Linking an account to single sign-on from the Security page: the only way for administrators (docs/guides/single-sign-on.md). */
 const T = 'tnt_demo0000000000000000000000000'; const ADMIN = `admin@${DEMO_DOMAIN}`;
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 let idp: Server; let issuer = ''; let claims: Record<string, unknown> = {};

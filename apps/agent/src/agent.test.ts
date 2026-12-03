@@ -7,7 +7,7 @@ import { mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { X509Certificate } from 'node:crypto';
-import { AGENT_VERSION, DeviceAgent, AgentError } from './agent.ts';
+import { AGENT_VERSION, DeviceAgent, AgentError, defaultStateDir } from './agent.ts';
 import type { Facts } from './collectors.ts';
 import { Client, createHarness, type Harness } from '../../../tests/helpers/harness.ts';
 
@@ -117,4 +117,11 @@ describe('device agent', () => {
     expect(e.facts.evidence.disk).toBeTruthy();
     expect((await real.checkin()).status).toMatch(/healthy|warning|blocked/);
   });
+});
+
+it('enrolling with sudo stores the device where the service looks for it', async () => {
+  const { readFileSync } = await import('node:fs'); const packaged = (f: string) => readFileSync(`apps/agent/packaging/${f}`, 'utf8');
+  expect(packaged('dnb-agent.service')).toContain(`DNB_AGENT_STATE_DIR=${defaultStateDir('linux', true)}\n`);
+  expect(packaged('com.donotbelieve.agent.plist')).toContain(`<string>${defaultStateDir('darwin', true)}</string>`);
+  expect(defaultStateDir('linux', false)).toMatch(/dnb-agent$/); expect(defaultStateDir('linux', false)).not.toBe(defaultStateDir('linux', true));
 });

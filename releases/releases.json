@@ -1,20 +1,19 @@
 {
   "format": 1,
-  "minimumSupported": "0.1.2",
+  "minimumSupported": "0.1.0",
   "releases": [
     {
-      "version": "0.1.3",
+      "version": "0.1.0",
       "date": "2026-12-03",
       "notes": [
-        "Email through your own mail server, invitations by email, and alerts by email, Slack and Teams (emergency access, locked accounts, connectors, backups, approval requests, vulnerabilities).",
-        "Administrators can link their account to single sign-on (Portal, Security). Passwords can only be turned off once a super admin is linked.",
-        "Fixed: with the default settings, sign-in through identity providers without a \"groups\" scope (such as Google, Microsoft Entra ID and Keycloak) was refused.",
-        "Fixed: while the identity provider was down, people saw a raw error instead of the sign-in page with the emergency link.",
-        "Version and updates (Settings): warns about vulnerable, unsupported and outdated versions from this signed file, imported by hand or fetched if you allow it.",
-        "Diagnostics: ./diagnostics.sh names what is wrong and collects one file for support without secrets, also when the API does not start."
+        "First release. Access to private websites, SSH, databases and other services through a portal, without a VPN and without open ports.",
+        "Sign-in with OpenID Connect, SAML, passkeys or an authenticator app, and automatic accounts (SCIM).",
+        "Policies in plain English with simulation and impact preview, device checks for Windows, macOS and Linux, and narrow access for AI agents.",
+        "A tamper-evident audit log with streaming to your log system; alerts by email, Slack and Teams.",
+        "Emergency accounts, emergency mode, encrypted backups, an update check and a diagnostics command.",
+        "Installation on one server with Docker or on Kubernetes with Helm."
       ]
-    },
-    { "version": "0.1.2", "date": "2026-12-02", "notes": ["First release: control plane, console, connector, device agent and encrypted backups."] }
+    }
   ],
   "advisories": []
 }

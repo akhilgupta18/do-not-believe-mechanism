@@ -1,7 +1,7 @@
 import { cpus, freemem, totalmem } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { connect } from 'node:tls';
-import { loadConfig, type Config } from '../config.ts';
+import { ignoredSettings, loadConfig, type Config } from '../config.ts';
 import { createDb, migrationFiles, type Db } from '../db/index.ts';
 import { createScrubber, isSecretSetting, parseDotEnv, secretsFrom } from '../lib/scrub.ts';
 import { backupStatus } from './backups.ts';
@@ -53,6 +53,7 @@ export async function diagnose(o: DiagnoseOptions = {}): Promise<Report> {
   let config = o.config;
   await section('Settings', (line) => {
     if (!config) { try { config = loadConfig(); } catch (e) { r.problems.push(`The API cannot start with these settings: ${msg(e)}`); } }
+    for (const n of ignoredSettings) r.warnings.push(`${n} is ignored, because its value in .env is a comment. Write comments on lines of their own`);
     for (const n of SETTINGS) {
       const v = env[n];
       if (v === undefined || v === '') continue;

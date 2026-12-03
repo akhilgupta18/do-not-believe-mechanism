@@ -379,6 +379,8 @@ describe('audit log', () => {
     const e = r.body.items[0];
     for (const k of ['actor_label', 'action', 'target_label', 'occurred_at', 'source_ip', 'request_id', 'result', 'reason', 'risk_context', 'tenant_id' in e ? 'tenant_id' : 'hash']) expect(e).toHaveProperty(k);
     const denied = (await c.get('/api/audit?action=access.denied')).body.items[0];
+    // The "Reference" people are shown when they are refused leads an administrator to the event.
+    expect((await c.get(`/api/audit?q=${denied.request_id}`)).body.items.map((e: { id: string }) => e.id)).toContain(denied.id);
     expect(denied.reason).toMatch(/Decision: DENY/);
     const v = await c.get('/api/audit/verify');
     expect(v.body.ok).toBe(true);

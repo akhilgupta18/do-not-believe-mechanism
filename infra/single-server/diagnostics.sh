@@ -40,7 +40,7 @@ section() { printf '\n== %s\n' "$1"; shift; "$@" 2>&1 || true; }
 echo "Checking the installation..."
 if ! printf 'ok' | api_tool scrub >/dev/null 2> "$WORK/err"; then
   tail -n 5 "$WORK/err" >&2
-  echo "The diagnostics tool in the API image does not run (the message is above). It needs DNB 0.1.3 or later." >&2
+  echo "The diagnostics tool in the API image does not run (the message is above)." >&2
   exit 1
 fi
 

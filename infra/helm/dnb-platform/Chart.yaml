@@ -2,5 +2,5 @@ apiVersion: v2
 name: dnb-platform
 description: Do Not Believe Access Platform control plane (API, broker, admin console)
 type: application
-version: 0.1.3
-appVersion: "0.1.3"
+version: 0.1.0
+appVersion: "0.1.0"

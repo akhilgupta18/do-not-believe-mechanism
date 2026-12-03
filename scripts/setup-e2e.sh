@@ -29,7 +29,7 @@ for round in 1 2 3 4; do
   for m in $missing; do
     if [[ -n "${PKG[$m]:-}" ]]; then pkgs="$pkgs ${PKG[$m]}"; else echo "No package mapping for $m — add it to scripts/setup-e2e.sh" >&2; exit 1; fi
   done
-  (cd "$TMP" && apt-get download $pkgs fontconfig-config fonts-dejavu-core >/dev/null)
+  (cd "$TMP" && apt-get download $pkgs fontconfig-config fonts-dejavu-core fonts-noto-color-emoji >/dev/null)
   for f in "$TMP"/*.deb; do dpkg -x "$f" "$L"; done
   rm -f "$TMP"/*.deb
 done

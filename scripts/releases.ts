@@ -1,5 +1,5 @@
 /**
- * The signed release file (docs/install.md, "For maintainers"):
+ * The signed release file (docs/development/releasing.md):
  *   node --import tsx scripts/releases.ts keygen <new private key file>   once; prints the public key for apps/api/src/lib/releases.ts
  *   node --import tsx scripts/releases.ts sign <out file>                 releases/releases.json → dnb-releases.json; key from DNB_RELEASE_SIGNING_KEY
  *   node --import tsx scripts/releases.ts check <version>                 is this version listed, and does the key fit?

@@ -1,5 +1,9 @@
 # Developer guide
 
+How to work on the code. Start with [Contributing](../../CONTRIBUTING.md), and see [Architecture](../architecture.md) for how the parts fit.
+
+More: [Releasing](releasing.md) · [Task tracker and roadmap](TASKS.md) · [External dependencies and future work](future-work-and-dependencies.md)
+
 ## Prerequisites
 - Node.js **≥ 22.18** (Node runs the TypeScript sources directly; CI and images use Node 26). The Makefile adds `$HOME/.local/node/bin` to `PATH`; override with `NODE_BIN=…`.
 - Nothing else. The API uses embedded PostgreSQL (PGlite) when `DATABASE_URL` is unset. Docker is optional (`make docker-up` for real Postgres).
@@ -33,7 +37,7 @@ packages/policy   Policy engine, posture engine, NL translator, templates (pure 
 packages/shared   Domain types, RBAC matrix, error codes
 tests/            api/, security/, helpers/harness.ts (in-memory DB + cookie client + fake connector)
 infra/            single-server/, connector-docker/, backup/, docker/, kubernetes/, helm/, terraform/ (placeholder), observability/
-docs/             You are here
+docs/             README.md (by task), guides/ (by role), reference pages, development/ (you are here)
 ```
 
 ## Conventions (enforced in review)
@@ -51,7 +55,7 @@ docs/             You are here
 2. Route(s) with permission and zod schemas; audit events.
 3. Tests in `tests/api` (happy path plus RBAC) and `tests/security` if it adds an entry point.
 4. UI page with empty, loading and error states.
-5. Docs: update architecture.md if the design changed, api.md, and the task tracker.
+5. Docs: the guide of the people it is for (`docs/guides/`), [Configuration](../configuration.md) for a new setting, [Architecture](../architecture.md) if the design changed, the [threat model](../threat-model.md) if it adds an entry point, the [task tracker](TASKS.md), and `npm run docs:api`.
 
 ## Migrations
 During an upgrade the previous version keeps running on the migrated database, and an operator may go back to it. So a migration only adds: tables, columns that are nullable or have a default, indexes, looser checks. To remove or rename something, stop using it in one release and remove it in the next.
@@ -85,3 +89,13 @@ On unless `NODE_ENV=production` or `DNB_DEMO_MODE=false`. It enables:
 - simulated location and simulated security-key step-up
 
 **None of these routes exist in production builds.** A test verifies this.
+
+## Documentation
+Written for the person who reads it, not for us:
+- **One page, one reader, one purpose.** Guides say what to do, reference pages list everything, `architecture.md` says why. Link instead of repeating.
+- **Plain words first**, technical terms in brackets or in [the word list](../how-it-works.md#words-you-will-meet).
+- **Steps that were really tried**, each with how to see that it worked.
+- Names of buttons and pages exactly as in the console, in bold.
+- What was built when, reviews and plans belong in `development/`.
+
+`tests/docs.test.ts` checks links, that every setting is in [Configuration](../configuration.md), and runs the code samples for app owners. `make docs-screenshots` takes the pictures again.

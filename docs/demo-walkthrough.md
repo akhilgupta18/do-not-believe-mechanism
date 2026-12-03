@@ -1,14 +1,27 @@
-# Demo walkthrough (≈10 minutes)
+# Try the demo
 
-Start everything with `make dev`, then open http://localhost:5173. All accounts use the password `demo-only-Passw0rd!`. On the MFA step, click **Fetch demo code** (demo mode only).
+A 10-minute tour on your own computer, with invented people and apps. Nothing here can reach your network.
 
-> The demo tenant ("Acme Corp (demo)") ships with:
-> - 6 users and 5 groups
-> - 5 devices (healthy, unhealthy, unmanaged)
-> - 8 apps: Wiki, GitLab, Grafana and Payroll are live web apps behind the connector simulator; Prod Postgres, SSH Bastion, Kubernetes API and the Lab echo service are non-web
-> - 2 connector groups, "HQ Datacenter" (live simulator) and "AWS eu-west-1" (empty on purpose)
-> - 7 policies, including a monitor-mode pilot and a geo-block
-> - an open risk signal and seeded audit history
+**Start it** (Node.js 22.18 or later, and `make`):
+
+```bash
+make dev          # Ctrl-C stops it, make reset deletes its data
+```
+
+Open <http://localhost:5173>. Everyone's password is `demo-only-Passw0rd!`. When you are asked for a code, click **Fetch demo code**.
+
+| Sign in as | Who | What you will see |
+|---|---|---|
+| `alice@demo.dnb.local` | Engineer with a healthy company laptop | Gets in |
+| `bob@demo.dnb.local` | Finance, laptop without encryption | Is refused, and told how to fix it |
+| `erin@demo.dnb.local` | Contractor with her own laptop | Sees only the wiki, read-only |
+| `carol@demo.dnb.local` | Looks after some apps | Her apps, and asking for rules |
+| `dave@demo.dnb.local` | Auditor | Everything, but can change nothing |
+| `admin@demo.dnb.local` | Super admin | The whole console |
+
+**Short on time?** Do steps 3, 4 and 2.
+
+**Tip:** use a private window for the second person, so that you stay signed in as the first.
 
 ## 1. Admin: orientation (admin@demo.dnb.local)
 1. **Overview** shows stat cards, connector and device health, access decisions over the last 24 hours, top denial reasons, and the onboarding progress card. "Prod Postgres" appears as an *unhealthy app* because its connector group has no connector.
@@ -67,9 +80,13 @@ While Alice has GitLab open:
 **Audit log:** filter by `access.` to see every decision, including the full explanation, risk context (score, auth strength, posture, country), source IP, device and request ID. Click **Verify integrity**: the SHA-256 chain is checked event by event. **Export NDJSON** gives SIEM-ready output. Monitor-mode disagreements appear as `policy.monitor_mismatch`.
 
 ## 9. Under the hood
-- http://localhost:8080/api/docs (every endpoint, generated from the route registry)
+- <http://localhost:8080/api/docs>: every endpoint
 - http://localhost:8080/metrics (`dnb_access_requests_total`, `dnb_policy_evaluation_duration_seconds`, `dnb_connectors`, …)
 - Connector simulator logs in the `make dev` terminal (structured JSON)
+
+---
+
+# Two special demos
 
 ## Notifications
 `make demo-notifications` (needs Docker) starts DNB with demo data, a mail catcher and a page that stands in for Slack and Teams. It sets up email, a Slack channel and a Teams channel, then causes real events and checks that each one arrives:
@@ -95,3 +112,7 @@ Then it stays up, so you can look around and cause more: email at <http://localh
 7. the audit log shows all of it.
 
 Then it stays up so you can play the administrator yourself: it prints the emergency credentials and the steps. Type `down` and `up` to stop and start the identity provider, `code` for the authentication code, `quit` to end. Console <http://localhost:8080>, alerts <http://localhost:8026>, identity provider <http://localhost:8027>. From another machine: `ssh -L 8080:localhost:8080 -L 8026:localhost:8026 -L 8027:localhost:8027 <server>`. `DEMO_ARGS="--once"` stops when it is done; `--screens` also saves screenshots in `test-results/demo-outage/`.
+
+---
+
+Convinced? [Install it](install.md).

@@ -3,8 +3,9 @@
 #
 #   1. Healthy: the bundle has the report, the server, the containers and all logs, and says nothing is broken.
 #   2. No secret of the installation, no planted token and no address of a person is in any file.
-#   3. The API cannot start (wrong encryption key): the bundle is still made and names the cause.
-#   4. The database is down: the same.
+#   3. A .env from an old template: a comment in it never works as the operator token.
+#   4. The API cannot start (wrong encryption key): the bundle is still made and names the cause.
+#   5. The database is down: the same.
 #
 # Uses the image DNB_API_IMAGE (default: dnb-api:local).
 set -euo pipefail
@@ -22,18 +23,14 @@ cp "$ROOT"/infra/single-server/{docker-compose.yml,Caddyfile,postgres-init.sh,di
 docker tag "$API_IMAGE" "$REPO/dnb-api:$TAG"; docker tag "$BACKUP_IMAGE" "$REPO/dnb-backup:$TAG"
 KEY="$(head -c 32 /dev/urandom | base64)"; PGPW="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; DBPW="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 METRICS="metrics-drill-token"; S3="s3 drill/secret+value"
-cat > .env <<EOF
-CONSOLE_HOST=access.drill.example.com
-APPS_DOMAIN=apps.drill.example.com
-ACME_EMAIL=it.person@drill.example.com
-ADMIN_EMAIL=ada.lovelace@drill.example.com
-DNB_ENCRYPTION_KEY=$KEY
-POSTGRES_PASSWORD=$PGPW
-DNB_DB_PASSWORD=$DBPW
-DNB_METRICS_TOKEN=$METRICS                    # a comment
-BACKUP_S3_SECRET_ACCESS_KEY="$S3"
-DNB_VERSION=$TAG
-EOF
+cp "$ROOT/infra/single-server/.env.example" .env        # what customers start from
+set_env() { grep -q "^$1=" .env || { echo "$1 is not in .env.example" >&2; exit 1; }; sed -i "s|^$1=.*|$1=$2|" .env; }
+set_env CONSOLE_HOST access.drill.example.com; set_env APPS_DOMAIN apps.drill.example.com
+set_env ACME_EMAIL it.person@drill.example.com; set_env ADMIN_EMAIL ada.lovelace@drill.example.com
+set_env DNB_ENCRYPTION_KEY "$KEY"; set_env POSTGRES_PASSWORD "$PGPW"; set_env DNB_DB_PASSWORD "$DBPW"
+set_env BACKUP_S3_SECRET_ACCESS_KEY "\"$S3\""; set_env DNB_VERSION "$TAG"
+docker compose config | grep -E "^ +[A-Z_]+: ['\"]?#" && die "Docker Compose reads a comment in .env.example as a value"
+set_env DNB_METRICS_TOKEN "$METRICS                    # a comment"
 chmod 600 .env
 docker compose up -d postgres api >/dev/null 2>&1
 ready() { for _ in $(seq 60); do docker compose exec -T api wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1 && return; sleep 1; done; docker compose logs api | tail -20; die "the API did not become ready"; }
@@ -63,6 +60,16 @@ has healthy/report.txt '/readyz: 200'; has healthy/report.txt 'tenant isolation:
 has healthy/report.txt 'HOST: 0.0.0.0'; has healthy/report.txt 'PUBLIC_URL: https://access.drill.example.com'; has healthy/logs/api.log 'control plane ready'; has healthy/logs/api.log 'accept-invite?[removed]'; has healthy/logs/postgres.log '@corp.example'
 has healthy/containers.txt 'NOT RUNNING: caddy'
 echo "report, server, containers and logs; no secrets, people or public addresses"
+
+step "A .env with comments after empty settings: a comment never works as the operator token"
+OLD='# operator API (admin recovery, more organizations): openssl rand -hex 32; unset = disabled'
+cp .env .env.good; set_env DNB_PLATFORM_TOKEN "                   $OLD"; set_env UPDATE_URL "                           # check twice a day"
+docker compose up -d api >/dev/null 2>&1; ready
+[[ "$(docker compose exec -T api printenv DNB_PLATFORM_TOKEN)" = "$OLD" ]] || die "this Docker Compose reads the line differently: adjust the drill"
+answer="$(docker compose exec -T api wget -qO- --header "Authorization: Bearer $OLD" http://127.0.0.1:8080/platform/v1/tenants 2>/dev/null || true)"
+if grep -q '"slug"' <<<"$answer"; then die "the published operator token works"; fi      # off, the address shows the console's start page
+echo "refused, and the API starts"
+cp .env.good .env; rm .env.good; docker compose up -d api >/dev/null 2>&1; ready
 
 step "The API cannot start: the bundle names the cause"
 sed -i "s|^DNB_ENCRYPTION_KEY=.*|DNB_ENCRYPTION_KEY=$(head -c 32 /dev/urandom | base64)|" .env

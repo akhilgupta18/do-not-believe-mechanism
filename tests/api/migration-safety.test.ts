@@ -5,7 +5,7 @@ import { migrationFiles } from '../../apps/api/src/db/index.ts';
 /**
  * During an upgrade the previous version keeps running on the migrated database, and an operator may go back to it.
  * So a migration may only add. To remove or rename something: stop using it in one release, remove it in the next
- * (docs/developer-guide.md, "Migrations"). `make upgrade-drill` tests the real thing; this names the mistake early.
+ * (docs/development/README.md, "Migrations"). `make upgrade-drill` tests the real thing; this names the mistake early.
  */
 const RELEASED_BEFORE_THIS_RULE = '027';
 const UNSAFE: [RegExp, string][] = [

@@ -2,7 +2,7 @@
 
 What it takes for a customer to run the platform, sized for about **1,000 employees**, and what remains to be built or bought. First written 2026-11-24, after the 7-step enterprise readiness plan was completed; reworked 2026-11-27 for the self-hosted deployment model.
 
-**Deployment model:** DNB is **self-hosted** by each customer, in their own cloud account or data center ([install.md](install.md)). We provide the software, releases, security fixes, documentation and support. Running it ourselves (managed instances, later a shared SaaS) is a later stage: see [§6](#6-hosting-stages).
+**Deployment model:** DNB is **self-hosted** by each customer, in their own cloud account or data center ([install.md](../install.md)). We provide the software, releases, security fixes, documentation and support. Running it ourselves (managed instances, later a shared SaaS) is a later stage: see [§6](#6-hosting-stages).
 
 Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not built
 
@@ -12,12 +12,12 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 
 | Need | Examples | Notes |
 |---|---|---|
-| Hosting | **Single server** (VM with Docker) for small and mid-size organizations, or **Kubernetes** (EKS/AKS/GKE/on-prem) for high availability | Both are documented step by step in [install.md](install.md). For 1,000 users on Kubernetes: **2–3 API replicas** (2 vCPU / 4 GB each) for availability. Capacity is not the constraint: one 2-vCPU box sustained ~1,400 req/s (`docs/perf/baseline.md`). |
+| Hosting | **Single server** (VM with Docker) for small and mid-size organizations, or **Kubernetes** (EKS/AKS/GKE/on-prem) for high availability | Both are documented step by step in [install.md](../install.md). For 1,000 users on Kubernetes: **2–3 API replicas** (2 vCPU / 4 GB each) for availability. Capacity is not the constraint: one 2-vCPU box sustained ~1,400 req/s (`docs/perf/baseline.md`). |
 | PostgreSQL | Bundled with the single-server install; managed with HA for Kubernetes (RDS/Aurora Multi-AZ, Azure Flexible Server, Cloud SQL) | Enable point-in-time recovery. About 2–4 vCPU / 8–16 GB at 1,000 users. The app user must not be a superuser; it needs `CREATEROLE` once (row-level security role), see install.md. |
 | Key management | Local key (`DNB_ENCRYPTION_KEY`, stored in their secret manager) or ✅ HashiCorp Vault Transit | ⚠️ AWS KMS and GCP KMS adapters are **not built** (the `KeyProvider` interface is ready). |
 | DNS and TLS | Their DNS; Let's Encrypt (automatic on the single server) or cert-manager / ACM | A console hostname plus a **wildcard** for apps (`*.apps.example.com`). A separate registrable domain for apps is even better. |
 | Ingress / load balancer (Kubernetes) | ingress-nginx, AWS ALB | Must support long-lived WebSockets, overwrite `X-Forwarded-For`, pass `Proxy-Authorization` (AI agents), and forward the client certificate when device mTLS is enabled. The single server uses the bundled Caddy. |
-| Monitoring | Their Prometheus/Grafana or Datadog; their paging | `/metrics`, alert rules and runbooks are provided ([operations.md](operations.md)). |
+| Monitoring | Their Prometheus/Grafana or Datadog; their paging | `/metrics`, alert rules and runbooks are provided ([operations.md](../operations.md)). |
 | Backups | Database backups / PITR; WORM storage (e.g. S3 Object Lock) for audit archives | Never store the encryption key with the backups. Run `npm run dr-drill` quarterly. |
 | Email | Their SMTP server or provider (SES, SendGrid, Microsoft 365 with SMTP sign-in) | ✅ Invitations and security alerts (Settings → Email). Optional. |
 
@@ -38,7 +38,7 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 | Item | Status |
 |---|---|
 | Versioned releases: multi-arch images with provenance and SBOM, Helm charts, single-server and connector stacks | ✅ (GHCR, `release.yml`). The packages still have to be made public. |
-| Installation, operations and onboarding documentation | ✅ ([install.md](install.md), [deployment.md](deployment.md), [operations.md](operations.md), [onboarding.md](onboarding.md)) |
+| Installation, operations and onboarding documentation | ✅ ([install.md](../install.md), [configuration.md](../configuration.md), [operations.md](../operations.md), [guides](../README.md)) |
 | Security fixes and advisories, supported-versions policy, release notes | ⚠️ Fixes ship as releases; advisories and changelog are a process to set up (§8); the signed release file carries notes, advisories and the oldest supported version, and installations warn from it. |
 | Support tooling: diagnostics bundle, upgrade check, offline installs | ⚠️ Diagnostics bundle ✅, upgrade check ✅ (signed release file); *Offline installs* is planned in TASKS.md. |
 | Signed native device agent | ❌ See §4. |

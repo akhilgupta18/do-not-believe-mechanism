@@ -10,4 +10,4 @@ Not yet implemented. Planned modules (each will be a self-contained module under
 | `control-plane` | `helm_release` of `infra/helm/dnb-platform` |
 | `connector-vpc` | One connector deployment per private network, enrollment token passed from the secret manager |
 
-Until then, use `infra/kubernetes/*.yaml` or the Helm charts directly (see `docs/deployment.md`).
+Until then, use `infra/kubernetes/*.yaml` or the Helm charts directly (see `docs/install.md`).

@@ -77,7 +77,7 @@ export function UpdatesCard() {
               <div className="space-y-2 text-sm">
                 <h3 className="font-medium">Newer releases</h3>
                 {d.newer.slice(0, 5).map((r) => <div key={r.version}><p><strong>{r.version}</strong> <span className="text-slate-500">{r.date}</span></p><ul className="list-disc pl-5 text-slate-600 dark:text-slate-400">{r.notes.map((n) => <li key={n}>{n}</li>)}</ul></div>)}
-                <p>How to upgrade, and go back: “Operate the single server” or “Upgrade” in docs/install.md.</p>
+                <p>How to upgrade, and go back: “Upgrade” in docs/operations.md.</p>
               </div>
             )}
             {d.connectors.length > 0 && (

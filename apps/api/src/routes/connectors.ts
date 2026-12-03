@@ -7,7 +7,7 @@ import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requirePerm, route, safeName, safeText } from '../lib/http.ts';
 
 /** The connector image shown in the deploy commands (published by the release workflow); override for a private registry. */
-const CONNECTOR_IMAGE = process.env.DNB_CONNECTOR_IMAGE || 'ghcr.io/akhilgupta18/dnb-connector:0.1.3';
+const CONNECTOR_IMAGE = process.env.DNB_CONNECTOR_IMAGE || 'ghcr.io/akhilgupta18/dnb-connector:0.1.0';
 const HEARTBEAT_SECONDS = 10;
 
 export function deployInstructions(publicUrl: string, token: string, groupName: string, replicas = 2) {

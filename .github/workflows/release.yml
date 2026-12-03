@@ -3,7 +3,7 @@ name: Release images
 #   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y, latest), dnb-connector and dnb-backup (same tags)
 # The suites run first; each image is scanned (Trivy, HIGH/CRITICAL) before it is pushed.
 # Last, the GitHub release is created with the signed list of releases and advisories (dnb-releases.json), which
-# installations use to warn about vulnerable versions. Needs the secret DNB_RELEASE_SIGNING_KEY (docs/install.md).
+# installations use to warn about vulnerable versions. Needs the secret DNB_RELEASE_SIGNING_KEY (docs/development/releasing.md).
 on:
   push: { tags: ["v*.*.*"] }
 permissions: { contents: read }

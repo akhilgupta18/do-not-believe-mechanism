@@ -114,7 +114,7 @@ export default async function opsRoutes(app: FastifyInstance) {
       `SELECT seq, id, occurred_at, actor_type, actor_id, actor_label, action, target_type, target_id, target_label, result, source_ip, device_id, request_id, reason, details, risk_context, hash
          FROM audit_events
         WHERE tenant_id = $1 AND ($2::text IS NULL OR action LIKE $2) AND ($3::text IS NULL OR result = $3) AND ($4::text IS NULL OR actor_id = $4)
-          AND ($5::text IS NULL OR target_id = $5) AND ($6::text IS NULL OR lower(coalesce(actor_label,'') || ' ' || coalesce(target_label,'') || ' ' || action || ' ' || coalesce(reason,'')) LIKE $6)
+          AND ($5::text IS NULL OR target_id = $5) AND ($6::text IS NULL OR lower(coalesce(actor_label,'') || ' ' || coalesce(target_label,'') || ' ' || action || ' ' || coalesce(reason,'') || ' ' || coalesce(request_id,'')) LIKE $6)
           AND ($7::timestamptz IS NULL OR occurred_at >= $7) AND ($8::timestamptz IS NULL OR occurred_at <= $8) AND ($9::bigint IS NULL OR seq < $9)
           AND ($10::text[] IS NULL OR target_id = ANY($10))
         ORDER BY seq DESC LIMIT $11`,

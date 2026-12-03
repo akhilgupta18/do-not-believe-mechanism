@@ -6,7 +6,7 @@ import { currentScope, type DbScope } from './scope.ts';
 
 /**
  * Minimal database abstraction. All SQL in the codebase is parameterised ($1, $2, ...);
- * string interpolation of user input into SQL is forbidden (see docs/developer-guide.md).
+ * string interpolation of user input into SQL is forbidden (see docs/development/README.md).
  *
  * Two drivers:
  *   - `pg`     : real PostgreSQL (production, docker compose). Selected when DATABASE_URL is set.

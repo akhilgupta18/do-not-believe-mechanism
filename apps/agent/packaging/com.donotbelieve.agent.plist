@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- launchd daemon (macOS). Install to /Library/LaunchDaemons/, enroll once with
-     sudo DNB_AGENT_STATE_DIR="/Library/Application Support/dnb-agent" dnb-agent enroll --url ... --code ...
+     sudo dnb-agent enroll --url ... --code ...
      then: sudo launchctl bootstrap system /Library/LaunchDaemons/com.donotbelieve.agent.plist -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

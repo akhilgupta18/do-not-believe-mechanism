@@ -74,7 +74,7 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Installation guide (`docs/install.md`): single server and Kubernetes, from DNS to the first user opening an app, troubleshooting, release procedure
 - ✅ Release workflow (`.github/workflows/release.yml`): on `vX.Y.Z`, tests, Trivy scan, multi-arch images with provenance and SBOM pushed to GHCR; charts default to their appVersion's image
 - ✅ Single-server production stack (`infra/single-server`: Caddy on-demand TLS approved by `/tls/ask`, PostgreSQL with a least-privilege app role, read-only API container) and Docker connector stack (`infra/connector-docker`); both validated in CI (`docker compose config`, `caddy validate`)
-- ✅ First release for customers: `v0.1.2` (`ghcr.io/akhilgupta18/dnb-api`, `dnb-connector` and `dnb-backup`: `0.1.2`, `0.1`, `latest`; amd64 + arm64). `v0.1.0` and `v0.1.1` were never installed by anyone and are withdrawn.
+- ✅ First release: `v0.1.0` (2026-12-03; `ghcr.io/akhilgupta18/dnb-api`, `dnb-connector` and `dnb-backup`: `0.1.0`, `0.1`, `latest`; amd64 + arm64). Earlier trial versions 0.1.0 to 0.1.3 were withdrawn; nobody used them. They had a critical fault: `.env.example` had comments after empty settings, which Docker Compose passes as the value, so the operator token could be read in the template. Found by following the installation guide; the template, the API, the backup service, a test and the diagnostics drill now prevent it.
 - ⬜ Make the two GHCR packages public (package settings on GitHub), so users can pull without credentials
 
 ## Planned work (reviewed 2026-11-28)

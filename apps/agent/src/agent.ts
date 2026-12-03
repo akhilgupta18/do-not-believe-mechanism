@@ -7,7 +7,7 @@ import { homedir, platform } from 'node:os';
 import * as x509 from '@peculiar/x509';
 import { collectFacts, type Facts } from './collectors.ts';
 
-export const AGENT_VERSION = '0.1.3';
+export const AGENT_VERSION = '0.1.0';
 x509.cryptoProvider.set(webcrypto as unknown as Crypto);
 
 /**
@@ -23,10 +23,15 @@ x509.cryptoProvider.set(webcrypto as unknown as Crypto);
 export interface AgentState { url: string; deviceId: string; token: string; keyPem: string; certPem?: string; certNotAfter?: string; enrolledAt: string }
 export interface AgentOptions { stateDir?: string; log?: (level: 'info' | 'warn' | 'error', msg: string, extra?: object) => void; collect?: () => Promise<Facts> }
 
-export function defaultStateDir() {
+/**
+ * As root: where the service looks (packaging/), so that `sudo dnb-agent enroll` and the service agree. Otherwise the
+ * user's own folder.
+ */
+export function defaultStateDir(os = platform(), root = process.getuid?.() === 0) {
   if (process.env.DNB_AGENT_STATE_DIR) return process.env.DNB_AGENT_STATE_DIR;
-  if (platform() === 'win32') return join(process.env.ProgramData ?? 'C:\\ProgramData', 'DoNotBelieve', 'agent');
-  if (platform() === 'darwin') return join(homedir(), 'Library', 'Application Support', 'dnb-agent');
+  if (os === 'win32') return join(process.env.ProgramData ?? 'C:\\ProgramData', 'DoNotBelieve', 'agent');
+  if (root) return os === 'darwin' ? '/Library/Application Support/dnb-agent' : '/var/lib/dnb-agent';
+  if (os === 'darwin') return join(homedir(), 'Library', 'Application Support', 'dnb-agent');
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'dnb-agent');
 }
 

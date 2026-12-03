@@ -15,7 +15,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: dnb-api, namespace: do-not-believe, labels: { app: dnb-api } }
 spec:
-  # Multi-replica: replicas forward connector work to each other (docs/architecture.md §Scaling).
+  # Multi-replica: replicas forward connector work to each other (docs/architecture.md, "Several replicas").
   replicas: 2
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
   selector: { matchLabels: { app: dnb-api } }
@@ -32,7 +32,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: api
-          image: ghcr.io/akhilgupta18/dnb-api:0.1.3
+          image: ghcr.io/akhilgupta18/dnb-api:0.1.0
           ports: [{ name: http, containerPort: 8080 }]
           env:
             - { name: NODE_ENV, value: production }

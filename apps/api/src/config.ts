@@ -88,6 +88,20 @@ export function aliasFromHost(cfg: Pick<Config, 'appsDomain'>, host: string | un
   return /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/.test(alias) ? alias : null;
 }
 
+/**
+ * `NAME=   # a comment` in a .env file: Docker Compose passes the comment as the value. Our template was once
+ * written like that, so installations had an operator token that anyone could read in the template. No setting starts
+ * with "#": treat such values as not set. Runs when this module is loaded, before anything reads a setting.
+ */
+export function dropCommentValues(env: NodeJS.ProcessEnv): string[] {
+  const names = Object.keys(env).filter((n) => env[n]!.trimStart().startsWith('#'));
+  for (const n of names) delete env[n];
+  return names;
+}
+/** What was ignored in this process (also in the diagnostics report). */
+export const ignoredSettings = dropCommentValues(process.env);
+if (ignoredSettings.length) console.error(JSON.stringify({ level: 'warn', msg: 'settings whose value is a comment are ignored; in .env, write comments on lines of their own', settings: ignoredSettings }));
+
 function key(name: string, env: Config['env']): Buffer {
   const v = process.env[name];
   if (v) {

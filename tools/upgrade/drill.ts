@@ -9,7 +9,7 @@
  *   5. Back again: the previous release starts on the upgraded database and works, also with the newer connector.
  *
  * Images: DNB_API_IMAGE / DNB_CONNECTOR_IMAGE (default dnb-api:local, dnb-connector:local). The previous release is built
- * from its git tag (DNB_PREVIOUS=v0.1.2 chooses another one).
+ * from its git tag (DNB_PREVIOUS=<tag or commit> chooses another one; before the second release there is none, and the drill says so).
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -36,12 +36,10 @@ const P = `dnb-upgrade-${process.pid}`; const NEW_API = process.env.DNB_API_IMAG
 const PW = randomBytes(12).toString('hex'); const KEY = randomBytes(32).toString('base64');
 const started: string[] = []; let db: pg.Pool | undefined; let traffic: Traffic | undefined;
 
-function previousRelease(): string {
+function previousRelease(): string | undefined {
   if (process.env.DNB_PREVIOUS) return process.env.DNB_PREVIOUS;
   const here = run(GIT, ['tag', '--points-at', 'HEAD']).toString().split('\n');   // releasing: the tag being built is not the previous one
-  const tag = run(GIT, ['tag', '--list', 'v*', '--sort=-v:refname']).toString().split('\n').find((t) => /^v\d+\.\d+\.\d+$/.test(t) && !here.includes(t));
-  if (!tag) throw new Error('No previous release tag found (git fetch --tags).');
-  return tag;
+  return run(GIT, ['tag', '--list', 'v*', '--sort=-v:refname']).toString().split('\n').find((t) => /^v\d+\.\d+\.\d+$/.test(t) && !here.includes(t));
 }
 function buildPrevious(tag: string): { api: string; connector: string } {
   const out = { api: `dnb-api:${tag}`, connector: `dnb-connector:${tag}` };
@@ -114,6 +112,7 @@ const intact = async (c: Client, where: string) => { const r = await c.get('/api
 
 async function main() {
   const tag = previousRelease();
+  if (!tag) { console.log('SKIPPED: there is no earlier release to upgrade from (if there is one, run git fetch --tags). Nothing PASSED or failed.'); return; }
   step(`Building the previous release (${tag}) from its tag`); const old = buildPrevious(tag); ok(`${old.api}, ${old.connector}`);
 
   step(`1. ${tag} at work`);

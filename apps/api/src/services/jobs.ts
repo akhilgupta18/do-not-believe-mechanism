@@ -7,7 +7,7 @@ import { recordEmergencyExpired, refreshEmergencyGauge } from './emergencyMode.t
 
 /**
  * Background worker loop (single-process). In a multi-replica deployment, run exactly one
- * worker via leader election or a dedicated `worker` deployment (see docs/deployment.md).
+ * worker via leader election or a dedicated `worker` deployment (see docs/architecture.md).
  */
 export function startJobs(d: AppDeps): () => void {
   // Audit partitions: at startup too (pods that restart more often than every 6 h must still create

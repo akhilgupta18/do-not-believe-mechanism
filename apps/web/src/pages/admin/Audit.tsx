@@ -109,7 +109,7 @@ export default function AuditPage() {
       {targetId && <Notice>Showing events for target <code className="font-mono">{targetId}</code>.</Notice>}
       <Card>
         <div className="grid gap-3 border-b border-slate-200 p-4 dark:border-slate-800 md:grid-cols-2 xl:grid-cols-5">
-          <SearchInput value={q} onChange={setQ} placeholder="Search actor, target, reason" label="Search audit events" />
+          <SearchInput value={q} onChange={setQ} placeholder="Search actor, target, reason, reference" label="Search audit events" />
           <Select aria-label="Action" value={action} onChange={(e) => setAction(e.target.value)} options={AUDIT_ACTION_PREFIXES} />
           <Select aria-label="Result" value={result} onChange={(e) => setResult(e.target.value)} options={[{ value: '', label: 'All results' }, { value: 'success', label: 'Success' }, { value: 'failure', label: 'Failure' }, { value: 'denied', label: 'Denied' }, { value: 'info', label: 'Info' }]} />
           <Field label={<span className="sr-only">From date</span>}><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" /></Field>
