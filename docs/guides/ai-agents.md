@@ -58,10 +58,26 @@ The agent may then do only what **all three** allow: its own rule, the person's 
 |---|---|
 | see what it does | The agent's page → **Recent activity**. Refusals show the exact reason |
 | change the secret without a gap | Add a second credential, switch the agent over, revoke the first |
-| stop one agent | **Disable agent**. Its tokens and open connections end at once |
-| stop all agents | The kill switch on the **Agents** page |
+| stop one agent | **Disable agent**. Its tokens, downloads and open connections end at once |
+| stop all agents | The kill switch on the **Agents** page. It works even when the agents are flooding the gateway |
 
-DNB also suspends an agent by itself after 20 refusals within 5 minutes. That often means it is confused or someone is manipulating it. You see it as a risk signal.
+**One agent misbehaves.** DNB suspends it by itself after 20 refusals within 5 minutes. That often means it is confused or someone is manipulating it. Guessing names of apps counts as well. You see it as a risk signal.
+
+**Many misbehave together.** After 100 refusals within 5 minutes by two or more agents, administrators get an alert. For the next 15 minutes, agents that go on are suspended after 5 refusals. Agents that only do what they may carry on. If you expect more to come, use the kill switch.
+
+> Changing a rule can look like an attack: agents that don't know about it yet are refused. Tell their owners first.
+
+**Limits that protect people from agents**
+
+| What | Limit |
+|---|---|
+| Requests of one agent | 600 a minute, or what its rule says |
+| Requests of all your agents together | 12,000 a minute, and at most half of your organization's limit if it has one |
+| Requests of one agent at the same time | 50 per gateway server; all agents together 300 |
+| Open tunnels of one agent | 200 per gateway server; all agents together 1,000 |
+| New tokens for one agent | 60 a minute. Reuse a token until it expires |
+
+Beyond a limit the agent gets `429` and should wait. [Change the limits per minute](../configuration.md#limits).
 
 ## Reasons for a refusal
 

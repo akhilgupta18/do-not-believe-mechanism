@@ -89,12 +89,12 @@ describe('break-glass accounts', () => {
     expect(r.json().user).toBeNull();
   });
 
-  it('wrong password, wrong code or a replayed code fail loudly; five failures lock it and raise a risk', async () => {
+  it('wrong password, wrong code or a replayed code fail loudly; five wrong codes after the right password lock it and raise a risk', async () => {
     expect((await emergency(a, { password: 'WRONG-WRONG-WRONG-WRONG-WRONG' })).r.status).toBe(401);
     expect(await lastAudit('auth.break_glass')).toMatchObject({ result: 'failure', reason: 'bad password' });
     expect((await emergency(a, { code: '000000' })).r.status).toBe(401);
     expect((await emergency(a, { organization: 'no-such-org' })).r.status).toBe(401);
-    for (let i = 0; i < 3; i++) await emergency(a, { code: '000000' });
+    for (let i = 0; i < 4; i++) await emergency(a, { code: '000000' });
     expect((await risks(a.id)).map((r) => r.kind)).toContain('break_glass_attempts');
     const locked = await emergency(a);       // right credentials, but locked for 15 minutes
     expect(locked.r.status).toBe(401);

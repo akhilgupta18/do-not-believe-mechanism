@@ -160,6 +160,26 @@ interface ConnectorConn {
   overCap: number;
 }
 
+/**
+ * A control message of a connector, or null. Connectors are not trusted here: an exception in a socket handler ends the
+ * whole process, so one hijacked connector (`null` is valid JSON) would take the gateway down for everyone.
+ */
+export function controlMessage(raw: string): { t?: string; sid: number; msg?: string; win?: number; n?: number } | null {
+  let m: Record<string, unknown> | null;
+  try { m = JSON.parse(raw) as Record<string, unknown> | null; } catch { return null; }
+  if (!m || typeof m !== 'object' || typeof m.sid !== 'number') return null;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return { t: typeof m.t === 'string' ? m.t : undefined, sid: m.sid, msg: typeof m.msg === 'string' ? m.msg.slice(0, 300) : undefined, win: num(m.win), n: num(m.n) };
+}
+
+/** WebSocket close reasons may have 123 BYTES; a longer one throws, and the connection would stay open. */
+export function closeReason(text: string): string {
+  const b = Buffer.from(text);
+  if (b.length <= 123) return text;
+  let end = 120; while ((b[end]! & 0xc0) === 0x80) end--;   // not in the middle of a character
+  return b.subarray(0, end).toString('utf8');
+}
+
 /** No connector of the group has a stream channel on any replica (old connector, or all offline). */
 export class NoStreamError extends Error {
   readonly code = 'DNB_NO_STREAM';
@@ -211,9 +231,8 @@ export class StreamHub {
         if (s) s.deliver(buf.subarray(4));
         return;
       }
-      let m: { t?: string; sid?: number; msg?: string; win?: number; n?: number };
-      try { m = JSON.parse(String(data)); } catch { return; }
-      if (typeof m.sid !== 'number') return;
+      const m = controlMessage(String(data));
+      if (!m) return;
       if (m.t === 'opened' || m.t === 'error') {
         const p = conn.pending.get(m.sid);
         // Opened after we gave up (open timeout) or for a sid we never asked for: tell the connector to

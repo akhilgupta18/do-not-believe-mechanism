@@ -89,6 +89,7 @@ export async function housekeeping(d: AppDeps): Promise<void> {
   if (!await d.cluster.lease('housekeeping', 3000)) return;
   await d.db.query(`DELETE FROM device_posture_checks WHERE created_at < now() - make_interval(days => $1)`, [POSTURE_HISTORY_DAYS]);
   await d.db.query(`DELETE FROM agent_tokens WHERE expires_at < now() - interval '7 days'`);
+  await d.db.query(`DELETE FROM sign_in_browsers WHERE expires_at < now()`);
   await d.db.query(`DELETE FROM device_enrollments WHERE device_id IS NULL AND expires_at < now() - interval '30 days'`);
 }
 

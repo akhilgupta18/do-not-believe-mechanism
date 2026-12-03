@@ -105,17 +105,29 @@ export async function broadcastAgentKill(db: Db, agentIds: string[]): Promise<vo
 }
 
 /** Codes that reflect the agent's own behaviour (counted towards automatic suspension). */
-const BEHAVIOURAL = new Set(['NOT_ENTITLED', 'EXPLICIT_DENY', 'API_NOT_ALLOWED', 'IP_NOT_ALLOWED', 'DELEGATION_SCOPE', 'DELEGATION_REQUIRED', 'DELEGATOR_NOT_ENTITLED', 'SENSITIVITY_GUARDRAIL', 'RATE_LIMITED']);
+const BEHAVIOURAL = new Set(['NOT_ENTITLED', 'EXPLICIT_DENY', 'API_NOT_ALLOWED', 'IP_NOT_ALLOWED', 'DELEGATION_SCOPE', 'DELEGATION_REQUIRED', 'DELEGATOR_NOT_ENTITLED', 'SENSITIVITY_GUARDRAIL', 'RATE_LIMITED',
+  'UNKNOWN_APP', 'AMBIGUOUS_REQUEST', 'INVALID_DELEGATION']);   // looking around: app names that don't exist, odd paths, guessed delegations
+/** Refusals of one agent that are written to the audit log, per minute: a flood must not fill the database. */
+export const LOGGED_REFUSALS_PER_MINUTE = 60;
+/** While many agents misbehave together, this many refusals suspend an agent. */
+export const SWARM_DENY_THRESHOLD = 5;
+const WINDOW_MS = 5 * 60_000; const SWARM_MS = 15 * 60_000;
 
 /**
  * Per-replica runtime safeguards: per-agent request budget (policy obligation `requestsPerMinute`)
  * and automatic suspension of an agent that keeps hitting policy denials (prompt-injected or
  * misbehaving AI agents probing for access): N behavioural denials in 5 minutes → agent disabled,
  * all its tokens revoked, high-severity risk signal, audit event.
+ *
+ * A swarm: many agents of one organization that each stay below that number. The refusals of all agents together are
+ * counted too; beyond `DNB_AGENT_SWARM_THRESHOLD` administrators are alerted, and for 15 minutes each agent that goes on
+ * is suspended after a few refusals. Agents that do only what they may are not affected.
  */
 export class AgentGuard {
   private denials = new Map<string, number[]>();
   readonly threshold = envNumber('DNB_AGENT_DENY_THRESHOLD', 20, { min: 1 });
+  readonly swarmThreshold = envNumber('DNB_AGENT_SWARM_THRESHOLD', 100, { min: 1 });
+  private tenants = new Map<string, { recent: { at: number; agent: string }[]; until: number }>();
   private live = new Map<string, Set<() => void>>();
   private d: Pick<AppDeps, 'db' | 'audit'>;
   constructor(d: Pick<AppDeps, 'db' | 'audit'>) { this.d = d; }
@@ -138,19 +150,36 @@ export class AgentGuard {
     for (const [id, s] of this.live) if (!agentIds || agentIds.includes(id)) { for (const f of [...s]) f(); s.clear(); }
   }
 
-  async denied(p: AgentPrincipal, code: string): Promise<boolean> {
+  /** Count a refusal towards the organization's total; true while it has a swarm. */
+  private async swarm(tenantId: string, agentId: string, now: number): Promise<boolean> {
+    const t = this.tenants.get(tenantId) ?? { recent: [], until: 0 }; this.tenants.set(tenantId, t);
+    if (now < t.until) return true;
+    t.recent = t.recent.filter((x) => now - x.at < WINDOW_MS); t.recent.push({ at: now, agent: agentId });
+    if (t.recent.length < this.swarmThreshold) return false;
+    const agents = new Set(t.recent.map((x) => x.agent)).size;
+    if (agents < 2) { t.recent.shift(); return false; }   // one agent alone has its own limit
+    const count = t.recent.length; t.recent = []; t.until = now + SWARM_MS;   // set before the first await: one alert per swarm
+    const reason = `${count} refused requests by ${agents} agents within 5 minutes: they may be controlled together. For 15 minutes, agents that go on are suspended after ${SWARM_DENY_THRESHOLD} refusals. To stop all agents now, use the kill switch on the Agents page.`;
+    await this.d.db.query(`INSERT INTO risk_signals (id, tenant_id, kind, severity, description, source) VALUES ($1,$2,'agent_swarm','critical',$3,'platform')`, [newId('risk'), tenantId, reason]);
+    await this.d.audit.record({ tenantId, actor: { type: 'system', label: 'agent safeguard' }, action: 'agent.swarm_detected', result: 'info', target: { type: 'tenant', id: tenantId, label: `${agents} agents` }, reason, details: { refusals: count, agents } });
+    return true;
+  }
+
+  async denied(p: Pick<AgentPrincipal, 'agentId' | 'agentName' | 'tenantId'> & { delegation?: { userEmail: string } | null }, code: string): Promise<boolean> {
     if (!BEHAVIOURAL.has(code)) return false;
     const now = Date.now();
-    const list = (this.denials.get(p.agentId) ?? []).filter((t) => now - t < 5 * 60_000);
+    const list = (this.denials.get(p.agentId) ?? []).filter((t) => now - t < WINDOW_MS);
     list.push(now); this.denials.set(p.agentId, list);
-    if (list.length < this.threshold) return false;
+    const limit = await this.swarm(p.tenantId, p.agentId, now) ? Math.min(this.threshold, SWARM_DENY_THRESHOLD) : this.threshold;
+    if (list.length < limit) return false;
     this.denials.delete(p.agentId);
     const reason = `Automatically suspended: ${list.length} denied requests in 5 minutes (possible prompt injection or misuse).`;
     const done = await this.d.db.one(`UPDATE agents SET status = 'disabled', disabled_reason = $2, updated_at = now() WHERE id = $1 AND status = 'active' RETURNING id`, [p.agentId, reason]);
     if (!done) return false;
     await this.d.db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE agent_id = $1 AND revoked_at IS NULL`, [p.agentId]);
-    await this.d.db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'agent_anomaly','high',$4,'platform')`,
-      [newId('risk'), p.tenantId, p.delegation?.userId ?? null, `Agent "${p.agentName}": ${reason}`]);
+    // Not on the account of the person it acted for: a hijacked agent could get them locked out of their own apps.
+    await this.d.db.query(`INSERT INTO risk_signals (id, tenant_id, kind, severity, description, source) VALUES ($1,$2,'agent_anomaly','high',$3,'platform')`,
+      [newId('risk'), p.tenantId, `Agent "${p.agentName}"${p.delegation ? ` (acting for ${p.delegation.userEmail})` : ''}: ${reason}`]);
     await this.d.audit.record({ tenantId: p.tenantId, actor: { type: 'system', label: 'agent safeguard' }, action: 'agent.auto_suspended', result: 'success', target: { type: 'agent', id: p.agentId, label: p.agentName }, reason });
     this.closeAll([p.agentId]);
     await broadcastAgentKill(this.d.db, [p.agentId]);

@@ -252,7 +252,15 @@ export default async function appRoutes(app: FastifyInstance) {
     if (!row) throw notFound('Application');
     if (!canWriteApp(a, row)) throw new AppError('FORBIDDEN', 'Only the application owner or a security admin can publish this app.');
     if (!row.connector_group_id) throw new AppError('VALIDATION_FAILED', 'Assign a connector group before publishing.');
-    const hasPolicy = (await loadPolicies(db, a.tenantId)).some((p) => p.enabled && p.effect === 'allow' && (p.targets.all || p.targets.applications?.includes(row.id) || p.targets.sensitivities?.includes(row.sensitivity)));
+    const allows = (await loadPolicies(db, a.tenantId)).filter((p) => p.enabled && p.effect === 'allow');
+    const named = allows.some((p) => p.targets.applications?.includes(row.id));
+    const general = allows.some((p) => p.targets.all || p.targets.sensitivities?.includes(row.sensitivity));
+    // The owner chose the address and the sensitivity. If a general policy ("staff → all low-sensitivity apps") opens the
+    // app at once, nobody else has looked at it: another name for the payroll server would be a way around its policy.
+    if (general && !named && !can(a, 'apps:write')) {
+      throw new AppError('FORBIDDEN', 'A general policy would open this app to people right away, so a security admin has to check and publish it. Or request a policy for this app: once it is approved, you can publish.', { reason: 'ADMIN_REVIEW_REQUIRED' });
+    }
+    const hasPolicy = named || general;
     await db.query(`UPDATE applications SET status = 'published', updated_at = now() WHERE id = $1`, [row.id]);
     await audit.record({ ...auditBase(req), action: 'app.published', result: 'success', target: { type: 'application', id: row.id, label: row.name } });
     return { ok: true, warning: hasPolicy ? undefined : 'Published, but no allow policy covers this app yet, so nobody can access it (default deny). Create a policy next.' };

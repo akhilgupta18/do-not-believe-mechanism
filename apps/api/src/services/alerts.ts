@@ -18,8 +18,8 @@ export const ALERT_CATEGORIES = ['emergency', 'lockouts', 'connectors', 'backups
 export type AlertCategory = (typeof ALERT_CATEGORIES)[number];
 
 const ACTIONS: Record<AlertCategory, string[]> = {
-  emergency: ['auth.break_glass', 'break_glass.created', 'break_glass.deleted', 'break_glass.resealed', 'app.emergency_mode_started', 'app.emergency_mode_extended', 'app.emergency_mode_ended', 'app.emergency_mode_expired'],
-  lockouts: ['user.locked'],
+  emergency: ['auth.break_glass', 'break_glass.created', 'break_glass.deleted', 'break_glass.resealed', 'app.emergency_mode_started', 'app.emergency_mode_extended', 'app.emergency_mode_ended', 'app.emergency_mode_expired', 'agent.swarm_detected', 'agent.kill_switch_on', 'agent.kill_switch_off'],
+  lockouts: ['user.locked', 'agent.auto_suspended'],
   connectors: ['connector.heartbeat_failed', 'connector.healthy'],
   backups: ['backup.failed', 'backup.overdue', 'backup.recovered'],
   requests: ['policy.requested'],
@@ -50,6 +50,10 @@ export function describe(e: EventRow): { title: string; detail: string } {
     'app.emergency_mode_ended': ['Emergency mode ended', `${what}: ended${by}. Normal device checks apply again.`],
     'app.emergency_mode_expired': ['Emergency mode ended', `${what}: reached its end time. Normal device checks apply again.`],
     'user.locked': ['Account locked', `${what}:${why || ' too many failed sign-ins.'}${e.source_ip ? ` Last attempt${from}.` : ''}`],
+    'agent.auto_suspended': ['AI agent suspended', `${what}:${why}`],
+    'agent.swarm_detected': ['Many AI agents are being refused', `${what}:${why}`],
+    'agent.kill_switch_on': ['All AI agents stopped', `The kill switch was turned on${by}.${why}`],
+    'agent.kill_switch_off': ['AI agents allowed again', `The kill switch was turned off${by}.${why}`],
     'connector.heartbeat_failed': ['Connector offline', `${what} stopped responding. Apps that only this connector serves are unreachable.`],
     'connector.healthy': ['Connector back online', `${what} is working again.`],
     'backup.failed': ['Database backup failed', 'The last scheduled backup failed. The reason is on the Overview page (super admins).'],

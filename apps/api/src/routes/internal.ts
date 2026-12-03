@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
 import { verifyInternal } from '../services/cluster.ts';
-import { waitForSocket } from '../services/streams.ts';
+import { closeReason, waitForSocket } from '../services/streams.ts';
 import { EventEmitter } from 'node:events';
 import { TunnelTimeoutError, type TunnelJob } from '../services/tunnel.ts';
 
@@ -56,7 +56,7 @@ export default async function internalRoutes(app: FastifyInstance) {
       const q = req.query as Record<string, string>;
       let stream;
       try { stream = await streams.open(q.group!, q.app!, q.host!, Number(q.port), { localOnly: true }); }
-      catch (e) { socket.close(4503, (e as Error).message.slice(0, 120)); return; }
+      catch (e) { socket.close(4503, closeReason((e as Error).message)); return; }
       if (gone || socket.readyState !== socket.OPEN) { stream.end(); return; }
       socket.resume();
       // Wire synchronously (no await between open and listeners): see routes/tunnel.ts.
@@ -72,7 +72,7 @@ export default async function internalRoutes(app: FastifyInstance) {
         socket.send(d);
         if (socket.bufferedAmount >= 4 * 1024 * 1024) { stream.pause(); waitForSocket(socket, relayDrain); }
       });
-      stream.on('close', (why?: string) => { if (socket.readyState === socket.OPEN) socket.close(1000, (why ?? 'closed').slice(0, 120)); });
+      stream.on('close', (why?: string) => { if (socket.readyState === socket.OPEN) socket.close(1000, closeReason(why ?? 'closed')); });
       socket.on('close', () => stream.end());
       socket.send('opened');
     });

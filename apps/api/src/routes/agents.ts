@@ -80,6 +80,8 @@ export default async function agentRoutes(app: FastifyInstance) {
     await db.query(`UPDATE agents SET name = COALESCE($3, name), description = COALESCE($4, description), status = COALESCE($5, status), token_ttl_seconds = COALESCE($6, token_ttl_seconds),
                       disabled_reason = CASE WHEN $5 = 'disabled' THEN $7 WHEN $5 = 'active' THEN NULL ELSE disabled_reason END, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
       [a.tenantId, ag.id, body.name ?? null, body.description ?? null, body.status ?? null, body.tokenTtlSeconds ?? null, body.reason ?? `Disabled by ${a.email}`]);
+    // A token requested at the very moment of the stop must not come back to life with the agent.
+    if (body.status === 'active' && ag.status === 'disabled') await revokeTokens(ag.id);
     if (body.status === 'disabled') { await revokeTokens(ag.id); guard.closeAll([ag.id]); await broadcastAgentKill(db, [ag.id]); }
     await audit.record({ ...auditBase(req), action: body.status === 'disabled' ? 'agent.disabled' : body.status === 'active' && ag.status === 'disabled' ? 'agent.enabled' : 'agent.updated', result: 'success', target: { type: 'agent', id: ag.id, label: ag.name }, reason: body.reason });
     return { ok: true };
@@ -131,9 +133,9 @@ export default async function agentRoutes(app: FastifyInstance) {
   }, async (req, _r, { body }) => {
     const a = requirePerm(req, 'agents:write');
     await db.query(`UPDATE tenants SET settings = settings || jsonb_build_object('agentsSuspended', $2::boolean, 'agentsSuspendedReason', $3::text), updated_at = now() WHERE id = $1`, [a.tenantId, body.suspended, body.suspended ? (body.reason ?? `Suspended by ${a.email}`) : null]);
-    let revoked = 0;
+    // Also when it is lifted: no token issued around the moment of the stop survives it.
+    const revoked = (await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL RETURNING id`, [a.tenantId])).length;
     if (body.suspended) {
-      revoked = (await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL RETURNING id`, [a.tenantId])).length;
       const ids = (await db.query<{ id: string }>(`SELECT id FROM agents WHERE tenant_id = $1`, [a.tenantId])).map((x) => x.id);
       guard.closeAll(ids); await broadcastAgentKill(db, ids);
     }

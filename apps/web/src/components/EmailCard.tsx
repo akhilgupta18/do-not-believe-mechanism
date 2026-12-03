@@ -96,8 +96,8 @@ export function EmailCard() {
 }
 
 export const CATEGORIES = [
-  { key: 'emergency', label: 'Emergency access', description: 'An emergency account is used or changed, or emergency mode is turned on or off for an app.' },
-  { key: 'lockouts', label: 'Locked accounts', description: 'Too many wrong passwords or authenticator codes.' },
+  { key: 'emergency', label: 'Emergency access', description: 'An emergency account is used or changed, emergency mode is turned on or off for an app, many AI agents misbehave together, or the kill switch is used.' },
+  { key: 'lockouts', label: 'Locked accounts', description: 'Too many wrong passwords or authenticator codes, or an AI agent was suspended.' },
   { key: 'connectors', label: 'Connectors', description: 'A connector goes offline or comes back.' },
   { key: 'backups', label: 'Backups', description: 'A database backup fails, is overdue, or works again.' },
   { key: 'requests', label: 'Approval requests', description: 'An application owner asks for a policy that needs your approval.' },

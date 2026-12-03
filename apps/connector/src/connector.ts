@@ -183,9 +183,9 @@ export class Connector {
       } else if (!sock.write(payload)) ws.pause?.(); // legacy broker: channel-level backpressure
       return;
     }
-    let m: { t?: string; sid?: number; appId?: string; host?: string; port?: number; win?: number; n?: number };
+    let m: { t?: string; sid?: number; appId?: string; host?: string; port?: number; win?: number; n?: number } | null;
     try { m = JSON.parse(String(data)); } catch { return; }
-    if (typeof m.sid !== 'number') return;
+    if (typeof m?.sid !== 'number') return;
     const sid = m.sid;
     const send = (o: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
     // destroySoon: bytes already handed over (the end of an upload) still reach the app before it closes.

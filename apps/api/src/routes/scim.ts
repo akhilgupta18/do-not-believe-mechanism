@@ -382,10 +382,11 @@ function patchOps(body: unknown): { op: string; path?: string; value?: unknown }
   const b = (body ?? {}) as { schemas?: string[]; Operations?: unknown[] };
   if (!Array.isArray(b.Operations) || b.Operations.length > 100) throw new ScimError(400, 'PATCH requires an Operations array (max 100).', 'invalidSyntax');
   return b.Operations.map((o) => {
-    const op = o as { op?: string; path?: string; value?: unknown };
+    const op = (o ?? {}) as { op?: string; path?: string; value?: unknown };
+    if (op.path !== undefined && op.path !== null && typeof op.path !== 'string') throw new ScimError(400, 'path must be text.', 'invalidPath');
     const name = String(op.op ?? '').toLowerCase();
     if (!['add', 'remove', 'replace'].includes(name)) throw new ScimError(400, `Unsupported op "${op.op}".`, 'invalidSyntax');
-    return { op: name, path: op.path, value: op.value };
+    return { op: name, path: op.path ?? undefined, value: op.value };
   });
 }
 

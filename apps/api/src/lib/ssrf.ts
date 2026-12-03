@@ -57,6 +57,22 @@ export function isInternalSource(ip: string): boolean {
   return isIP(bare) === 6 && INTERNAL.check(bare, 'ipv6');
 }
 
+/**
+ * Who a per-address limit counts. One IPv6 customer has at least a /64 (2^64 addresses) and could use a new address for
+ * every request, so the whole /64 counts as one; IPv4 addresses written as IPv6 count as the IPv4 address.
+ */
+export function rateKey(ip: string): string {
+  const bare = ip.replace(/^\[|\]$/g, '').split('%')[0]!;
+  if (isIP(bare) !== 6) return bare;
+  const v4 = embeddedIPv4(bare);
+  if (v4) return v4;
+  const [head = '', tail] = bare.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => Number.parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
+
 export async function assertSafeOutboundUrl(raw: string, allowPrivate: boolean): Promise<URL> {
   let u: URL;
   try { u = new URL(raw); } catch { throw new AppError('VALIDATION_FAILED', 'Enter a valid URL, e.g. https://login.example.com'); }

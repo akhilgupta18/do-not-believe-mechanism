@@ -1,3 +1,4 @@
+import { forgetBrowsers } from '../services/signInBrowsers.ts';
 import type { FastifyInstance } from 'fastify';
 import { assertQuota } from '../services/tenant.ts';
 import { z } from 'zod';
@@ -170,6 +171,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
     const u = await db.one<{ email: string }>(`SELECT email FROM users WHERE tenant_id = $1 AND id = $2 AND kind = 'person'`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     const s = await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id`, [req.params.id]);
+    await forgetBrowsers(db, req.params.id!);
     const as = await db.query(`UPDATE access_sessions SET terminated_at = now(), terminated_by = $2, termination_reason = 'revoked by admin' WHERE user_id = $1 AND terminated_at IS NULL RETURNING id`, [req.params.id, a.userId]);
     await audit.record({ ...auditBase(req), action: 'user.sessions_revoked', result: 'success', target: { type: 'user', id: req.params.id, label: u.email }, details: { userSessions: s.length, accessSessions: as.length } });
     return { userSessions: s.length, accessSessions: as.length };
@@ -179,10 +181,11 @@ export default async function directoryRoutes(app: FastifyInstance) {
     const a = requirePerm(req, 'users:write');
     if (a.userId === req.params.id) throw new AppError('FORBIDDEN', 'Ask another administrator to reset your authenticator app.');
     await assertCanManage(db, a, req.params.id!);
-    const u = await db.one<{ email: string }>(`UPDATE users SET mfa_secret_enc = NULL, mfa_enrolled = false, mfa_last_step = NULL, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL, mfa_failures = 0, updated_at = now()
+    const u = await db.one<{ email: string }>(`UPDATE users SET mfa_secret_enc = NULL, mfa_enrolled = false, mfa_last_step = NULL, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL, mfa_failures = 0, mfa_locked_until = NULL, updated_at = now()
                                                WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'person' RETURNING email`, [a.tenantId, req.params.id]);
     if (!u) throw notFound('User');
     const s = await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id`, [req.params.id]);
+    await forgetBrowsers(db, req.params.id!);
     await audit.record({ ...auditBase(req), action: 'user.mfa_reset', result: 'success', target: { type: 'user', id: req.params.id, label: u.email }, details: { sessionsRevoked: s.length } });
     // After a reset the user needs a setup link to enroll again (a password alone is not enough, R16).
     const link = await issueSetupLink(req, a, req.params.id!, u.email);

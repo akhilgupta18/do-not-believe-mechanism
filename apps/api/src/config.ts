@@ -50,6 +50,8 @@ export interface Config {
   signInDiscoveryMissesPerMinute: number;
   /** Default per-agent budget when its policy sets none (cluster-wide). */
   agentRatePerMinute: number;
+  /** All agents of one organization together (cluster-wide). 0 = no limit. */
+  agentTotalRatePerMinute: number;
   /** Hash-chain anchor interval (minutes); anchors stream to SIEM sinks. */
   anchorMinutes: number;
   /** Header in which the ingress forwards the verified mTLS client certificate (URL-encoded PEM). Unset = mTLS not enforced. */
@@ -182,6 +184,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     signInAccountPerMinute: envNumber('DNB_SIGNIN_ACCOUNT_PER_MINUTE', (env === 'test' ? 1000 : 10)),
     signInDiscoveryMissesPerMinute: envNumber('DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE', (env === 'test' ? 1000 : 30)),
     agentRatePerMinute: envNumber('DNB_AGENT_RATE_PER_MINUTE', 600),
+    agentTotalRatePerMinute: envNumber('DNB_AGENT_TOTAL_RATE_PER_MINUTE', 12_000, { min: 0 }),
     anchorMinutes: envNumber('DNB_AUDIT_ANCHOR_MINUTES', 60),
     clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,
     smtpAllowedHosts: (process.env.DNB_SMTP_ALLOWED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),

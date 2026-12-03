@@ -91,7 +91,7 @@
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/emergency-access` | `users:read` | Break-glass accounts and active emergency sessions |
+| GET | `/api/emergency-access` | `settings:read` | Break-glass accounts and active emergency sessions |
 | GET | `/api/emergency-access/status` | `apps:read` | Emergency access banner: active break-glass sessions, accounts to reseal, apps in emergency mode |
 | POST | `/api/emergency-access` | signed in | Create a break-glass account (credentials are returned once) |
 | POST | `/api/emergency-access/:id/reseal` | signed in | Reseal a break-glass account: new credentials (returned once); its sessions end |

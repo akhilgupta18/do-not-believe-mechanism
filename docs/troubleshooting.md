@@ -35,7 +35,8 @@ To try a rule without them: open the policy and use **Simulate**.
 | What you see | What to do |
 |---|---|
 | "Enter your organization" | Use the link with `?org=…`, or [verify your email domain](guides/single-sign-on.md#3-let-people-sign-in-with-just-their-email) |
-| The account is locked | 5 wrong passwords lock it for 15 minutes. Wait. If it wasn't the person, look at the audit log |
+| The account is locked | 5 wrong passwords lock it for 15 minutes. It still opens in a browser where the person has signed in before, with a passkey or with single sign-on. Otherwise wait. If it wasn't the person, look at the audit log |
+| "Very many sign-ins are going on" | Someone is probably guessing passwords on a large scale. Passkeys and single sign-on keep working. [What to do](operations.md#many-bots-at-once) |
 | The code from the authenticator app is refused | Check the phone's clock. Each code works once. [Diagnostics](operations.md#diagnostics) also reports a wrong clock on the server |
 | "Ask IT for a setup link" | **Users → person → MFA setup link**, and send it to them |
 | New or lost phone | **Users → person → Reset authenticator** |

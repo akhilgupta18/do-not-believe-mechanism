@@ -8,7 +8,8 @@
       "notes": [
         "First release. Access to private websites, SSH, databases and other services through a portal, without a VPN and without open ports.",
         "Sign-in with OpenID Connect, SAML, passkeys or an authenticator app, and automatic accounts (SCIM).",
-        "Policies in plain English with simulation and impact preview, device checks for Windows, macOS and Linux, and narrow access for AI agents.",
+        "Policies in plain English with simulation and impact preview, device checks for Windows, macOS and Linux.",
+        "Narrow access for AI agents, with limits that protect people, automatic suspension and a kill switch.",
         "A tamper-evident audit log with streaming to your log system; alerts by email, Slack and Teams.",
         "Emergency accounts, emergency mode, encrypted backups, an update check and a diagnostics command.",
         "Installation on one server with Docker or on Kubernetes with Helm."

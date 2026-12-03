@@ -1,11 +1,14 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { createHash, randomBytes } from 'node:crypto';
 import { hasPermission, ROLE_PERMISSIONS, type AuthStrength, type RoleKey } from '@dnb/shared';
 import { appOrigin } from '../config.ts';
-import { CSRF_COOKIE, SESSION_COOKIE, sessionCookieOpts, setCsrfCookie, type Req, clearOpts } from '../app.ts';
+import { browserCookie, CSRF_COOKIE, SESSION_COOKIE, sessionCookieOpts, setCsrfCookie, type Req, clearOpts } from '../app.ts';
 import type { Db } from '../db/index.ts';
 import { hashPassword, newId, newToken, sha256, totp, verifyPassword, verifyTotp } from '../lib/crypto.ts';
+import { passwordGate } from '../lib/passwordGate.ts';
+import { rateKey } from '../lib/ssrf.ts';
+import { BROWSER_DAYS, browserFailed, knownBrowser, rememberBrowser } from '../services/signInBrowsers.ts';
 import { AppError } from '../lib/errors.ts';
 import { auditBase, requireAuth, route, safeName, denyInEmergencySession } from '../lib/http.ts';
 import { getSettings, resolveLoginTenant } from '../services/tenant.ts';
@@ -35,9 +38,15 @@ export default async function authRoutes(app: FastifyInstance) {
     setCsrfCookie(reply, config);
   };
 
+  const BROWSER = browserCookie(config);
+  const remember = async (req: FastifyRequest, reply: FastifyReply, u: { tenantId: string; userId: string }) => {
+    const token = await rememberBrowser(db, req.cookies[BROWSER], u);
+    reply.setCookie(BROWSER, token, sessionCookieOpts(config, BROWSER_DAYS * 86_400));   // never `return reply`: awaiting a reply waits for the response
+  };
+
   route(app, { method: 'GET', url: '/api/auth/session', summary: 'Current session, user, permissions and CSRF token', tag: 'Auth', auth: 'none', query: z.object({ org: z.string().max(40).optional() }) }, async (req, reply, { query }) => {
     // Naming organizations here is the same discovery as /api/auth/providers: same per-IP budget.
-    if (query.org && !req.auth && !app.deps.limiter.take(`disc:${req.clientIp}`, config.signInIpPerMinute)) throw new AppError('RATE_LIMITED', 'Too many lookups. Wait a minute and try again.');
+    if (query.org && !req.auth && !app.deps.limiter.take(`disc:${rateKey(req.clientIp)}`, config.signInIpPerMinute)) throw new AppError('RATE_LIMITED', 'Too many lookups. Wait a minute and try again.');
     const csrf = req.cookies[CSRF_COOKIE] ?? setCsrfCookie(reply, config);
     const tenant = req.auth
       ? await db.one<{ id: string; name: string; slug: string }>('SELECT id, name, slug FROM tenants WHERE id = $1', [req.auth.tenantId])
@@ -70,7 +79,7 @@ export default async function authRoutes(app: FastifyInstance) {
     // Enumeration (which organization owns which domain or slug) is mostly MISSES; an office signing in
     // through one NAT address looks up the same, existing organization (hits). So misses get a tight
     // per-IP budget and hits only the office-sized per-route limit.
-    if (!t && (query.org || query.email) && !app.deps.limiter.take(`disc-miss:${req.clientIp}`, config.signInDiscoveryMissesPerMinute)) {
+    if (!t && (query.org || query.email) && !app.deps.limiter.take(`disc-miss:${rateKey(req.clientIp)}`, config.signInDiscoveryMissesPerMinute)) {
       throw new AppError('RATE_LIMITED', 'Too many lookups. Wait a minute and try again.');
     }
     if (!t) return { local: false, providers: [], organizationRequired: true, ...(query.org ? { organizationNotFound: true } : {}) };
@@ -91,7 +100,8 @@ export default async function authRoutes(app: FastifyInstance) {
       rateLimit: { max: config.signInIpPerMinute, timeWindow: '1 minute' },
       body: z.object({ email: z.string().email().max(254), password: z.string().min(1).max(256), organization: z.string().max(40).optional() }),
     }, async (req, reply, { body }) => {
-      if (!app.deps.limiter.take(`login:${req.clientIp}:${sha256(body.email.toLowerCase())}`, config.signInAccountPerMinute)) {
+      if (!req.cookies[BROWSER]) passwordGate.refuseIfFull();
+      if (!app.deps.limiter.take(`login:${rateKey(req.clientIp)}:${sha256(body.email.toLowerCase())}`, config.signInAccountPerMinute)) {
         throw new AppError('RATE_LIMITED', 'Too many sign-in attempts for this account. Wait a minute and try again.');
       }
       const tenant = await resolveLoginTenant(db, { slug: body.organization, email: body.email });
@@ -103,8 +113,8 @@ export default async function authRoutes(app: FastifyInstance) {
       const tenantId = tenant.id;
       const settings = await getSettings(db, tenantId);
       // Emergency (break-glass) accounts never sign in here: only through /api/auth/emergency, which raises the alarms.
-      const u = await db.one<{ id: string; email: string; status: string; password_hash: string | null; mfa_enrolled: boolean; failed_logins: number; locked_until: Date | null }>(
-        `SELECT id, email, status, password_hash, mfa_enrolled, failed_logins, locked_until FROM users
+      const u = await db.one<{ id: string; email: string; status: string; password_hash: string | null; mfa_enrolled: boolean; failed_logins: number; locked_until: Date | null; mfa_locked_until: Date | null }>(
+        `SELECT id, email, status, password_hash, mfa_enrolled, failed_logins, locked_until, mfa_locked_until FROM users
           WHERE tenant_id = $1 AND lower(email) = lower($2) AND deleted_at IS NULL AND kind = 'person'`, [tenantId, body.email]);
       const fail = async (reason: string, msg = 'Email or password is incorrect. After several failed attempts, password sign-in pauses for 15 minutes (passkeys keep working).') => {
         metrics.failedLogins.inc({ reason });
@@ -112,11 +122,16 @@ export default async function authRoutes(app: FastifyInstance) {
         throw new AppError('INVALID_CREDENTIALS', msg);
       };
       if (!settings.localLoginEnabled) await fail('local_login_disabled', 'Password sign-in is disabled. Use your organization\'s single sign-on.');
-      const ok = await verifyPassword(body.password, u?.password_hash);
+      const browser = u ? await knownBrowser(db, req.cookies[BROWSER], u.id) : undefined;
+      const ok = await passwordGate.run(!!browser, () => verifyPassword(body.password, u?.password_hash));
       if (!u) return fail('unknown_user');
       // Same answer as a wrong password: a distinct "locked" message would reveal which accounts exist.
-      if (u.locked_until && new Date(u.locked_until) > new Date()) return fail('locked');
+      // Wrong guesses elsewhere don't lock a browser this person has used before (it has its own count). Wrong codes after the
+      // right password lock every browser: then someone else knows the password.
+      const until = browser ? u.mfa_locked_until : u.locked_until;
+      if (browser?.locked || (until && new Date(until) > new Date())) return fail('locked');
       if (u.status !== 'active') return fail('user_not_active');
+      if (!ok && browser) { await browserFailed(db, browser.hash, u.id, MAX_FAILED, LOCK_MINUTES); return fail('bad_password'); }
       if (!ok) {
         // A lock that has expired starts a fresh count (otherwise one typo re-locks the account).
         // ONE atomic statement: concurrent wrong guesses can't all read the same count and stay under the limit.
@@ -136,11 +151,13 @@ export default async function authRoutes(app: FastifyInstance) {
         }
         return fail('bad_password');
       }
-      await db.query('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [u.id]);
+      // From a known browser the strangers' count stays: otherwise each sign-in would give them five more guesses.
+      if (!browser) await db.query('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [u.id]);
       const state = u.mfa_enrolled ? 'mfa_pending' : 'active';
       const s = await createUserSession(db, { tenantId, userId: u.id, authStrength: 'password', state, ip: req.clientIp, ua: req.headers['user-agent'], ttlMinutes: config.sessionTtlMinutes });
       await issue(reply, s, state);
       if (state === 'active') {
+        await remember(req, reply, { tenantId, userId: u.id });
         await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [u.id]);
         metrics.logins.inc({ method: 'password' });
         await audit.record({ ...auditBase(req), tenantId, actor: { type: 'user', id: u.id, label: u.email }, action: 'auth.login', result: 'success', target: { type: 'user', id: u.id, label: u.email }, details: { method: 'password', authStrength: 'password' } });
@@ -154,13 +171,13 @@ export default async function authRoutes(app: FastifyInstance) {
   route(app, {
     method: 'POST', url: '/api/auth/mfa', summary: 'Complete the MFA challenge (TOTP)', tag: 'Auth',
     // Per half-signed-in session (not per IP); the account-wide failure counter bounds guessing.
-    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute', keyGenerator: (req) => `mfa:${sha256(req.cookies?.[SESSION_COOKIE] ?? req.ip)}` },
+    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute', keyGenerator: (req) => `mfa:${sha256(req.cookies?.[SESSION_COOKIE] ?? rateKey(req.ip))}` },
     body: z.object({ code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code from your authenticator app') }),
   }, async (req, reply, { body }) => {
     const a = req.auth;
     if (!a || a.state !== 'mfa_pending') throw new AppError('UNAUTHENTICATED', 'Your sign-in expired. Please start again.');
-    const u = await db.one<{ id: string; email: string; mfa_secret_enc: string | null; mfa_last_step: string | null; locked: boolean }>('SELECT id, email, mfa_secret_enc, mfa_last_step, COALESCE(locked_until > now(), false) AS locked FROM users WHERE id = $1', [a.userId]);
-    if (u?.locked) {
+    const u = await db.one<{ id: string; email: string; mfa_secret_enc: string | null; mfa_last_step: string | null; locked: boolean; mfa_locked: boolean }>('SELECT id, email, mfa_secret_enc, mfa_last_step, COALESCE(locked_until > now(), false) AS locked, COALESCE(mfa_locked_until > now(), false) AS mfa_locked FROM users WHERE id = $1', [a.userId]);
+    if (u?.mfa_locked || (u?.locked && !await knownBrowser(db, req.cookies[BROWSER], a.userId))) {
       // A locked account can't finish sign-ins started before the lock (pending sessions opened in advance).
       await db.query('UPDATE user_sessions SET revoked_at = now() WHERE id = $1', [a.sessionId]);
       reply.clearCookie(SESSION_COOKIE, clearOpts(config));
@@ -184,7 +201,7 @@ export default async function authRoutes(app: FastifyInstance) {
         reply.clearCookie(SESSION_COOKIE, clearOpts(config));
       }
       if (accountLocked) {
-        await db.query(`UPDATE users SET locked_until = now() + make_interval(mins => $2::int), mfa_failures = 0 WHERE id = $1`, [a.userId, LOCK_MINUTES]);
+        await db.query(`UPDATE users SET locked_until = now() + make_interval(mins => $2::int), mfa_locked_until = now() + make_interval(mins => $2::int), mfa_failures = 0 WHERE id = $1`, [a.userId, LOCK_MINUTES]);
         // End EVERY half-finished sign-in of this account, not just this one.
         await db.query(`UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND state = 'mfa_pending' AND revoked_at IS NULL`, [a.userId]);
         await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'mfa_bruteforce','high',$4,'platform')`,
@@ -201,6 +218,7 @@ export default async function authRoutes(app: FastifyInstance) {
     await db.query('UPDATE user_sessions SET revoked_at = now() WHERE id = $1', [a.sessionId]);
     const s = await createUserSession(db, { tenantId: a.tenantId, userId: a.userId, authStrength: 'mfa', state: 'active', ip: req.clientIp, ua: req.headers['user-agent'], ttlMinutes: config.sessionTtlMinutes });
     await issue(reply, s, 'active');
+    await remember(req, reply, { tenantId: a.tenantId, userId: a.userId });
     await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [a.userId]);
     metrics.logins.inc({ method: 'password+totp' });
     await audit.record({ ...auditBase(req), action: 'auth.mfa_challenge', result: 'success', target: { type: 'user', id: a.userId, label: a.email } });
@@ -246,7 +264,7 @@ export default async function authRoutes(app: FastifyInstance) {
     // Consume the invitation atomically: of two concurrent submits only one sets the password and signs in.
     const done = await db.query(`UPDATE users SET password_hash = $2, status = 'active', invite_token_hash = NULL, invite_expires_at = NULL, display_name = COALESCE($3, display_name), updated_at = now()
                                   WHERE id = $1 AND invite_token_hash = $4 AND status = 'invited' RETURNING id`,
-      [u.id, await hashPassword(body.password), body.displayName ?? null, sha256(body.token)]);
+      [u.id, await passwordGate.run(true, () => hashPassword(body.password)), body.displayName ?? null, sha256(body.token)]);
     if (done.length === 0) throw new AppError('NOT_FOUND', 'This invitation link is invalid or has expired. Ask your administrator for a new one.');
     await audit.record({ tenantId: u.tenant_id, actor: { type: 'user', id: u.id, label: u.email }, action: 'user.invite_accepted', result: 'success', sourceIp: req.clientIp, requestId: req.id, target: { type: 'user', id: u.id, label: u.email } });
     // SSO-only organization: the account is activated, but people sign in through the IdP. Super admins
@@ -260,6 +278,7 @@ export default async function authRoutes(app: FastifyInstance) {
     // (threat model R16: later, a password alone is not enough to enroll one).
     await db.query(`UPDATE user_sessions SET mfa_setup_until = now() + interval '30 minutes' WHERE id = $1`, [s.id]);
     await issue(reply, s, 'active');
+    await remember(req, reply, { tenantId: u.tenant_id, userId: u.id });
     return { ok: true, mfaSetupMinutes: 30 };
   });
 

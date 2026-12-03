@@ -1,3 +1,4 @@
+import { InFlight } from '../services/rateLimit.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { scopeToTenant } from '../db/scope.ts';
 import type { WebSocket } from 'ws';
@@ -7,8 +8,8 @@ import { newToken, sha256 } from '../lib/crypto.ts';
 import { AppError } from '../lib/errors.ts';
 import { route } from '../lib/http.ts';
 import { isGranted } from '../services/access.ts';
-import { AGENT_TOKEN_PREFIX, decideAgent, resolveAgentToken } from '../services/agents.ts';
-import { waitForSocket } from '../services/streams.ts';
+import { LOGGED_REFUSALS_PER_MINUTE, AGENT_TOKEN_PREFIX, decideAgent, resolveAgentToken } from '../services/agents.ts';
+import { closeReason, waitForSocket } from '../services/streams.ts';
 import { keepAlive } from '@dnb/shared/keepalive';
 import { EventEmitter } from 'node:events';
 import { loadUserFacts, type AppFacts, type DeviceRow } from '../services/context.ts';
@@ -36,7 +37,13 @@ interface TunnelSession {
 /** Consecutive failed re-checks (database unreachable) tolerated before a tunnel fails closed. */
 export const RECHECK_FAILURES_TOLERATED = 3;
 
+/** Connections one person or agent may have open at the same time (per replica): each can buffer megabytes. */
+export const MAX_TUNNELS = 200;
+/** All agents of one organization together. */
+export const MAX_AGENT_TUNNELS = 1000;
+
 export default async function tunnelRoutes(app: FastifyInstance) {
+  const inFlight = new InFlight();
   const { db, audit, config, streams, access, metrics } = app.deps;
   const recheckMs = Math.max(1, config.reverifySeconds) * 1000;
 
@@ -145,12 +152,12 @@ export default async function tunnelRoutes(app: FastifyInstance) {
       const actor = { type: 'agent' as const, id: p.agentId, label: p.agentName };
       const decision = await decideAgent(app.deps, p, ap, 'connect', req.clientIp);
       if (!isGranted(decision)) {
-        await audit.record({ tenantId: p.tenantId, actor, action: 'agent.request', result: 'denied', target: { type: 'application', id: ap.id, label: ap.name }, sourceIp: req.clientIp, requestId: req.id, reason: decision.reasons.join(' '), details: { tunnel: true, code: decision.code, ...(p.delegation ? { onBehalfOf: p.delegation.userEmail } : {}) } });
+        if (app.deps.limiter.take(`ad:${p.agentId}`, LOGGED_REFUSALS_PER_MINUTE)) await audit.record({ tenantId: p.tenantId, actor, action: 'agent.request', result: 'denied', target: { type: 'application', id: ap.id, label: ap.name }, sourceIp: req.clientIp, requestId: req.id, reason: decision.reasons.join(' '), details: { tunnel: true, code: decision.code, ...(p.delegation ? { onBehalfOf: p.delegation.userEmail } : {}) } });
         await app.deps.agentGuard.denied(p, decision.code);
-        socket.close(WS_CLOSE.denied, (decision.reasons.at(-1) ?? 'access denied').slice(0, 120)); return;
+        socket.close(WS_CLOSE.denied, closeReason(decision.reasons.at(-1) ?? 'access denied')); return;
       }
       // Opening a tunnel spends the same budgets as an API call (per agent and per organization).
-      try { await app.deps.tenantLimiter.check(p.tenantId); } catch { socket.close(WS_CLOSE.denied, 'organization request budget exceeded'); return; }
+      try { await app.deps.tenantLimiter.check(p.tenantId, 'agent'); } catch { socket.close(WS_CLOSE.denied, 'organization request budget exceeded'); return; }
       if (!app.deps.agentGuard.take(p.agentId, decision.obligations.requestsPerMinute ?? app.deps.config.agentRatePerMinute)) { socket.close(WS_CLOSE.denied, 'agent request budget exceeded'); return; }
       ctx = { tenantId: p.tenantId, actor, ap, ref: { agentTokenId: p.tokenId, ...(p.delegation ? { onBehalfOf: p.delegation.userEmail } : {}) }, deviceId: null,
         recheck: async () => {
@@ -168,7 +175,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
       const ap = await db.one<AppFacts & { tenant_id: string }>(`SELECT * FROM applications WHERE id = $1 AND deleted_at IS NULL`, [s.application_id]);
       if (!ap || ap.tenant_id !== s.tenant_id || ap.app_type === 'web') { socket.close(WS_CLOSE.denied, 'application unavailable'); return; }
       const decision = await decide(req, s, ap, true);
-      if (!decision || !isGranted(decision)) { socket.close(WS_CLOSE.denied, (decision?.reasons.at(-1) ?? 'access denied').slice(0, 120)); return; }
+      if (!decision || !isGranted(decision)) { socket.close(WS_CLOSE.denied, closeReason(decision?.reasons.at(-1) ?? 'access denied')); return; }
       ctx = { tenantId: s.tenant_id, actor: { type: 'user', id: s.user_id, label: s.email }, ap, ref: { accessSessionId: s.id }, deviceId: s.device_id,
         recheck: async () => {
           const still = await loadSessionCached(sha256(tok));
@@ -182,11 +189,14 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     }
     const { ap } = ctx;
     if (aborted) return;
+    const release = inFlight.takeAll([[ctx.actor.id, MAX_TUNNELS], ...(ctx.actor.type === 'agent' ? [[`agents:${ctx.tenantId}`, MAX_AGENT_TUNNELS] as [string, number]] : [])]);
+    if (!release) { socket.close(WS_CLOSE.denied, `too many open connections (limit ${MAX_TUNNELS}, all agents together ${MAX_AGENT_TUNNELS})`); return; }
+    socket.once('close', release);
     if (!ap.connector_group_id) { socket.close(WS_CLOSE.unavailable, 'no connector group assigned'); return; }
 
     let stream;
     try { stream = await streams.open(ap.connector_group_id, ap.id, ap.internal_host, ap.internal_port); }
-    catch (e) { metrics.tunnelRequests.inc({ result: 'error' }); socket.close(WS_CLOSE.unavailable, (e as Error).message.slice(0, 120)); return; }
+    catch (e) { metrics.tunnelRequests.inc({ result: 'error' }); socket.close(WS_CLOSE.unavailable, closeReason((e as Error).message)); return; }
     if (aborted || socket.readyState !== socket.OPEN) { stream.end(); return; }
     metrics.tunnelRequests.inc({ result: 'ok' });
     const started = Date.now();
@@ -202,7 +212,7 @@ export default async function tunnelRoutes(app: FastifyInstance) {
       if (timer) clearInterval(timer);
       untrack();
       stream.end();
-      if (socket.readyState === socket.OPEN) socket.close(code, reason.slice(0, 120));
+      if (socket.readyState === socket.OPEN) socket.close(code, closeReason(reason));
       await audit.record({ tenantId: ctx.tenantId, actor: ctx.actor, action: 'tunnel.closed', result: code === WS_CLOSE.denied || code === WS_CLOSE.ended ? 'denied' : 'info', target: { type: 'application', id: ap.id, label: ap.name }, requestId: req.id, reason, details: { ...ctx.ref, bytesUp: stream.bytesOut, bytesDown: stream.bytesIn, seconds: Math.round((Date.now() - started) / 1000) } });
     };
     // Agent kill switches (disable, kill switch, auto-suspension) close live tunnels immediately.
@@ -227,6 +237,9 @@ export default async function tunnelRoutes(app: FastifyInstance) {
     socket.on('close', () => quiet(shutdown('client closed')));
     socket.on('error', () => quiet(shutdown('client error')));
     audit.record({ tenantId: ctx.tenantId, actor: ctx.actor, action: 'tunnel.opened', result: 'success', target: { type: 'application', id: ap.id, label: ap.name }, sourceIp: req.clientIp, requestId: req.id, deviceId: ctx.deviceId, details: { ...ctx.ref, connectorId: stream.connectorId, protocol: ap.protocol } }).catch((e) => req.log.warn({ err: e }, 'audit failed'));
+
+    // Stopped while the connection was being opened: closeAll did not know about it yet.
+    if (ctx.actor.type === 'agent') void ctx.recheck().then((why) => (why === null ? undefined : shutdown(why, WS_CLOSE.denied))).catch((e) => req.log.warn({ err: e }, 'tunnel check failed'));
 
     // Continuous verification for long-lived connections. A database hiccup is never an unhandled
     // rejection, and doesn't drop every SSH/database session in the cluster at once: a tunnel fails

@@ -1,3 +1,4 @@
+import { rateKey } from '../lib/ssrf.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
 import { z } from 'zod';
@@ -33,6 +34,8 @@ function clientCreds(req: FastifyRequest, body: z.infer<typeof tokenBody>): { id
   }
   return { id: body.client_id, secret: body.client_secret };
 }
+export const TOKENS_PER_MINUTE = 60;
+export const WRONG_CLIENTS_PER_MINUTE = 120;
 const oauthError = (reply: FastifyReply, status: number, error: string, description: string) =>
   reply.status(status).header('cache-control', 'no-store').header('pragma', 'no-cache').send({ error, error_description: description });
 
@@ -40,15 +43,21 @@ export default async function oauthRoutes(app: FastifyInstance) {
   const { db, audit, config } = app.deps;
   await app.register(async (o) => {
     await o.register(formbody, { bodyLimit: 16 * 1024 });
-    const rateLimit = { max: config.env === 'test' ? 10_000 : 120, timeWindow: '1 minute' };
+    // Agents often share one address (a cluster, an office). A fixed limit per address would let one of them, or anyone
+    // behind it, keep the others from getting tokens: so wrong credentials count per address, issued tokens per agent.
+    const rateLimit = { max: config.rateLimitPerMinute, timeWindow: '1 minute' };
+    const wrongClient = (req: FastifyRequest, reply: FastifyReply) => app.deps.limiter.take(`oauth-miss:${rateKey(req.clientIp)}`, WRONG_CLIENTS_PER_MINUTE)
+      ? oauthError(reply.header('www-authenticate', 'Basic realm="dnb"'), 401, 'invalid_client', 'Unknown client or wrong secret.')
+      : oauthError(reply, 429, 'slow_down', 'Too many wrong client credentials from this address. Wait a minute.');
 
     route(o, { method: 'POST', url: '/oauth2/token', summary: 'OAuth 2.0 token endpoint for agents (client credentials; delegation via token exchange)', tag: 'Agents', auth: 'none', rateLimit, body: tokenBody }, async (req, reply, { body }) => {
       const { id, secret } = clientCreds(req, body);
       if (!id || !secret) return oauthError(reply.header('www-authenticate', 'Basic realm="dnb"'), 401, 'invalid_client', 'Client authentication required (HTTP Basic or client_id/client_secret).');
       const c = await authenticateClient(db, id, secret);
-      if (!c) return oauthError(reply.header('www-authenticate', 'Basic realm="dnb"'), 401, 'invalid_client', 'Unknown client or wrong secret.');
+      if (!c) return wrongClient(req, reply);
       scopeToTenant(c.tenant_id);
       const actor = { type: 'agent' as const, id: c.agent_id, label: c.name };
+      if (!app.deps.limiter.take(`oauth:${c.agent_id}`, TOKENS_PER_MINUTE)) return oauthError(reply, 429, 'slow_down', 'This agent asks for too many tokens. Reuse a token until it expires.');
       if (c.status !== 'active') return oauthError(reply, 400, 'unauthorized_client', 'This agent is disabled.');
       const t = await db.one<{ suspended: boolean }>(`SELECT COALESCE((settings->>'agentsSuspended')::boolean, false) AS suspended FROM tenants WHERE id = $1`, [c.tenant_id]);
       if (t?.suspended) return oauthError(reply, 400, 'unauthorized_client', 'All agent access is suspended for this organization.');
@@ -66,6 +75,7 @@ export default async function oauthRoutes(app: FastifyInstance) {
           `SELECT d.id, u.email, EXTRACT(EPOCH FROM (d.expires_at - now()))::int AS secs FROM agent_delegations d JOIN users u ON u.id = d.user_id AND u.status = 'active' AND u.deleted_at IS NULL
             WHERE d.id = $1 AND d.agent_id = $2 AND d.revoked_at IS NULL AND d.expires_at > now()`, [delegationId, c.agent_id]);
         if (!d) {
+          await app.deps.agentGuard.denied({ agentId: c.agent_id, agentName: c.name, tenantId: c.tenant_id }, 'INVALID_DELEGATION');
           await audit.record({ tenantId: c.tenant_id, actor, action: 'agent.token_denied', result: 'denied', target: { type: 'agent', id: c.agent_id, label: c.name }, sourceIp: req.clientIp, requestId: req.id, reason: 'delegation invalid, expired, revoked or not for this agent' });
           return oauthError(reply, 400, 'invalid_grant', 'The delegation is invalid, expired, revoked or belongs to another agent.');
         }
@@ -81,7 +91,7 @@ export default async function oauthRoutes(app: FastifyInstance) {
     route(o, { method: 'POST', url: '/oauth2/revoke', summary: 'Revoke an agent access token (RFC 7009)', tag: 'Agents', auth: 'none', rateLimit, body: tokenBody }, async (req, reply, { body }) => {
       const { id, secret } = clientCreds(req, body);
       const c = id && secret ? await authenticateClient(db, id, secret) : undefined;
-      if (!c) return oauthError(reply, 401, 'invalid_client', 'Client authentication required.');
+      if (!c) return wrongClient(req, reply);
       scopeToTenant(c.tenant_id);
       if (body.token) await db.query(`UPDATE agent_tokens SET revoked_at = now() WHERE token_hash = $1 AND agent_id = $2 AND revoked_at IS NULL`, [sha256(body.token), c.agent_id]);
       return reply.status(200).send({}); // RFC 7009: 200 whether or not the token was valid

@@ -13,6 +13,8 @@ You look after one or more apps: you publish them, see who uses them, and ask fo
 
 Click **Test connectivity**. If it fails, the connector can't resolve the name or reach the port. Then publish.
 
+If your organization has a general rule, such as *everyone may open all low-sensitivity apps*, publishing would open your app at once. Then a security administrator has to publish it, or approve a rule for your app first ([step 3](#3-ask-for-access-rules)).
+
 A web app gets its own address, such as `https://gitlab.apps.example.com`. People find it in the portal.
 
 Once the app is live, only a security administrator can change its address, connector group, type and sensitivity. This stops an approved app from being pointed at something else.

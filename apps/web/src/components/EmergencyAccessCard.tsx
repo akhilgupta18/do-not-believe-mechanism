@@ -18,7 +18,7 @@ interface Data { accounts: EmergencyAccount[]; activeSessions: EmergencySession[
 export function EmergencyAccessCard() {
   const { session, can } = useSession();
   const toast = useToast();
-  const q = useApiQuery<Data>(can('users:read') ? '/api/emergency-access' : null);
+  const q = useApiQuery<Data>(can('settings:read') ? '/api/emergency-access' : null);
   const manage = !!session?.user?.roles.includes('super_admin') && !session?.user?.breakGlass;
   const [creating, setCreating] = useState(false);
   const [label, setLabel] = useState('');

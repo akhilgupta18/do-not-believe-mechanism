@@ -134,7 +134,7 @@ Each organization sends through its own mail server. Without one, nothing is ema
 - **Not supported:** Microsoft 365 and Google accounts that only allow OAuth sign-in. Use an SMTP relay, an app password or a mail service such as Amazon SES.
 - **Rules:** the certificate is always verified (internal CA: `NODE_EXTRA_CA_CERTS`). Ports 25, 465, 587 and 2525. A server on an internal address must first be allowed by the operator with `DNB_SMTP_ALLOWED_HOSTS` (single server: `SMTP_ALLOWED_HOSTS` in `.env`; Helm: `smtpAllowedHosts`); only such a relay may be used without encryption, and never with a password. Changing the server or username needs the password again.
 - **Invitations** are emailed when you invite someone. The link is also shown once, in case the email does not arrive. **Invite again** on the user's page sends a new link; the old one stops working.
-- **Alerts** start as soon as email is set up: emergency accounts and emergency mode, locked accounts (`user.locked`), connectors going offline and coming back, failed, overdue or recovered backups (where backups are monitored), and policy requests waiting for approval. They go to all active super admins and security admins; add other addresses or turn kinds off under Settings → Alerts by email.
+- **Alerts** start as soon as email is set up: emergency accounts and emergency mode, locked accounts (`user.locked`), suspended AI agents, many agents misbehaving together, use of the kill switch, connectors going offline and coming back, failed, overdue or recovered backups (where backups are monitored), and policy requests waiting for approval. They go to all active super admins and security admins; add other addresses or turn kinds off under Settings → Alerts by email.
 - **Slack and Teams:** Settings → Alerts in Slack and Teams → **Add channel**, then **Send test**. Works with or without email, up to 10 channels, each with its own kinds of alert.
   - *Slack:* create an app at api.slack.com/apps, turn on **Incoming Webhooks**, add one for the channel and copy its URL.
   - *Teams:* in the channel's menu choose **Workflows** and the template that posts to a channel when a webhook request is received, and copy its URL. The older "Incoming Webhook" connectors use another address; create a workflow instead.
@@ -277,7 +277,7 @@ A single server has no high availability: its recovery time is the time to fix o
 
 - **Set up (do it now, not during an outage):** Settings → Emergency access → **New emergency account**, as a super admin who signed in with MFA in the last 30 minutes. Up to two accounts. The organization, account ID (`bg-…`), a generated password and an authenticator secret (QR code) are shown **once**. Print or write them down, add the authenticator to a dedicated phone or hardware token kept with the envelope (or keep the secret with the password), seal the envelope, and store the two accounts in different places (e.g. the office safe and a director's home safe).
 - **Use:** on the sign-in page, **Emergency sign-in** (`/login/emergency`). The session is a full super-admin session for 60 minutes; sign in again if the outage lasts longer.
-- **What happens on every use:** a critical audit event `auth.break_glass` (also streamed to your SIEM), a critical risk signal, the `dnb_break_glass_sign_ins_total` metric and the `DNBBreakGlassUsed` alert, and a red banner on every admin's console with **End it now**. Failed attempts are audited too, and five in a row lock the account for 15 minutes and raise a high risk signal (`DNBBreakGlassAttempts` fires after three).
+- **What happens on every use:** a critical audit event `auth.break_glass` (also streamed to your SIEM), a critical risk signal, the `dnb_break_glass_sign_ins_total` metric and the `DNBBreakGlassUsed` alert, and a red banner on every admin's console with **End it now**. Failed attempts are audited too. Five wrong codes after the right password lock the account for 15 minutes and raise a high risk signal; wrong passwords never lock it, so nobody can keep you out during an outage (`DNBBreakGlassAttempts` fires after three).
 - **Limits:** emergency accounts never sign in through the normal page, passkeys or SSO, and are not listed under Users or visible to SCIM. An emergency session cannot create, reseal or delete emergency accounts, or change its own authenticator or passkeys, the mail server or the alerts.
 - **After an emergency:** sign in normally and **Reseal** the account (new credentials; the opened envelope stops working). Until then, admins see "needs new credentials". Review the audit log for what the emergency session did.
 - **Test every 90 days:** sign in with each account, check the alert reached you, then reseal it.
@@ -435,9 +435,18 @@ OTEL_SERVICE_NAME=dnb-api OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 
 This auto-instruments HTTP, Fastify and pg.
 
+## Many bots at once
+
+DNB limits what each address, account, agent and organization can do, and a crowd of bots doesn't get in. It can't stop the traffic itself: thousands of requests a second still need processor time just to be refused. In our test, 1,000 bots on a server with 2 CPUs (which also ran the bots) made pages take 5 to 10 seconds; with 200 bots a sign-in took 0.3 seconds.
+
+- **Before it happens:** put a service that filters floods in front (your cloud provider's, or a CDN with a firewall), and set `TRUST_PROXY` to match. Use passkeys or single sign-on, at least for administrators.
+- **While it happens:** `DNBFailedLoginBurst` fires. People who are signed in stay signed in, and their usual browsers go first. Block the sources at the firewall. The source addresses are in the audit log (`auth.login`, result *failure*).
+- **If it is your own AI agents:** use the kill switch on the **Agents** page.
+
 ## Security hardening checklist (production)
 - [ ] `NODE_ENV=production`; the service refuses demo mode, missing secrets or a non-https `PUBLIC_URL`
 - [ ] `DNB_ENCRYPTION_KEY` is random, kept in a secret manager or a private `.env`, with a copy elsewhere ([change it](#change-the-encryption-key))
+- [ ] Something in front filters floods of requests ([why](#many-bots-at-once))
 - [ ] The database user is not a superuser (production refuses to start otherwise)
 - [ ] TLS terminated at the ingress with HSTS (console host and `*.<apps domain>`); `TRUST_PROXY=true` only behind a proxy that overwrites `X-Forwarded-For`; `DNB_GEO_HEADER` only if the edge overwrites that header
 - [ ] `DNB_APPS_DOMAIN` is a dedicated domain (never the console host or its parent)

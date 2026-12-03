@@ -169,7 +169,7 @@ Every connector keeps one WebSocket to the control plane, and all streams share 
 
 | Method | Essentials |
 |---|---|
-| Password | scrypt. Same answer and timing for unknown people. 5 failures lock the account for 15 minutes |
+| Password | scrypt. Same answer and timing for unknown people. 5 failures lock the account for 15 minutes, except in browsers where the person has signed in before: those have their own count, so strangers can't lock anyone out. Few checks run at a time, known browsers first |
 | Authenticator app | Each code works once. Wrong codes are counted per account, across attempts |
 | Passkey | Checks the person, not just the key (user verification). Resistant to phishing. Cloned keys are detected by their counter |
 | OpenID Connect | Authorization code with PKCE, `state` and `nonce` in an encrypted cookie. Signature, issuer, audience and expiry are checked; `none` and shared-secret algorithms are refused |
@@ -220,7 +220,8 @@ Agents are a separate kind of identity. Rules for people never match agents, and
 - **Tokens** come from `/oauth2/token` with client credentials. They are opaque, live for 15 minutes and are checked in the database on every request. So revoking works at once.
 - **Every request** is decided by itself, by method, path, source address and time. Paths that could be read in two ways are refused first.
 - **Acting for a person** means: the agent's rule **and** the person's grant **and** what the person may do right now.
-- **Stopping:** one agent, all agents, or automatically after 20 refusals in 5 minutes.
+- **Stopping:** one agent, all agents, or automatically after 20 refusals in 5 minutes. Running downloads and tunnels end too.
+- **Many at once:** refusals are also counted over all agents of an organization ([swarm](guides/ai-agents.md#5-keep-control)). Agents have their own share of every budget, so people and the kill switch keep working.
 
 ## Several organizations
 
@@ -271,7 +272,7 @@ PostgreSQL holds everything. Changes to its structure (*migrations*) run when th
 | Area | Main tables |
 |---|---|
 | Organizations | `tenants`, `tenant_domains` |
-| People | `users`, `groups`, `group_memberships`, `role_assignments`, `identity_providers`, `webauthn_credentials`, `user_sessions` |
+| People | `users`, `groups`, `group_memberships`, `role_assignments`, `identity_providers`, `webauthn_credentials`, `user_sessions`, `sign_in_browsers` |
 | Devices | `devices`, `device_posture_checks`, `device_enrollments`, `tenant_device_cas`, `signal_integrations` |
 | Access | `applications`, `connector_groups`, `connectors`, `policies`, `policy_bindings`, `access_sessions` |
 | AI agents | `agents`, `agent_credentials`, `agent_tokens`, `agent_delegations` |
@@ -280,7 +281,7 @@ PostgreSQL holds everything. Changes to its structure (*migrations*) run when th
 
 Ids are random and carry their type, such as `usr_…` or `app_…`.
 
-Cleaned up hourly: device history after 90 days, agent tokens a week after they expire, unused enrollment codes after 30 days.
+Cleaned up hourly: device history after 90 days, agent tokens a week after they expire, unused enrollment codes after 30 days, remembered browsers after 180 days without a sign-in.
 
 ## Several replicas
 

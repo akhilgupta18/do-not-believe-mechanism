@@ -35,7 +35,12 @@ export async function discover(issuerUrl: string, allowPrivate: boolean): Promis
 
 interface IdpRow { id: string; tenant_id: string; name: string; issuer_url: string; client_id: string; client_secret_enc: string | null; scopes: string; claim_mappings: Record<string, string>; group_mappings: { claim: string; groupId: string }[]; enabled: boolean }
 
-const STATE_COOKIE = 'dnb_oidc';
+/** `__Host-` on https, like every platform cookie: otherwise a page on a sibling origin (a published app) could plant its
+ *  own state cookie and finish ITS sign-in in the victim's browser, who would then work in the attacker's account. */
+const stateCookie = (publicUrl: string) => {
+  const secure = publicUrl.startsWith('https://');
+  return { name: `${secure ? '__Host-' : ''}dnb_oidc`, opts: { path: '/', httpOnly: true, sameSite: 'lax' as const, secure } };
+};
 
 /** The column default: what a provider gets unless an admin edits its scopes. */
 const DEFAULT_SCOPES = 'openid email profile groups';
@@ -72,7 +77,8 @@ export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
   const payload = await d.keys.encrypt(null, 'oidc.state', JSON.stringify({ idpId, state, nonce, verifier, test: isTest, link: opts.linkSessionId, exp: Date.now() + 10 * 60_000 }));
-  reply.setCookie(STATE_COOKIE, payload, { path: '/api/auth/oidc', httpOnly: true, sameSite: 'lax', secure: d.config.publicUrl.startsWith('https://'), maxAge: 600 });
+  const sc = stateCookie(d.config.publicUrl);
+  reply.setCookie(sc.name, payload, { ...sc.opts, maxAge: 600 });
   const u = new URL(disco.authorization_endpoint);
   u.search = new URLSearchParams({
     response_type: 'code', client_id: idp.client_id, redirect_uri: redirectUri(d.config.publicUrl), scope: requestedScopes(idp.scopes, disco.scopes_supported),
@@ -128,8 +134,8 @@ export function authStrengthFromAmr(amr: unknown): AuthStrength {
 
 export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): Promise<{ redirect: string; token?: string }> {
   const q = req.query as Record<string, string>;
-  const raw = req.cookies[STATE_COOKIE];
-  reply.clearCookie(STATE_COOKIE, { path: '/api/auth/oidc' });
+  const sc = stateCookie(d.config.publicUrl); const raw = req.cookies[sc.name];
+  reply.clearCookie(sc.name, sc.opts);
   let st: { idpId: string; state: string; nonce: string; verifier: string; test: boolean; link?: string; exp: number } | undefined;
   try { if (raw) st = JSON.parse(await d.keys.decrypt(null, 'oidc.state', raw)); } catch { /* not ours */ }
   const link = st?.link;

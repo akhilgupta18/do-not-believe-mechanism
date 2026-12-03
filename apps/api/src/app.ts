@@ -15,7 +15,7 @@ import { AppError } from './lib/errors.ts';
 import { createMetrics, type Metrics } from './lib/metrics.ts';
 import { traceContext } from './lib/tracing.ts';
 import { hasForbiddenControlChars } from './lib/http.ts';
-import { isInternalSource } from './lib/ssrf.ts';
+import { isInternalSource, rateKey } from './lib/ssrf.ts';
 import { AccessService } from './services/access.ts';
 import { TenantLimiter } from './services/tenant.ts';
 import { AGENT_KILL_CHANNEL, AgentGuard } from './services/agents.ts';
@@ -58,6 +58,8 @@ declare module 'fastify' {
 export let SESSION_COOKIE = 'dnb_session';
 export let CSRF_COOKIE = 'dnb_csrf';
 export let DEVICE_COOKIE = 'dnb_device';
+/** Marks a browser in which someone has signed in before (services/signInBrowsers.ts). */
+export const browserCookie = (config: Pick<Config, 'publicUrl'>) => `${config.publicUrl.startsWith('https://') ? '__Host-' : ''}dnb_browser`;
 export let APP_COOKIE = 'dnb_app';
 export let LAUNCH_COOKIE = 'dnb_launch';
 /** Matches every platform cookie name (with or without prefix): never forwarded to / accepted from apps. */
@@ -133,7 +135,7 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
   const limiter = new SharedRateLimiter(db);
   if (opts.jobs !== false) limiter.start();
   app.addHook('onClose', async () => limiter.stop());
-  const tenantLimiter = new TenantLimiter(db, limiter);
+  const tenantLimiter = new TenantLimiter(db, limiter, config.agentTotalRatePerMinute);
   const agentGuard = new AgentGuard({ db, audit });
   agentGuard.shared = limiter;
   // Agent kill switches reach live tunnels on every replica immediately (services/agents.ts).
@@ -175,7 +177,7 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
     global: true,
     max: config.rateLimitPerMinute,
     timeWindow: '1 minute',
-    keyGenerator: (req) => req.ip,
+    keyGenerator: (req) => rateKey(req.ip),
     // Replica-to-replica calls are HMAC-authenticated and must not be throttled by the per-IP limit, but
     // only real ones are exempt: signed, sent pod to pod (private source, no proxy hop). Anyone else
     // hammering /internal/ is throttled like any other client.
@@ -194,13 +196,19 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
     const token = req.cookies[SESSION_COOKIE];
     if (token) req.auth = await resolveSession(db, config, token);
     if (req.auth) {
-      await tenantLimiter.check(req.auth.tenantId); // per-tenant plan budget (noisy-neighbour protection)
+      // Per-tenant plan budget (noisy-neighbour protection). Never in the way of stopping all agents.
+      if (req.routeOptions.url !== '/api/agents/kill-switch') await tenantLimiter.check(req.auth.tenantId);
       if (!limiter.take(`s:${req.auth.sessionId}`, config.sessionRatePerMinute)) throw new AppError('RATE_LIMITED', 'Too many requests from this session. Slow down and try again in a minute.');
     }
   });
 
   // ---- Input hygiene: no control characters in any structured body (header/log injection) ----------
   app.addHook('preValidation', async (req) => {
+    // Nor in the address (`%00` is refused by PostgreSQL, so anyone could cause server errors), and no parameter twice:
+    // no endpoint uses that, and code that expects text would get a list. App traffic is passed on as it is.
+    if (!aliasFromHost(config, req.headers.host) && (hasForbiddenControlChars(req.params) || hasForbiddenControlChars(req.query) || Object.values(req.query ?? {}).some(Array.isArray))) {
+      throw new AppError('VALIDATION_FAILED', 'The address contains characters that are not allowed, or the same parameter twice.');
+    }
     const b = req.body;
     if (b && typeof b === 'object' && !Buffer.isBuffer(b) && typeof (b as { pipe?: unknown }).pipe !== 'function' && hasForbiddenControlChars(b)) {
       throw new AppError('VALIDATION_FAILED', 'The request contains control characters, which are not allowed.');

@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { SESSION_COOKIE, sessionCookieOpts, setCsrfCookie } from '../app.ts';
 import { base32Encode, hashPassword, newId, newTotpSecret, sha256, verifyPassword, verifyTotp } from '../lib/crypto.ts';
+import { passwordGate } from '../lib/passwordGate.ts';
+import { rateKey } from '../lib/ssrf.ts';
 import { AppError } from '../lib/errors.ts';
 import { auditBase, BREAK_GLASS_DOMAIN, requireAuth, requirePerm, route, safeName, type AuthContext } from '../lib/http.ts';
 import { resolveLoginTenant } from '../services/tenant.ts';
@@ -63,7 +65,7 @@ export default async function emergencyRoutes(app: FastifyInstance) {
     }),
   }, async (req, reply, { body }) => {
     const account = body.account.trim().toLowerCase();
-    if (!app.deps.limiter.take(`emergency:${req.clientIp}:${sha256(account)}`, config.env === 'test' ? 1000 : 5)) {
+    if (!app.deps.limiter.take(`emergency:${rateKey(req.clientIp)}:${sha256(account)}`, config.env === 'test' ? 1000 : 5)) {
       throw new AppError('RATE_LIMITED', 'Too many attempts. Wait a minute and try again.');
     }
     const tenant = await resolveLoginTenant(db, { slug: body.organization });
@@ -74,26 +76,29 @@ export default async function emergencyRoutes(app: FastifyInstance) {
     const fail = async (reason: string) => {
       metrics.breakGlassSignIns.inc({ result: 'failure' });
       if (tenant) await audit.record({ ...auditBase(req), tenantId: tenant.id, actor: { type: 'user', id: u?.id ?? null, label: account }, action: 'auth.break_glass', result: 'failure', reason, target: { type: 'user', id: u?.id ?? null, label: account } });
-      throw new AppError('INVALID_CREDENTIALS', 'Those emergency credentials are not valid. After several failed attempts the account pauses for 15 minutes.');
+      throw new AppError('INVALID_CREDENTIALS', 'Those emergency credentials are not valid. After several wrong codes the account pauses for 15 minutes.');
     };
     if (!tenant || tenant.status !== 'active') return fail('unknown organization');
-    const pwOk = await verifyPassword(body.password, u?.password_hash);   // always run: same timing for unknown accounts
+    const pwOk = await passwordGate.run(!!u, () => verifyPassword(body.password, u?.password_hash));   // always run: same timing for unknown accounts
     if (!u) return fail('unknown account');
     if (u.locked) return fail('locked');
     const secret = u.mfa_secret_enc ? await keys.decrypt(tenant.id, 'user.mfa_secret', u.mfa_secret_enc) : null;
     const step = pwOk && secret ? verifyTotp(secret, body.code) : null;
     const claimed = step === null ? [] : await db.query(`UPDATE users SET mfa_last_step = $2 WHERE id = $1 AND (mfa_last_step IS NULL OR mfa_last_step < $2) RETURNING id`, [u.id, step]);
     if (!pwOk || step === null || claimed.length === 0) {
+      // Only wrong codes AFTER the right password lock the account. The password is random (125 bits): guessing it is
+      // hopeless, and if wrong passwords locked the account, anyone who knows its name could keep it locked in an outage.
+      if (!pwOk) return fail('bad password');
       const r = await db.one<{ n: number }>(`UPDATE users SET failed_logins = failed_logins + 1,
           locked_until = CASE WHEN failed_logins + 1 >= $2::int THEN now() + make_interval(mins => $3::int) ELSE locked_until END
         WHERE id = $1 RETURNING failed_logins AS n`, [u.id, MAX_FAILED, LOCK_MINUTES]);
       if ((r?.n ?? 0) >= MAX_FAILED) {
         await db.query(`UPDATE users SET failed_logins = 0 WHERE id = $1`, [u.id]);
         await db.query(`INSERT INTO risk_signals (id, tenant_id, user_id, kind, severity, description, source) VALUES ($1,$2,$3,'break_glass_attempts','high',$4,'platform')`,
-          [newId('risk'), tenant.id, u.id, `${MAX_FAILED} failed sign-ins to emergency account ${account}: someone may have its sealed password. Locked for ${LOCK_MINUTES} minutes; reseal it if the envelope was opened.`]);
-        await audit.record({ ...auditBase(req), tenantId: tenant.id, actor: { type: 'system', label: 'sign-in protection' }, action: 'user.locked', result: 'failure', reason: `${MAX_FAILED} failed sign-ins to this emergency account: someone may have its sealed password. Locked for ${LOCK_MINUTES} minutes.`, target: { type: 'user', id: u.id, label: account } });
+          [newId('risk'), tenant.id, u.id, `${MAX_FAILED} wrong codes after the right password of emergency account ${account}: someone has its sealed password. Locked for ${LOCK_MINUTES} minutes; reseal it if the envelope was opened.`]);
+        await audit.record({ ...auditBase(req), tenantId: tenant.id, actor: { type: 'system', label: 'sign-in protection' }, action: 'user.locked', result: 'failure', reason: `${MAX_FAILED} wrong codes after the right password of this emergency account: someone has its sealed password. Locked for ${LOCK_MINUTES} minutes.`, target: { type: 'user', id: u.id, label: account } });
       }
-      return fail(!pwOk ? 'bad password' : step === null ? 'bad code' : 'code reuse');
+      return fail(step === null ? 'bad code' : 'code reuse');
     }
     await db.query(`UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now(), break_glass_used_at = now() WHERE id = $1`, [u.id]);
     const s = await createUserSession(db, { tenantId: tenant.id, userId: u.id, authStrength: 'mfa', state: 'active', ip: req.clientIp, ua: req.headers['user-agent'], ttlMinutes: SESSION_MINUTES, breakGlass: true });
@@ -122,8 +127,8 @@ export default async function emergencyRoutes(app: FastifyInstance) {
   });
   const sessionView = (s: Awaited<ReturnType<typeof activeSessions>>[number]) => ({ id: s.id, accountId: s.user_id, account: accountOf(s.email), label: s.label, startedAt: s.created_at, expiresAt: s.expires_at, ip: s.ip });
 
-  route(app, { method: 'GET', url: '/api/emergency-access', summary: 'Break-glass accounts and active emergency sessions', tag: 'Emergency access', permission: 'users:read' }, async (req) => {
-    const a = requirePerm(req, 'users:read');
+  route(app, { method: 'GET', url: '/api/emergency-access', summary: 'Break-glass accounts and active emergency sessions', tag: 'Emergency access', permission: 'settings:read' }, async (req) => {
+    const a = requirePerm(req, 'settings:read');
     return { accounts: (await accounts(a.tenantId)).map(view), activeSessions: (await activeSessions(a.tenantId)).map(sessionView), maxAccounts: MAX_ACCOUNTS, sessionMinutes: SESSION_MINUTES };
   });
 

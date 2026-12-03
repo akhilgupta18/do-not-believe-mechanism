@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { newTotpSecret, sha256, verifyTotp } from '../lib/crypto.ts';
+import { rateKey } from '../lib/ssrf.ts';
 import { AppError } from '../lib/errors.ts';
 import { auditBase, requireAuth, route, type AuthContext, denyInEmergencySession } from '../lib/http.ts';
 import { requireRecentStrongAuth } from './passkeys.ts';
@@ -20,7 +21,7 @@ import { SESSION_COOKIE } from '../app.ts';
  */
 const PENDING_MINUTES = 10;
 /** Budget per signed-in session, not per IP: a whole office behind one NAT address enrolls on day one. */
-const perSession = (req: FastifyRequest) => `mfa:${sha256(req.cookies?.[SESSION_COOKIE] ?? req.ip)}`;
+const perSession = (req: FastifyRequest) => `mfa:${sha256(req.cookies?.[SESSION_COOKIE] ?? rateKey(req.ip))}`;
 const MAX_ATTEMPTS = 5;
 
 export default async function mfaRoutes(app: FastifyInstance) {

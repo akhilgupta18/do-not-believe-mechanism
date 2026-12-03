@@ -112,6 +112,7 @@ Requests per minute. The defaults suit offices where everyone shares one interne
 | `DNB_SESSION_RATE_PER_MINUTE` | `1200` | signed-in browser |
 | `DNB_APP_SESSION_RATE_PER_MINUTE` | `6000` | opened app |
 | `DNB_AGENT_RATE_PER_MINUTE` | `600` | AI agent, unless its rule says otherwise |
+| `DNB_AGENT_TOTAL_RATE_PER_MINUTE` | `12000` | all AI agents of an organization together (`0` = no limit). Never more than half of the organization's own limit |
 | `DNB_SIGNIN_IP_PER_MINUTE` | `300` | internet address, when signing in |
 | `DNB_SIGNIN_ACCOUNT_PER_MINUTE` | `10` | password attempts for one account from one address |
 | `DNB_SIGNIN_DISCOVERY_MISSES_PER_MINUTE` | `30` | attempts to find an organization that doesn't exist, per address |
@@ -119,6 +120,7 @@ Requests per minute. The defaults suit offices where everyone shares one interne
 | Variable | Default | Meaning |
 |---|---|---|
 | `DNB_AGENT_DENY_THRESHOLD` | `20` | Refusals in 5 minutes after which an AI agent is suspended |
+| `DNB_AGENT_SWARM_THRESHOLD` | `100` | Refusals of all agents of an organization together in 5 minutes that count as an attack: an alert, and stricter suspension for 15 minutes |
 | `DNB_IMPACT_MAX_EVALUATIONS` | `20000` | Size limit of a policy's impact preview. Beyond it, the preview is marked as partial |
 
 ## Several replicas

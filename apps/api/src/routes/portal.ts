@@ -15,7 +15,9 @@ import { NoStreamError } from '../services/streams.ts';
 import { authCache } from '../services/authCache.ts';
 import { getSettings } from '../services/tenant.ts';
 import { parseForwardedCert, verifyPresented } from '../services/deviceCa.ts';
-import { AGENT_TOKEN_PREFIX, decideAgent, resolveAgentToken } from '../services/agents.ts';
+import { AGENT_TOKEN_PREFIX, decideAgent, LOGGED_REFUSALS_PER_MINUTE, resolveAgentToken, type AgentPrincipal } from '../services/agents.ts';
+import { InFlight } from '../services/rateLimit.ts';
+import { RECHECK_FAILURES_TOLERATED } from './tunnel.ts';
 import { agentAction, canonicalAgentPath } from '@dnb/policy';
 
 /** Keep the path and parameter NAMES of a request target; drop query VALUES (tokens, personal data). */
@@ -30,6 +32,10 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 
+/** Requests that may run at the same time, per replica: one agent, all agents of an organization, one person. */
+export const MAX_AGENT_REQUESTS = 50;
+export const MAX_ALL_AGENTS_REQUESTS = 300;
+export const MAX_PERSON_REQUESTS = 200;
 /** Bodies up to this size are buffered so the identity signature covers their hash. */
 const SIGNED_BODY_LIMIT = 1024 * 1024;
 const MAX_UPLOAD = envNumber('DNB_MAX_UPLOAD_MB', 1024, { min: 1 }) * 1024 * 1024;
@@ -250,9 +256,16 @@ export default async function portalRoutes(app: FastifyInstance) {
   const secure = config.publicUrl.startsWith('https://');
   /** Client-supplied headers apps commonly trust for the client address or to override the request
    *  path (IIS/Symfony X-Original-URL), plus the ingress's own headers: never forwarded as sent. */
-  const SPOOFABLE = new Set(['x-real-ip', 'true-client-ip', 'x-client-ip', 'client-ip', 'cf-connecting-ip', 'fastly-client-ip', 'x-cluster-client-ip',
-    'x-original-url', 'x-rewrite-url', 'x-original-uri', 'x-envoy-original-path', ...[config.clientCertHeader, config.geoHeader].filter((h): h is string => !!h).map((h) => h.toLowerCase())]);
-  const CLIENT_SPOOFABLE = (k: string) => SPOOFABLE.has(k) || k.startsWith('x-forwarded-');
+  const spoofable = new Set(['x-real-ip', 'true-client-ip', 'x-client-ip', 'client-ip', 'cf-connecting-ip', 'fastly-client-ip', 'x-cluster-client-ip',
+    'x-original-url', 'x-rewrite-url', 'x-original-uri', 'x-envoy-original-path', ...[config.clientCertHeader, config.geoHeader].filter((h): h is string => !!h).map(headerKey)]);
+  /** CGI, WSGI, Rack and PHP servers read `X_DNB_Groups` and `X-DNB-Groups` as the same header (and join the values), so
+   *  a name is compared the way the app may read it: everything that is not a letter or digit counts as a dash. */
+  const dropFromClient = (name: string) => {
+    const k = headerKey(name);
+    return HOP.has(name) || HOP.has(k) || k.startsWith('x-dnb-') || k.startsWith('x-forwarded-') || spoofable.has(k);
+  };
+
+  const loadApp = (alias: string) => authCache(db).get(`app:${alias}`, () => db.one<AppFacts & { signing_secret_enc: string | null; tenant_id: string }>(`SELECT * FROM applications WHERE lower(public_alias) = $1 AND deleted_at IS NULL AND app_type = 'web'`, [alias]), (v) => v.tenant_id);
 
   /** Who a proxied request runs as (person or agent), for identity headers and the signature. */
   interface Identity {
@@ -260,25 +273,42 @@ export default async function portalRoutes(app: FastifyInstance) {
     authStrength: string; access: string; sessionId: string; agentId: string; agentName: string; isolated: boolean; forwardAuthorization: boolean;
   }
   const agentSeen = new Map<string, number>();
+  const inFlight = new InFlight();
+  const bearerOf = (h: unknown) => (typeof h === 'string' ? /^Bearer\s+(\S+)$/i.exec(h)?.[1] : undefined);
+  const agentTokenOf = (req: FastifyRequest) => bearerOf(req.headers['proxy-authorization']) ?? (bearerOf(req.headers.authorization)?.startsWith(AGENT_TOKEN_PREFIX) ? bearerOf(req.headers.authorization) : undefined);
+  /** An agent looking around (names that don't exist, odd paths) counts towards its suspension like a refusal. */
+  const strayAgent = async (req: FastifyRequest, p: AgentPrincipal, code: string, reason: string) => {
+    if (d.limiter.take(`ad:${p.agentId}`, LOGGED_REFUSALS_PER_MINUTE)) {
+      await audit.record({ tenantId: p.tenantId, actor: { type: 'agent', id: p.agentId, label: p.agentName }, sourceIp: req.clientIp, requestId: req.id, action: 'agent.request', result: 'denied', reason, details: { method: req.method, code } });
+    }
+    await d.agentGuard.denied(p, code);
+  };
   /** Authenticate + authorize one agent request (per request: method and raw path are policy inputs). */
-  const agentGate = async (req: FastifyRequest, reply: FastifyReply, ap: AppFacts & { tenant_id: string }, token: string, path: string): Promise<{ idn: Identity } | { reply: FastifyReply }> => {
+  const agentGate = async (req: FastifyRequest, reply: FastifyReply, ap: AppFacts & { tenant_id: string }, token: string, path: string): Promise<{ idn: Identity; recheck: () => Promise<string | null> } | { reply: FastifyReply }> => {
     const p = await resolveAgentToken(db, token);
     if (!p || p.tenantId !== ap.tenant_id) {
+      if (p) { scopeToTenant(p.tenantId); await strayAgent(req, p, 'UNKNOWN_APP', 'This application is not part of the agent\'s organization.'); }
       return { reply: reply.status(401).header('www-authenticate', 'Bearer error="invalid_token"').send({ error: { code: 'UNAUTHENTICATED', message: 'Invalid, expired or revoked agent token.', requestId: req.id } }) };
     }
     scopeToTenant(p.tenantId);
     // Agents are programs: an ambiguous path (encoded separators, dot segments, `//`) is never needed
     // and could be interpreted differently by the app than by the policy. Refuse it outright.
     if (canonicalAgentPath(path) === null) {
+      await strayAgent(req, p, 'AMBIGUOUS_REQUEST', 'Ambiguous request path.');
       return { reply: reply.status(400).send({ error: { code: 'VALIDATION_FAILED', message: 'Ambiguous request path (encoded separators, dot segments or empty segments) is not allowed for agents.', requestId: req.id } }) };
     }
-    try { await d.tenantLimiter.check(p.tenantId); } catch (e) { return { reply: reply.status(429).send({ error: { code: 'RATE_LIMITED', message: (e as Error).message, requestId: req.id } }) }; }
+    // Policies name HTTP methods. An app that honours an override would run another one than was decided on.
+    if (overridesMethod(req.headers, path)) {
+      await strayAgent(req, p, 'AMBIGUOUS_REQUEST', 'Method override.');
+      return { reply: reply.status(400).send({ error: { code: 'VALIDATION_FAILED', message: 'Method overrides (X-HTTP-Method-Override, _method) are not allowed for agents. Use the HTTP method itself.', requestId: req.id } }) };
+    }
+    try { await d.tenantLimiter.check(p.tenantId, 'agent'); } catch (e) { return { reply: reply.status(429).send({ error: { code: 'RATE_LIMITED', message: (e as Error).message, requestId: req.id } }) }; }
     const action = agentAction(req.method);
     const decision = await decideAgent(d, p, ap, action, req.clientIp, { method: req.method, path });
     const base = { tenantId: p.tenantId, actor: { type: 'agent' as const, id: p.agentId, label: p.agentName }, sourceIp: req.clientIp, requestId: req.id, target: { type: 'application', id: ap.id, label: ap.name } };
     const details = { method: req.method, path: redactQuery(path).slice(0, 500), policy: decision.matchedPolicyId, ...(p.delegation ? { onBehalfOf: p.delegation.userEmail, delegationId: p.delegation.id } : {}) };
     const deny = async (status: number, code: string, message: string) => {
-      await audit.record({ ...base, action: 'agent.request', result: 'denied', reason: message, details: { ...details, code } });
+      if (d.limiter.take(`ad:${p.agentId}`, LOGGED_REFUSALS_PER_MINUTE)) await audit.record({ ...base, action: 'agent.request', result: 'denied', reason: message, details: { ...details, code } });
       const suspended = await d.agentGuard.denied(p, code);
       return { reply: reply.status(status).send({ error: { code: status === 429 ? 'RATE_LIMITED' : status === 503 ? 'CONNECTOR_UNAVAILABLE' : 'ACCESS_DENIED', message, details: { reason: code, ...(suspended ? { agentSuspended: true } : {}) }, requestId: req.id } }) };
     };
@@ -287,7 +317,13 @@ export default async function portalRoutes(app: FastifyInstance) {
     if ((decision.obligations.logRequests ?? 'all') === 'all' || action === 'write') await audit.record({ ...base, action: 'agent.request', result: 'success', details });
     if (Date.now() - (agentSeen.get(p.agentId) ?? 0) > 60_000) { agentSeen.set(p.agentId, Date.now()); void db.query(`UPDATE agents SET last_used_at = now() WHERE id = $1`, [p.agentId]).catch(() => undefined); }
     const facts = p.delegation ? await loadUserFacts(db, p.tenantId, p.delegation.userId) : undefined;
-    return { idn: {
+    const recheck = async () => {
+      const q = await resolveAgentToken(db, token);
+      if (!q) return 'agent token revoked or expired';
+      const now = await decideAgent(d, q, await loadApp(ap.public_alias.toLowerCase()) ?? { ...ap, status: 'decommissioned' }, action, req.clientIp, { method: req.method, path });
+      return isGranted(now) ? null : now.reasons.at(-1) ?? 'policy';
+    };
+    return { recheck, idn: {
       principalType: 'agent', userId: p.delegation?.userId ?? '', email: p.delegation?.userEmail ?? '', displayName: p.delegation?.userName ?? '',
       groupIds: (facts?.groups ?? []).join(','), groupNames: Object.values(facts?.groupNames ?? {}).map(encodeURIComponent).join(','),
       authStrength: 'agent', access: decision.outcome, sessionId: p.tokenId, agentId: p.agentId, agentName: p.agentName, isolated: false,
@@ -344,7 +380,11 @@ export default async function portalRoutes(app: FastifyInstance) {
       if (!rawTarget.startsWith('/') || /[\u0000-\u0020\u007f-\uffff#]/.test(rawTarget)) { // browsers never send '#'; servers that strip it would see another path
         return reply.status(400).type('text/html').send(denyPage('Bad request', { reasons: ['The address contains characters that are not allowed.'], remediation: ['Check the link and try again.'] }, req.id, config.webOrigin));
       }
-      const ap = await authCache(db).get(`app:${alias}`, () => db.one<AppFacts & { signing_secret_enc: string | null; tenant_id: string }>(`SELECT * FROM applications WHERE lower(public_alias) = $1 AND deleted_at IS NULL AND app_type = 'web'`, [alias]), (v) => v.tenant_id);
+      const ap = await loadApp(alias);
+      if (!ap) {
+        const stray = agentTokenOf(req); const p = stray ? await resolveAgentToken(db, stray) : undefined;
+        if (p) { scopeToTenant(p.tenantId); await strayAgent(req, p, 'UNKNOWN_APP', `There is no application called ${alias.slice(0, 60)}.`); }
+      }
       if (!ap) return reply.status(404).type('text/html').send(denyPage('Application not found', { reasons: ['There is no application at this address.'], remediation: ['Open the app from your portal.'] }, req.id, config.webOrigin));
 
       // 1. Launch, bound to the requesting browser AND user (prevents login-CSRF / session fixation with
@@ -382,19 +422,20 @@ export default async function portalRoutes(app: FastifyInstance) {
 
       // 2a. Agents (service accounts / AI agents): OAuth bearer token in Proxy-Authorization (preferred:
       //     the app's own Authorization header then passes through untouched) or in Authorization.
-      const bearerOf = (h: unknown) => (typeof h === 'string' ? /^Bearer\s+(\S+)$/i.exec(h)?.[1] : undefined);
-      const agentToken = bearerOf(req.headers['proxy-authorization']) ?? (bearerOf(req.headers.authorization)?.startsWith(AGENT_TOKEN_PREFIX) ? bearerOf(req.headers.authorization) : undefined);
+      const agentToken = agentTokenOf(req);
+      /** Is this still allowed? Asked again while a request lasts: downloads and event streams can run for hours. */
+      let recheck: () => Promise<string | null>;
       let idn: Identity;
       if (agentToken) {
         const gate = await agentGate(req, reply, ap, agentToken, rawTarget);
         if ('reply' in gate) return gate.reply;
-        idn = gate.idn;
+        idn = gate.idn; recheck = gate.recheck;
       } else {
         // 2. Authenticate the app-origin session (and the portal session it belongs to).
         const tok = req.cookies[APP_COOKIE];
         // Cached per app session (authCache): termination, logout, user/role/tenant changes invalidate it
         // instantly; both expiries are still checked on every request.
-        const loaded = tok ? await authCache(db).get(`as:${sha256(tok)}:${ap.id}`, async () => {
+        const loadAppSession = async () => tok ? await authCache(db).get(`as:${sha256(tok)}:${ap.id}`, async () => {
           const row = await db.one<{ id: string; device_id: string | null; tenant_id: string; user_id: string; user_session_id: string; email: string; display_name: string; status: string; auth_strength: string; us_created: Date; s_exp: Date; us_exp: Date; break_glass: boolean }>(
             `SELECT s.id, s.device_id, s.tenant_id, s.user_id, s.user_session_id, u.email, u.display_name, u.status, us.auth_strength, us.break_glass, us.created_at AS us_created, s.expires_at AS s_exp, us.expires_at AS us_exp
                FROM access_sessions s JOIN users u ON u.id = s.user_id JOIN user_sessions us ON us.id = s.user_session_id
@@ -405,6 +446,7 @@ export default async function portalRoutes(app: FastifyInstance) {
           const roles = (await db.query<{ role_key: string }>('SELECT role_key FROM role_assignments WHERE user_id = $1', [row.user_id])).map((r) => r.role_key);
           return { row, roles };
         }, (v) => v.row.tenant_id) : undefined;
+        const loaded = await loadAppSession();
         const now = Date.now();
         const sess = loaded && new Date(loaded.row.s_exp).getTime() > now && new Date(loaded.row.us_exp).getTime() > now ? loaded.row : undefined;
         if (sess && sess.tenant_id === ap.tenant_id) {
@@ -419,7 +461,8 @@ export default async function portalRoutes(app: FastifyInstance) {
         const roles = loaded!.roles;
         const a: AuthContext = { tenantId: sess.tenant_id, userId: sess.user_id, email: sess.email, displayName: sess.display_name, roles, sessionId: sess.user_session_id, authStrength: sess.auth_strength as AuthContext['authStrength'], sessionCreatedAt: new Date(sess.us_created).toISOString(), state: 'active', breakGlass: !!sess.break_glass };
         req.auth = a;
-        const device = sess.device_id ? (await authCache(db).get(`dev:${sess.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [sess.device_id]), (v) => v.tenant_id)) ?? null : null;
+        const loadDevice = async () => sess.device_id ? (await authCache(db).get(`dev:${sess.device_id}`, () => db.one<DeviceRow & { tenant_id: string }>(`SELECT * FROM devices WHERE id = $1 AND deleted_at IS NULL`, [sess.device_id]), (v) => v.tenant_id)) ?? null : null;
+        const device = await loadDevice();
 
         // 2b. Browser ↔ device proof (posture "require browser certificate"): the browser must present
         //     this device's certificate via mutual TLS at the ingress. A copied device cookie or claim
@@ -439,8 +482,10 @@ export default async function portalRoutes(app: FastifyInstance) {
         }
 
         // 3. Continuous verification (cached ≤30 s per session and action).
-        const action = req.method === 'GET' || req.method === 'HEAD' ? 'read' : 'write';
-        const cacheKey = `${sess.id}:${action}`;
+        // A GET that asks the app to treat it as a DELETE is a write.
+        const action = (req.method === 'GET' || req.method === 'HEAD') && !overridesMethod(req.headers, rawTarget) ? 'read' : 'write';
+        // The country is part of the key: a stolen session used from a blocked country must not live on the owner's decision.
+        const cacheKey = `${sess.id}:${action}:${country(d, req) ?? ''}`;
         const cached = verifyCache.get(cacheKey);
         const gen = authCache(db).gen(sess.tenant_id); // any policy/user/device change → re-evaluate now
         let decision: Decision;
@@ -457,7 +502,7 @@ export default async function portalRoutes(app: FastifyInstance) {
           const keepSession = (decision.obligations.readOnly || readOnly) && action === 'write';
           if (!keepSession) {
             await db.query(`UPDATE access_sessions SET terminated_at = now(), terminated_by = 'policy', termination_reason = $2 WHERE id = $1 AND terminated_at IS NULL`, [sess.id, `re-evaluation: ${decision.code}`]);
-            verifyCache.delete(`${sess.id}:read`); verifyCache.delete(`${sess.id}:write`);
+            verifyCache.delete(cacheKey);
             await audit.record({ ...auditBase(req), action: 'session.terminated', result: 'denied', target: { type: 'application', id: ap.id, label: ap.name }, reason: `Continuous verification failed: ${decision.reasons.join(' ')}`, details: { accessSessionId: sess.id, code: decision.code } });
           }
           const view = keepSession ? { reasons: ['Your access to this application is read-only.'], remediation: ['Request write access from the application owner.'] } : decision;
@@ -469,10 +514,38 @@ export default async function portalRoutes(app: FastifyInstance) {
           lastActivity.set(sess.id, Date.now());
           void db.query(`UPDATE access_sessions SET last_activity_at = now() WHERE id = $1 AND last_activity_at < now() - interval '30 seconds'`, [sess.id]).catch(() => undefined);
         }
+        recheck = async () => {
+          const still = await loadAppSession();
+          if (!still || new Date(still.row.s_exp).getTime() <= Date.now() || new Date(still.row.us_exp).getTime() <= Date.now()) return 'access session ended';
+          const again = (await decideFor(req, { ...a, roles: still.roles }, await loadApp(alias) ?? { ...ap, status: 'decommissioned' }, action, false, await loadDevice())).decision;
+          return isGranted(again) && (action === 'read' || again.outcome === 'ALLOW') ? null : again.reasons.at(-1) ?? 'policy';
+        };
         const facts = await loadUserFacts(db, a.tenantId, a.userId);
         idn = { principalType: 'user', userId: a.userId, email: a.email, displayName: a.displayName, groupIds: (facts?.groups ?? []).join(','), groupNames: Object.values(facts?.groupNames ?? {}).map(encodeURIComponent).join(','),
           authStrength: a.authStrength, access: decision.outcome, sessionId: sess.id, agentId: '', agentName: '', isolated, forwardAuthorization: false };
       }
+
+      // 3b. At the same time: each request may hold a megabyte of body and a connection to the app.
+      const isAgent = idn.principalType === 'agent';
+      const release = inFlight.takeAll(isAgent ? [[`a:${idn.agentId}`, MAX_AGENT_REQUESTS], [`ta:${ap.tenant_id}`, MAX_ALL_AGENTS_REQUESTS]] : [[`u:${idn.userId}`, MAX_PERSON_REQUESTS]]);
+      if (!release) {
+        return isAgent ? reply.status(429).send({ error: { code: 'RATE_LIMITED', message: 'Too many requests at the same time. Wait for some to finish.', requestId: req.id } })
+          : reply.status(429).type('text/html').send(denyPage('Too many requests', { reasons: ['Too many of your requests are running at the same time.'], remediation: ['Close some tabs or wait for downloads to finish, then try again.'] }, req.id, config.webOrigin));
+      }
+      // 3c. While it runs: the kill switch ends agents' transfers at once; everything else is asked again regularly.
+      const cut = (why: string) => {
+        if (reply.raw.destroyed || reply.raw.writableFinished) return;
+        req.log.info({ app: ap.id, why }, 'transfer ended: access was withdrawn');
+        reply.raw.destroy();
+      };
+      let failures = 0;
+      const timer = setInterval(() => void recheck().then((why) => { failures = 0; if (why !== null) cut(why); }, (e: Error) => {
+        req.log.warn({ err: e }, 're-verification of a running request failed');
+        if (++failures >= RECHECK_FAILURES_TOLERATED) cut('re-verification failed');
+      }), Math.max(1000, REVERIFY_MS));
+      const untrack = isAgent ? d.agentGuard.track(idn.agentId, () => cut('agent stopped')) : () => undefined;
+      const over = () => { clearInterval(timer); untrack(); release(); };
+      reply.raw.once('close', over); reply.raw.once('finish', over);
 
       // 4. Request body: small bodies are buffered (so the signature can cover their hash); larger ones
       //    stream through untouched and are marked UNSIGNED-PAYLOAD (cf. AWS SigV4).
@@ -491,7 +564,7 @@ export default async function portalRoutes(app: FastifyInstance) {
       // 5. Identity headers. (Header values are ASCII: an internationalised address is percent-encoded, not a 500.)
       idn.email = asciiHeader(idn.email);
       const headers: Record<string, string> = {};
-      for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && !k.startsWith('x-dnb-') && !CLIENT_SPOOFABLE(k) && typeof v === 'string') headers[k] = v;
+      for (const [k, v] of Object.entries(req.headers)) if (!dropFromClient(k) && typeof v === 'string') headers[k] = v;
       // The broker states the client address itself (apps often trust these for allowlists and audit).
       headers['x-forwarded-for'] = req.clientIp; headers['x-real-ip'] = req.clientIp;
       // Agents authenticated via Proxy-Authorization keep the app's own credential (e.g. an API key).
@@ -564,6 +637,8 @@ export default async function portalRoutes(app: FastifyInstance) {
           const res = await new Promise<IncomingMessage>((resolve, reject) => {
             upstream.once('response', resolve);
             upstream.once('error', reject);
+            // Neither a response nor an error: a "101 Switching Protocols" nobody asked for would hang the request forever.
+            upstream.once('upgrade', (_res, socket) => { socket.destroy(); reject(new Error('the application switched protocols without being asked')); });
             upstream.once('timeout', () => upstream.destroy(Object.assign(new Error('upstream timed out'), { code: 'ETIMEDOUT' })));
             if (bodyStream) { bodyStream.on('error', (e) => upstream.destroy(e)); bodyStream.pipe(upstream); }
             else upstream.end(bodyBuf);
@@ -613,6 +688,17 @@ export function safeRelativePath(p: string | undefined | null): string | null {
     // Normalisation can CREATE a protocol-relative path ("/.//evil.com" → "//evil.com"): re-check it.
     return out.startsWith('//') || out.startsWith('/\\') ? null : out;
   } catch { return null; }
+}
+
+/** A header name as CGI-style servers compare it (`X_DNB_Groups` = `x.dnb.groups` = `x-dnb-groups`). */
+export const headerKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '-');
+
+const METHOD_OVERRIDE = new Set(['x-http-method-override', 'x-http-method', 'x-method-override']);
+/** Does the request ask the app to act as if it had another HTTP method (Rails, Laravel, Symfony, Express, Spring...)? */
+export function overridesMethod(headers: Record<string, unknown>, target: string): boolean {
+  if (Object.keys(headers).some((k) => METHOD_OVERRIDE.has(headerKey(k)))) return true;
+  const i = target.indexOf('?');
+  return i >= 0 && [...new URLSearchParams(target.slice(i + 1)).keys()].some((k) => k.toLowerCase() === '_method');
 }
 
 export const asciiHeader = (s: string) => (/[^\x20-\x7e]/.test(s) ? encodeURIComponent(s) : s);

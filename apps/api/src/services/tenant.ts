@@ -115,16 +115,27 @@ export class TenantLimiter {
   private quotas = new Map<string, { at: number; rpm?: number }>();
   private db: Db;
   private shared: { take(key: string, limit: number): boolean };
-  constructor(db: Db, shared: { take(key: string, limit: number): boolean }) { this.db = db; this.shared = shared; }
-  async check(tenantId: string): Promise<void> {
+  private agentTotal: number;
+  constructor(db: Db, shared: { take(key: string, limit: number): boolean }, agentTotal = 0) { this.db = db; this.shared = shared; this.agentTotal = agentTotal; }
+  /**
+   * AI agents get their own total and at most half of the organization's budget: however many of them run wild, people
+   * keep working, and an administrator can still reach the kill switch.
+   */
+  async check(tenantId: string, who: 'person' | 'agent' = 'person'): Promise<void> {
     let q = this.quotas.get(tenantId);
     if (!q || Date.now() - q.at > 30_000) {
       const r = await this.db.one<{ quotas: Quotas }>(`SELECT quotas FROM tenants WHERE id = $1`, [tenantId]);
       q = { at: Date.now(), rpm: r?.quotas?.requestsPerMinute };
       this.quotas.set(tenantId, q);
     }
-    if (typeof q.rpm !== 'number' || q.rpm <= 0) return;
-    if (!this.shared.take(`t:${tenantId}`, q.rpm)) throw new AppError('RATE_LIMITED', 'Your organization has reached its request limit. Try again in a moment.');
+    const plan = typeof q.rpm === 'number' && q.rpm > 0 ? q.rpm : undefined;
+    if (who === 'agent') {
+      const limits = [this.agentTotal > 0 ? this.agentTotal : Infinity, plan ? Math.max(1, Math.floor(plan / 2)) : Infinity];
+      const most = Math.min(...limits);
+      if (most !== Infinity && !this.shared.take(`ta:${tenantId}`, most)) throw new AppError('RATE_LIMITED', 'The AI agents of your organization have reached their shared request limit. Try again in a moment.');
+    }
+    if (!plan) return;
+    if (!this.shared.take(`t:${tenantId}`, plan)) throw new AppError('RATE_LIMITED', 'Your organization has reached its request limit. Try again in a moment.');
   }
   forget(tenantId: string) { this.quotas.delete(tenantId); }
 }

@@ -74,3 +74,25 @@ export class SharedRateLimiter {
     return this.flushing;
   }
 }
+
+/** How much may be going on at the same moment (on this replica), per key. `take` returns the way to give the place back. */
+export class InFlight {
+  private n = new Map<string, number>();
+  take(key: string, limit: number): (() => void) | null {
+    const now = this.n.get(key) ?? 0;
+    if (now >= limit) return null;
+    this.n.set(key, now + 1);
+    let done = false;
+    return () => {
+      if (done) return; done = true;
+      const left = (this.n.get(key) ?? 1) - 1;
+      if (left > 0) this.n.set(key, left); else this.n.delete(key);
+    };
+  }
+  /** All of them or none. */
+  takeAll(wanted: [string, number][]): (() => void) | null {
+    const got: (() => void)[] = []; const giveBack = () => { for (const g of got) g(); };
+    for (const [key, limit] of wanted) { const g = this.take(key, limit); if (!g) { giveBack(); return null; } got.push(g); }
+    return giveBack;
+  }
+}
