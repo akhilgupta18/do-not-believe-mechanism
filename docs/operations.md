@@ -50,6 +50,8 @@ This auto-instruments HTTP, Fastify and pg.
 | `dnb_chat_messages_total` | counter | kind, result | Alerts posted to Slack and Teams |
 | `dnb_database_up` | gauge | | 1 if this replica reached PostgreSQL at the last scrape (3 s timeout) |
 | `dnb_break_glass_sign_ins_total` | counter | result | Emergency (break-glass) sign-in attempts |
+| `dnb_known_vulnerabilities` | gauge | — | Advisories in the release file that apply to the running version |
+| `dnb_build_info` | gauge | version | Always 1; which version each replica runs |
 | `dnb_emergency_mode_apps` | gauge | | Apps currently in emergency mode |
 | `dnb_emergency_access_total` | counter | via | App access granted under emergency mode (`relaxed_device`, `break_glass`) |
 
@@ -105,6 +107,47 @@ Users → user → **Revoke sessions** (ends portal and app sessions immediately
 
 ### Audit integrity alarm
 Audit log → **Verify integrity**. If `ok=false`, the response names the first broken event. Preserve the database snapshot, compare it with the exported NDJSON or SIEM copy, and treat it as a security incident.
+
+## Diagnostics
+One command collects what support needs, also when the API does not start. Nothing is changed and nothing is sent.
+
+**Single server:** in the folder of your installation (with `docker-compose.yml` and `.env`):
+
+```bash
+./diagnostics.sh        # writes dnb-diagnostics-<time>.tar.gz and prints the problems it found
+```
+
+| File | Contents |
+|---|---|
+| `report.txt` | The problems and warnings first; then version, settings, API health, certificate of the public address, database (reachable, size, connections, clock, migrations, tenant isolation), whether the encryption key fits the data, connectors and their versions, backups, and the last error of the mail server, alerts, audit streams and identity providers |
+| `server.txt`, `containers.txt` | Operating system, disk, memory, clock, Docker; state, restarts and images of the containers |
+| `logs/` | The last 2000 lines of each service (`LINES_PER_LOG=5000 ./diagnostics.sh` for more) |
+
+**What is removed**, before anything is written to disk: every secret in `.env`, and anything that looks like a password, token, key, sign-in link or query string. The part of an email address before the @ and public IP addresses are replaced by stand-ins, the same one throughout a bundle, so events can still be matched. **What stays:** hostnames, names of apps, connectors and groups where they occur in logs, and private IP addresses. Look through the file before you send it. Logs that cannot be cleaned are left out.
+
+**Kubernetes:** the same report, and cleaned logs, per command:
+
+```bash
+kubectl -n do-not-believe exec deploy/dnb-api -- node apps/api/src/db/diagnose-cli.ts report > report.txt
+kubectl -n do-not-believe logs deploy/dnb-api --tail=2000 | kubectl -n do-not-believe exec -i deploy/dnb-api -- node apps/api/src/db/diagnose-cli.ts scrub > api.log
+```
+
+This needs one running API pod. If none starts, send `kubectl -n do-not-believe get pods,events` and read the pod's log for secrets and names before you share it. These two commands have not been tried on a real cluster yet.
+
+## Updates
+**Settings → Version and updates** compares the running version with the list of releases and known vulnerabilities that is published with every release (`dnb-releases.json`). The file is signed; DNB refuses one that was changed, is older than the one it has, or comes from someone else.
+
+Two ways to get it in:
+- **By hand (default, also without internet access):** download `dnb-releases.json` from the release page on any computer, then **Import release file** (super admins). Do it monthly: after 60 days the console says that the information is old.
+- **Automatically, twice a day:** the operator sets `UPDATE_URL` in `.env` (Helm: `updateUrl`) to the https address of the file, for example `https://github.com/akhilgupta18/do-not-believe-mechanism/releases/latest/download/dnb-releases.json` once the releases are public, or a copy on an internal server. The request carries nothing about your installation. Without this setting DNB contacts nothing.
+
+| What it finds | Where you see it |
+|---|---|
+| A known vulnerability in the running version | Overview (super admins) and Settings; an alert by email, Slack or Teams (*Vulnerabilities*), once per advisory; audit event `system.vulnerable_version`; `dnb_known_vulnerabilities` and the `DNBKnownVulnerability` alert; the diagnostics report |
+| A version that gets no fixes any more | Overview and Settings |
+| A newer version, or older connectors | Settings only |
+
+`dnb_build_info{version="…"}` shows which version each replica runs. How to upgrade and go back: [install.md](install.md#a6-operate-the-single-server) and [deployment.md](deployment.md#upgrades-and-rollback).
 
 ## Email and alerts
 Each organization sends through its own mail server. Without one, nothing is emailed and the console shows invitation links to copy.

@@ -18,7 +18,7 @@ describe('Slack and Teams alerts', () => {
     await userEvent.selectOptions(screen.getByLabelText('Where'), 'teams'); expect(screen.getByText(/choose Workflows/)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText(/^Name/), 'IT team'); await userEvent.type(screen.getByLabelText(/^Webhook URL/), 'https://x.environment.api.powerplatform.com/secret');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Locked accounts' })); await userEvent.click(submit);
-    await waitFor(() => expect(m.find('POST', API)[0]!.body).toEqual({ kind: 'teams', name: 'IT team', url: 'https://x.environment.api.powerplatform.com/secret', categories: ['emergency', 'connectors', 'backups', 'requests'] }));
+    await waitFor(() => expect(m.find('POST', API)[0]!.body).toEqual({ kind: 'teams', name: 'IT team', url: 'https://x.environment.api.powerplatform.com/secret', categories: ['emergency', 'connectors', 'backups', 'requests', 'updates'] }));
   });
 
   it('tests, pauses and edits a channel; an empty URL keeps the saved one', async () => {

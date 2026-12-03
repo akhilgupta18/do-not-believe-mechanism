@@ -3,7 +3,7 @@
  * all must fail (be refused) for the suite to pass.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, FakeConnector, type Harness } from '../helpers/harness.ts';
+import { clearOfMinuteEnd, Client, createHarness, FakeConnector, type Harness } from '../helpers/harness.ts';
 
 let h: Harness; let fc: FakeConnector; let admin: Client;
 beforeAll(async () => {
@@ -78,7 +78,7 @@ describe('budgets cover every kind of traffic', () => {
     await h.db.query(`UPDATE tenants SET quotas = '{"requestsPerMinute": 60}'::jsonb WHERE id = 'tnt_demo0000000000000000000000000'`);
     h.app.deps.tenantLimiter.forget('tnt_demo0000000000000000000000000');
     try {
-      let limited = 0;
+      let limited = 0; await clearOfMinuteEnd();
       for (let i = 0; i < 70; i++) if ((await call('grafana', 'GET', '/x', a.token)).statusCode === 429) limited++;
       expect(limited).toBeGreaterThan(0);
     } finally {
@@ -104,7 +104,7 @@ describe('privacy and enumeration', () => {
       // nothing to enumerate). Lookups that find no organization are throttled per source IP.
       const { createTenant } = await import('../../apps/api/src/services/tenant.ts');
       await createTenant(p.db, { name: 'Globex', slug: 'globex-r3', adminEmail: 'root@globex.test', actor: 'test' });
-      let limited = false;
+      let limited = false; await clearOfMinuteEnd();
       for (let i = 0; i < 40 && !limited; i++) limited = (await p.app.inject({ method: 'GET', url: `/api/auth/providers?email=x${i}@probe${i}.test` })).statusCode === 429;
       expect(limited).toBe(true);
     } finally { await p.close(); }

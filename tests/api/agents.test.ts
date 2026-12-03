@@ -4,7 +4,7 @@
  * bounded by the user's entitlement → rate limits → kill switches → automatic suspension.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, FakeConnector, type Harness } from '../helpers/harness.ts';
+import { clearOfMinuteEnd, Client, createHarness, FakeConnector, type Harness } from '../helpers/harness.ts';
 
 let h: Harness; let fc: FakeConnector; let admin: Client;
 beforeAll(async () => {
@@ -87,7 +87,7 @@ describe('agent access through the app proxy', () => {
     const slow = await newAgent('Slow bot');
     await policy({ name: 'Slow bot', subjects: { agents: [slow.id] }, targets: { applications: ['app_grafana'] }, obligations: { requestsPerMinute: 3 } });
     const t = (await token(slow.credential)).json().access_token;
-    const codes = [];
+    const codes = []; await clearOfMinuteEnd();
     for (let i = 0; i < 5; i++) codes.push((await call('grafana', 'GET', '/x', t)).statusCode);
     expect(codes.slice(0, 3)).toEqual([200, 200, 200]);
     expect(codes.at(-1)).toBe(429);

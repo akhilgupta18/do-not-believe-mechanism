@@ -2,6 +2,8 @@ name: Release images
 # Push a tag vX.Y.Z (equal to the Helm charts' appVersion) to publish multi-architecture images:
 #   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y, latest), dnb-connector and dnb-backup (same tags)
 # The suites run first; each image is scanned (Trivy, HIGH/CRITICAL) before it is pushed.
+# Last, the GitHub release is created with the signed list of releases and advisories (dnb-releases.json), which
+# installations use to warn about vulnerable versions. Needs the secret DNB_RELEASE_SIGNING_KEY (docs/install.md).
 on:
   push: { tags: ["v*.*.*"] }
 permissions: { contents: read }
@@ -10,6 +12,7 @@ concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: false }
 jobs:
   verify:
     name: Version check and test suites
+    environment: release      # holds DNB_RELEASE_SIGNING_KEY, for v* tags only
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -24,6 +27,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: npm }
       - run: npm ci --ignore-scripts
+      - name: releases/releases.json lists this version, and the signing key fits
+        env: { DNB_RELEASE_SIGNING_KEY: "${{ secrets.DNB_RELEASE_SIGNING_KEY }}" }
+        run: node --import tsx scripts/releases.ts check "${GITHUB_REF_NAME#v}"
       - run: npx tsc -p tsconfig.check.json --noEmit
       - run: npx vitest run
       - run: npm test -w @dnb/web
@@ -89,3 +95,25 @@ jobs:
             echo '```'; echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n'; echo '```'
             echo "New GHCR packages are private: make them public (package settings) or give users pull access."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release-page:
+    name: GitHub release with the signed release file
+    environment: release
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Sign and publish
+        env:
+          DNB_RELEASE_SIGNING_KEY: "${{ secrets.DNB_RELEASE_SIGNING_KEY }}"
+          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+        run: |
+          node --import tsx scripts/releases.ts sign dnb-releases.json
+          node --import tsx scripts/releases.ts notes "${GITHUB_REF_NAME#v}" > notes.md
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" dnb-releases.json --clobber

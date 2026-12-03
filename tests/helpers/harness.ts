@@ -1,3 +1,4 @@
+import { openAsBlob } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig, type Config } from '../../apps/api/src/config.ts';
 import { createDb, migrate, type Db } from '../../apps/api/src/db/index.ts';
@@ -11,14 +12,16 @@ export interface Harness { app: FastifyInstance; db: Db; config: Config; enrollm
 /**
  * Test database. Default: in-memory PGlite. With DNB_TEST_PG_URL=postgres://user@host:port/postgres the
  * suite runs against a REAL PostgreSQL server (the production `pg` driver): each call creates a fresh,
- * uniquely named database and dropping it is part of `close()`.
+ * uniquely named database and dropping it is part of `close()`. `migrated`: start from the copy that globalSetup.ts
+ * prepared, if there is one (without it, e.g. in tools/, the caller's migrate() does the work).
  */
-export async function testDb(): Promise<{ db: Db; drop: () => Promise<void> }> {
+export async function testDb(migrated = false): Promise<{ db: Db; drop: () => Promise<void> }> {
   const admin = process.env.DNB_TEST_PG_URL;
-  if (!admin) { const db = await createDb({}); return { db, drop: () => db.close() }; }
+  const snapshot = migrated ? process.env.DNB_TEST_SNAPSHOT : undefined; const template = migrated ? process.env.DNB_TEST_PG_TEMPLATE : undefined;
+  if (!admin) { const db = await createDb({ snapshot: snapshot ? await openAsBlob(snapshot) : undefined }); return { db, drop: () => db.close() }; }
   const { default: pg } = await import('pg');
   const name = `dnb_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const c = new pg.Client({ connectionString: admin }); await c.connect(); await c.query(`CREATE DATABASE ${name}`); await c.end();
+  const c = new pg.Client({ connectionString: admin }); await c.connect(); await c.query(`CREATE DATABASE ${name}${template ? ` TEMPLATE ${template}` : ''}`); await c.end();
   const url = new URL(admin); url.pathname = `/${name}`;
   const db = await createDb({ url: url.toString() });
   return {
@@ -35,7 +38,7 @@ export async function testDb(): Promise<{ db: Db; drop: () => Promise<void> }> {
 export async function createHarness(overrides: Partial<Config> = {}): Promise<Harness> {
   process.env.NODE_ENV = 'test';
   const config = loadConfig({ demoMode: true, logLevel: 'silent', publicUrl: 'http://localhost:8080', webOrigin: 'http://localhost:5173', reverifySeconds: 0, ...overrides });
-  const { db, drop } = await testDb();
+  const { db, drop } = await testDb(true);
   await migrate(db);
   if (!(await db.enableRls())) throw new Error('row-level security role dnb_app unavailable in the test database');
   const seed = await seedDemo(db, config, { writeFiles: false });
@@ -46,6 +49,12 @@ export async function createHarness(overrides: Partial<Config> = {}): Promise<Ha
 
 /** The token of an invitation link (carried in the URL fragment, never the query string). */
 export const inviteToken = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get('token');
+
+/** Rate limits count per clock minute: a burst that crosses into the next one is two small bursts. Wait out the last seconds. */
+export async function clearOfMinuteEnd(seconds = 8) {
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < seconds * 1000) await new Promise((r) => setTimeout(r, left + 50));
+}
 
 /** Minimal cookie-jar client that behaves like the browser console (CSRF header included). */
 export class Client {

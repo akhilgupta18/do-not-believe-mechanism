@@ -144,7 +144,7 @@ describe('emailed invitations', () => {
 describe('alerts', () => {
   it('start with email, go to active admins only, and skip what happened before', async () => {
     const a = (await admin.get('/api/settings/alerts')).body;
-    expect(a).toMatchObject({ emailConfigured: true, enabled: true, toAdmins: true, extraRecipients: [], categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests'], backupsMonitored: true });
+    expect(a).toMatchObject({ emailConfigured: true, enabled: true, toAdmins: true, extraRecipients: [], categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests', 'updates'], backupsMonitored: true });
     expect(a.admins).toContain(`admin@${DEMO_DOMAIN}`); expect(a.admins).not.toContain(`alice@${DEMO_DOMAIN}`);
     await sweep(); smtp.mails = [];
     expect(await sweep()).toBe(0); expect(smtp.mails).toEqual([]);

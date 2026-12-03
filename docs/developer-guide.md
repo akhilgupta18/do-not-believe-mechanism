@@ -9,8 +9,12 @@
 make install     # npm install
 make dev         # API :8080 + console :5173 + connector simulator + demo data
 make test        # all tests (policy, API, integration, security, connector, web)
+make verify      # everything before a commit, side by side, with one table of results (SONAR=1 adds Sonar, ONLY=backend,console runs some steps)
 make lint        # tsc type-check (API/packages/connector) + web build
 make e2e         # browser end-to-end tests (headless Chromium, full stack)
+make test-keycloak      # single sign-on against a real Keycloak in Docker (OIDC and SAML)
+make upgrade-drill      # the previous release and your code side by side on one database, then back
+make diagnostics-drill  # support bundle of a healthy and a broken installation, in Docker
 make reset       # wipe .data/ (embedded DB, dev key, connector credential)
 ```
 
@@ -43,11 +47,16 @@ docs/             You are here
 - **Policy semantics** live only in `packages/policy`. The API builds the context; the UI uses `describePolicy()` for previews.
 
 ## Adding a feature (checklist)
-1. Migration (additive) in `apps/api/src/db/migrations/00N_*.sql`.
+1. Migration (additive, see [Migrations](#migrations)) in `apps/api/src/db/migrations/00N_*.sql`.
 2. Route(s) with permission and zod schemas; audit events.
 3. Tests in `tests/api` (happy path plus RBAC) and `tests/security` if it adds an entry point.
 4. UI page with empty, loading and error states.
 5. Docs: update architecture.md if the design changed, api.md, and the task tracker.
+
+## Migrations
+During an upgrade the previous version keeps running on the migrated database, and an operator may go back to it. So a migration only adds: tables, columns that are nullable or have a default, indexes, looser checks. To remove or rename something, stop using it in one release and remove it in the next.
+- `tests/api/migration-safety.test.ts` refuses the usual mistakes. If one is safe after all, name the file and the reason in `REVIEWED`.
+- `make upgrade-drill` (and CI) runs the previous release and your code side by side on one PostgreSQL, with people working and connectors attached, then goes back. It also finds incompatible changes outside migrations: sessions, messages between replicas, the connector protocol, the audit chain.
 
 ## Testing
 - `tests/helpers/harness.ts` gives you `createHarness()` (fresh in-memory Postgres + seeded demo tenant), `Client` (cookie jar + CSRF + `login('alice')` including TOTP via the demo helper) and `FakeConnector` (registers, heartbeats and serves tunnel jobs in-process).

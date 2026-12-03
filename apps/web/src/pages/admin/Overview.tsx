@@ -7,6 +7,7 @@ import { formatHour, timeAgo } from '../../lib/format';
 import type { BackupStatus, Onboarding, Overview as OverviewData } from '../../lib/types';
 import { ButtonLink, Card, CardBody, CardHeader, EmptyState, ProgressBar, Skeleton, StatCard, Term } from '../../components/ui';
 import { ErrorBanner, Notice, PageHeader, ResultBadge } from '../../components/common';
+import { UpdateNotice } from '../../components/UpdatesCard';
 
 const POSTURE_COLORS: Record<string, string> = { healthy: 'bg-emerald-500', warning: 'bg-amber-500', blocked: 'bg-rose-500', unknown: 'bg-slate-400' };
 const CONN_COLORS: Record<string, string> = { healthy: 'bg-emerald-500', degraded: 'bg-amber-500', offline: 'bg-rose-500', pending: 'bg-sky-500' };
@@ -101,6 +102,7 @@ export default function Overview() {
         </Card>
       )}
 
+      {d?.updates && <UpdateNotice s={d.updates} />}
       {d?.backup && <BackupNotice s={d.backup} />}
 
       {d && d.unhealthyApps.length > 0 && (

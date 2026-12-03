@@ -3,7 +3,7 @@
  * password guessing per account (review 5).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, DEMO_DOMAIN, type Harness } from '../helpers/harness.ts';
+import { clearOfMinuteEnd, Client, createHarness, DEMO_DOMAIN, type Harness } from '../helpers/harness.ts';
 
 let h: Harness;
 beforeAll(async () => {
@@ -20,6 +20,7 @@ describe('sign-in budgets', () => {
   it('guessing one account is throttled per (IP, account)', async () => {
     const c = new Client(h.app); await c.get('/api/auth/session');
     const codes: number[] = [];
+    await clearOfMinuteEnd();
     for (let i = 0; i < 5; i++) codes.push((await attempt(c, 'dave')).status);
     expect(codes.slice(0, 3)).toEqual([401, 401, 401]);
     expect(codes.slice(3)).toEqual([429, 429]);
@@ -44,6 +45,7 @@ describe('sign-in budgets', () => {
   it('enumerating organizations (lookups that find none) is throttled per IP', async () => {
     const c = new Client(h.app);
     const codes: number[] = [];
+    await clearOfMinuteEnd();
     for (let i = 0; i < 8; i++) codes.push((await c.get(`/api/auth/providers?email=x@probe${i}.example`)).status);
     expect(codes.slice(0, 5).every((s) => s === 200)).toBe(true);
     expect(codes.slice(5).every((s) => s === 429)).toBe(true);

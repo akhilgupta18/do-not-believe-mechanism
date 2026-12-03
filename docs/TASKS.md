@@ -101,7 +101,14 @@ In order: earlier items are prerequisites or the biggest risks.
    Not emailed on purpose: links to set up a first authenticator, which must prove more than access to the mailbox (threat model R16), and device enrollment commands, which a user creates on the device itself. Access requests come with item 9. Still to check once with real accounts: a mailbox, a Slack workspace, a Teams channel.
 
    *Demo:* `make demo-notifications`.
-4. ⬜ **Safe upgrades and diagnostics**: a diagnostics bundle (versions, redacted configuration, health, recent logs, migration state) in one command; an upgrade check that warns admins about outdated or vulnerable versions (works offline from an imported release manifest); migrations kept compatible with the previous version, tested by running old and new replicas side by side. *Demo:* two local replicas on different versions against one database.
+4. ✅ **Safe upgrades and diagnostics**:
+   - ✅ a diagnostics bundle in one command (versions, settings without secrets, health, logs, migration state, named problems), also when the API does not start (`infra/single-server/diagnostics.sh`; docs/operations.md#diagnostics; `make diagnostics-drill`);
+   - ✅ an upgrade check that warns about vulnerable, unsupported and outdated versions from a signed release file, imported by hand or fetched if the operator allows it (Settings → Version and updates; docs/operations.md#updates);
+   - ✅ migrations kept compatible with the previous version: a check on every migration, and the previous release and the new code side by side on one database in CI.
+
+   Still needed from you: the signing key as a GitHub secret before the next release, and public releases before customers can use the automatic check.
+
+   *Demo:* `make upgrade-drill` and `make diagnostics-drill`.
 
 **Phase 2: close the attacks small companies actually suffer**
 
@@ -148,7 +155,7 @@ In order: earlier items are prerequisites or the biggest risks.
 - ⬜ **Access for services without stored secrets (Kubernetes)**: workloads authenticate with their Kubernetes service-account tokens, a third identity type next to people and AI agents. *Demo:* the kind cluster; GitHub Actions OIDC in CI.
 - ⬜ **AWS KMS key provider**: `KeyProvider` implementation tested against LocalStack (a final check on a real AWS account later).
 - ⬜ **Database-level auditing**: verify and document pgaudit for direct DBA changes that bypass DNB, using a PostgreSQL image with the extension.
-- Test infrastructure: add Keycloak (a full OIDC/SAML identity provider) to the e2e environment, so SSO, guest access and sign-in anomaly work is tested against a real provider, not only the mock one.
+- ✅ Keycloak (a full OIDC/SAML identity provider) as a check in CI and as `make test-keycloak`. It found that the default `groups` scope made Google, Microsoft Entra ID and Keycloak refuse the sign-in; fixed.
 
 ### Outside the code (owner: you)
 - Make the GHCR packages public; decide whether the repository (or at least `infra/` and `docs/`) becomes public, so outsiders can install.

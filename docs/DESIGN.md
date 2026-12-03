@@ -632,6 +632,11 @@ Open **risk signals** add to a user's risk score (low 10, medium 25, high 50, cr
 - **Invitations** are sent while the admin waits, with the link on screen as a fallback.
 - **Alerts** (`alert_channels`, Settings → Alerts) read the audit log from a cursor, like a SIEM destination: emergency access, lockouts (`user.locked`), connectors, backups (a change of the installation's backup state becomes one audit event per organization) and policy requests. Channels are email, Slack and Teams; a webhook URL is a credential, so it is encrypted and write-only. Events during a pause are sent together: 2 minutes, or 15 after lockouts alone, since anyone can cause those. Emergency events never wait. Failures back off and are retried; a lease keeps replicas from sending twice.
 
+### 14.6 Updates and diagnostics
+- **Update check:** every release publishes `dnb-releases.json`, an Ed25519-signed list of releases, the oldest supported version and advisories. The API stores the last genuine one in `instance_state`, imported by a super admin or fetched from `DNB_UPDATE_URL`, and compares the running version with it. A new advisory for the running version becomes one audit event per organization, which the alert channels follow.
+- **Diagnostics:** `diagnose-cli.ts report` inspects settings, database, keys, connectors and backups without the API; `scrub` removes secrets and personal data from logs. `infra/single-server/diagnostics.sh` makes one bundle of both.
+- **Upgrades:** migrations only add, so two versions can run on one database; `tools/upgrade/drill.ts` tests that with the previous release on every change.
+
 ## 15. Security architecture
 
 ### 15.1 Controls at a glance

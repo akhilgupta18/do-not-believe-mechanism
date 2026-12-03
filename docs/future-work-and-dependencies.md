@@ -39,8 +39,8 @@ Legend: ✅ supported today · ⚠️ partially supported, needs work · ❌ not
 |---|---|
 | Versioned releases: multi-arch images with provenance and SBOM, Helm charts, single-server and connector stacks | ✅ (GHCR, `release.yml`). The packages still have to be made public. |
 | Installation, operations and onboarding documentation | ✅ ([install.md](install.md), [deployment.md](deployment.md), [operations.md](operations.md), [onboarding.md](onboarding.md)) |
-| Security fixes and advisories, supported-versions policy, release notes | ⚠️ Fixes ship as releases; advisories and changelog are a process to set up (§8); a supported-versions check is part of *Safe upgrades and diagnostics* in TASKS.md. |
-| Support tooling: diagnostics bundle, upgrade check, offline installs | ❌ Planned in TASKS.md (*Safe upgrades and diagnostics*, *Offline installs*). |
+| Security fixes and advisories, supported-versions policy, release notes | ⚠️ Fixes ship as releases; advisories and changelog are a process to set up (§8); the signed release file carries notes, advisories and the oldest supported version, and installations warn from it. |
+| Support tooling: diagnostics bundle, upgrade check, offline installs | ⚠️ Diagnostics bundle ✅, upgrade check ✅ (signed release file); *Offline installs* is planned in TASKS.md. |
 | Signed native device agent | ❌ See §4. |
 | Independent security evidence | ❌ External penetration test (needed now); SOC 2 / ISO 27001 for our own operations only once we host (§6). |
 

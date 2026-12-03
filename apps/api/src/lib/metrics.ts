@@ -24,6 +24,8 @@ export function createMetrics() {
     // DNBBackupMissing on installs that don't monitor backups. updateBackupMetrics registers them on first use.
     backupLastSuccess: new client.Gauge({ name: 'dnb_backup_last_success_timestamp_seconds', help: 'Finish time of the last successful database backup (0 = never); only when backup monitoring is on', registers: [] }),
     backupLastRunOk: new client.Gauge({ name: 'dnb_backup_last_run_ok', help: '1 if the most recent database backup succeeded, 0 if it failed or none ran', registers: [] }),
+    knownVulnerabilities: new client.Gauge({ name: 'dnb_known_vulnerabilities', help: 'Advisories in the release file that apply to the running version', registers: [registry] }),
+    buildInfo: new client.Gauge({ name: 'dnb_build_info', help: 'Always 1; the version of this replica is the label', labelNames: ['version'], registers: [registry] }),
     breakGlassSignIns: new client.Counter({ name: 'dnb_break_glass_sign_ins_total', help: 'Emergency (break-glass) sign-in attempts', labelNames: ['result'], registers: [registry] }),
     emergencyAccess: new client.Counter({ name: 'dnb_emergency_access_total', help: 'App access granted under emergency mode, by how (relaxed_device or break_glass)', labelNames: ['via'], registers: [registry] }),
     emergencyModeApps: new client.Gauge({ name: 'dnb_emergency_mode_apps', help: 'Applications currently in emergency mode (relaxed device checks)', registers: [registry] }),

@@ -13,6 +13,7 @@ import { EncryptionCard } from '../../components/EncryptionCard';
 import { DomainsCard } from '../../components/DomainsCard';
 import { ChatAlertsCard } from '../../components/ChatAlertsCard';
 import { AlertsCard, EmailCard } from '../../components/EmailCard';
+import { UpdatesCard } from '../../components/UpdatesCard';
 import { EmergencyAccessCard } from '../../components/EmergencyAccessCard';
 
 const OSES: { key: keyof PostureProfile['minOsVersions']; label: string }[] = [
@@ -188,6 +189,8 @@ export default function SettingsPage() {
       <DomainsCard />
 
       <EncryptionCard />
+
+      <UpdatesCard />
 
       <Modal open={confirm} onClose={() => setConfirm(false)} title="Confirm settings changes" description="These changes apply tenant-wide immediately."
         footer={<><Button variant="secondary" onClick={() => setConfirm(false)}>Cancel</Button><Button onClick={save} loading={saving}>Apply {changes.length} change{changes.length === 1 ? '' : 's'}</Button></>}>

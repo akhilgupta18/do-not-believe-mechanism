@@ -34,7 +34,7 @@ Enter the organization name and primary email domain. The domain helps you recog
 Troubleshooting:
 - `redirect_uri mismatch` → copy the redirect URI from the wizard exactly, including the path.
 - "The `email` claim is missing" → add the `email` scope, or map another claim such as `preferred_username`.
-- Groups missing → many IdPs need a "groups claim" setting on the app registration.
+- Groups missing → many IdPs need a "groups claim" setting on the app registration. The `groups` scope is requested only if your IdP advertises it; to always send it, change the order of the scopes on the provider page (edited scopes are sent as they are).
 
 ## 3. Users
 **Invite** emails a one-time link (valid 7 days) if a mail server is set up (Settings → Email); otherwise it shows the link, and you send it over a trusted channel. Put users into **groups** that match teams; policies are written against groups. Roles are least privilege by default: everyone is a `user`. Grant `app_owner`, `auditor` or `security_admin` only where needed.

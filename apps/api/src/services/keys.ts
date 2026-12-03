@@ -295,6 +295,16 @@ export class Keyring {
     return r.length;
   }
 
+  /** Can every data key still be unwrapped? If not, the configured key is not the one this database was encrypted with. */
+  async verify(): Promise<{ total: number; unreadable: number; error?: string }> {
+    const rows = await asSystem(() => this.db.query<{ scope: string; version: number; wrapped_key: string; kek_id: string }>(`SELECT scope, version, wrapped_key, kek_id FROM data_keys WHERE status <> 'destroyed' AND wrapped_key IS NOT NULL`));
+    let unreadable = 0; let error: string | undefined;
+    for (const r of rows) {
+      try { await this.provider.unwrap(r.wrapped_key, r.kek_id, this.ctx(r.scope, r.version)); } catch (e) { unreadable++; error ??= (e as Error).message; }
+    }
+    return { total: rows.length, unreadable, error };
+  }
+
   async status() {
     return asSystem(async () => {
       const keys = await this.db.query<{ scope: string; version: number; status: string; kek_id: string; created_at: string }>(`SELECT scope, version, status, kek_id, created_at FROM data_keys ORDER BY scope, version`);

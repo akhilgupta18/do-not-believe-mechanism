@@ -13,6 +13,7 @@ import { canonical } from '../lib/audit.ts';
 import { asSystem, dbScope } from '../db/scope.ts';
 import { aliasFromHost, envNumber } from '../config.ts';
 import { recomputeAllPostures } from '../services/posture.ts';
+import { updateStatus } from '../services/updates.ts';
 import { backupStatus, updateBackupMetrics } from '../services/backups.ts';
 
 /** Sessions, audit, risk signals, settings, overview dashboard, health/metrics/docs. */
@@ -248,6 +249,7 @@ export default async function opsRoutes(app: FastifyInstance) {
       decisions, topDenials, recent, unhealthyApps,
       // Installation-wide, so only for super admins (in a self-hosted install: the operators).
       backup: a.roles.includes('super_admin') ? await backupStatus(db, config.backupMaxAgeHours) : null,
+      updates: a.roles.includes('super_admin') ? await updateStatus(db, config) : null,
     };
   });
 }

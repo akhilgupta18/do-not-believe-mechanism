@@ -21,6 +21,9 @@ ENC_KEY="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="   # throwaway key, this d
 ADMIN="admin@drill.example.com"; PASSWORD="Drill-Passw0rd-$RANDOM-ok"
 KEYDIR="$(mktemp -d)"
 
+# Is this text in a container's log? Not `docker logs | grep -q`: grep stops reading at the first match, docker logs may then
+# die of SIGPIPE, and with pipefail a match counts as "not found".
+logged() { local out; out="$(docker logs "$P-$1" 2>&1)"; grep -q "$2" <<<"$out"; }
 step() { printf '\n==> %s\n' "$*"; }
 cleanup() {
   docker rm -f "$P-pg" "$P-api" "$P-s3" "$P-run" >/dev/null 2>&1 || true
@@ -119,13 +122,13 @@ docker exec "$P-pg" psql -U postgres -d dnb -qc "UPDATE backup_runs SET finished
 docker exec "$P-pg" psql -U postgres -d dnb -qc "ALTER TABLE backup_runs RENAME TO backup_runs_later"   # as on a new install: the API has not created it yet
 docker run -d --name "$P-run" --network "$NET" --read-only -e TMPDIR=/backups/.tmp -v "$P-backups:/backups" \
   -e PGHOST="$P-pg" -e PGUSER=postgres -e PGPASSWORD="$PGPW" -e DNB_BACKUP_AGE_RECIPIENTS="$PUBKEY" "$BACKUP_IMAGE" run >/dev/null
-for _ in $(seq 30); do docker logs "$P-run" 2>&1 | grep -q "waiting for the API" && break; sleep 1; done
-docker logs "$P-run" 2>&1 | grep -q "waiting for the API" || { echo "did not wait for the API's tables"; exit 1; }
+for _ in $(seq 30); do logged run "waiting for the API" && break; sleep 1; done
+logged run "waiting for the API" || { echo "did not wait for the API's tables"; exit 1; }
 docker exec "$P-pg" psql -U postgres -d dnb -qc "ALTER TABLE backup_runs_later RENAME TO backup_runs"
-for _ in $(seq 30); do docker logs "$P-run" 2>&1 | grep -q "scheduled daily" && break; sleep 1; done
+for _ in $(seq 30); do logged run "scheduled daily" && break; sleep 1; done
 docker logs "$P-run" 2>&1 | grep -E "backing up now|backup OK|scheduled daily" | cut -c22-
-docker logs "$P-run" 2>&1 | grep -q "backup OK" || { echo "no catch-up backup"; exit 1; }
-docker logs "$P-run" 2>&1 | grep -q "could not record" && { echo "the catch-up backup was not recorded"; exit 1; }
+logged run "backup OK" || { echo "no catch-up backup"; exit 1; }
+logged run "could not record" && { echo "the catch-up backup was not recorded"; exit 1; }
 docker stop "$P-run" >/dev/null && docker rm "$P-run" >/dev/null
 
 step "Retention: 60 days of daily backups keep 7 daily + 4 weekly"
@@ -161,7 +164,7 @@ backup_tool -i -e DNB_BACKUP_DIR= -v "$P-restore:/backups" -- restore latest --y
 
 step "API starts on the restored database; the admin signs in with the old password"
 start_api
-docker logs "$P-api" 2>&1 | grep -q '"inviteUrl"' && { echo "API bootstrapped a NEW tenant: the restore was not used"; exit 1; }
+logged api '"inviteUrl"' && { echo "API bootstrapped a NEW tenant: the restore was not used"; exit 1; }
 ORG="$(docker exec "$P-pg" psql -U postgres -d dnb -Atc "SELECT slug FROM tenants LIMIT 1")"
 r="$(api POST /api/auth/login "{\"email\":\"$ADMIN\",\"password\":\"$PASSWORD\",\"organization\":\"$ORG\"}")"
 case "$r" in 200*) echo "signed in: ${r:0:120}" ;; *) echo "sign-in after restore failed: $r"; exit 1 ;; esac

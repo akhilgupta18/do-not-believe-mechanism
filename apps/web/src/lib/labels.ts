@@ -193,6 +193,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   'alerts.channel_tested': 'Test message sent',
   'alerts.delivery_failing': 'Alerts could not be sent',
   'alerts.delivery_recovered': 'Alerts are sent again',
+  'system.vulnerable_version': 'Known vulnerability in the running version',
+  'system.releases_imported': 'Release information imported',
   'backup.failed': 'Database backup failed',
   'backup.overdue': 'No recent database backup',
   'backup.recovered': 'Database backups work again',

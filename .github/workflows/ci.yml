@@ -54,6 +54,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium   # CI runners have root; locally use `make e2e`
       - run: npx playwright test
+      - name: Single sign-on against a real identity provider (Keycloak, OpenID Connect and SAML)
+        run: npm run build -w @dnb/web && node --import tsx tools/keycloak/check.ts
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: playwright-results, path: test-results/, retention-days: 7 }
@@ -61,7 +63,7 @@ jobs:
   supply-chain:
     name: Dependency audit and image scan
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +86,12 @@ jobs:
         with: { image-ref: "dnb-backup:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
       - name: Backup and restore drill (back up, destroy the database, restore from S3, sign in)
         run: DNB_API_IMAGE=dnb-api:ci DNB_BACKUP_IMAGE=dnb-backup:ci scripts/backup-drill.sh
+      - name: Diagnostics drill (support bundle of a healthy and a broken installation, nothing secret in it)
+        run: DNB_API_IMAGE=dnb-api:ci DNB_BACKUP_IMAGE=dnb-backup:ci scripts/diagnostics-drill.sh
+      - name: Upgrade drill (the previous release and this code side by side on one database, then back)
+        run: |
+          git fetch --depth 1 origin 'refs/tags/v*:refs/tags/v*'
+          DNB_API_IMAGE=dnb-api:ci DNB_CONNECTOR_IMAGE=dnb-connector:ci node --import tsx tools/upgrade/drill.ts
       - name: YAML manifests and alert rules parse
         run: |
           python3 -c "import yaml,glob,sys; [list(yaml.safe_load_all(open(f))) for f in glob.glob('infra/kubernetes/*.yaml') + glob.glob('infra/observability/*.yaml') + ['docker-compose.yml', 'infra/single-server/docker-compose.yml', 'infra/connector-docker/docker-compose.yml']]"

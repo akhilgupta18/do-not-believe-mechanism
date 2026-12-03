@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { RELEASE_KEYS } from './lib/releases.ts';
 
 /**
  * Configuration is read from the environment only (12-factor). In production every secret
@@ -57,6 +58,10 @@ export interface Config {
   smtpAllowedHosts: string[];
   /** This replica's address as seen by OTHER replicas (e.g. http://<pod-ip>:8080). Set = multi-replica mode. */
   internalUrl?: string;
+  /** Where to fetch the signed release file (update check). Unset = nothing is contacted; it can be imported by hand. */
+  updateUrl?: string;
+  /** Public keys that release files may be signed with. */
+  releaseKeys: string[];
 }
 
 /** Public origin for an app alias, e.g. https://wiki.apps.example.com */
@@ -167,12 +172,15 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,
     smtpAllowedHosts: (process.env.DNB_SMTP_ALLOWED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
     internalUrl: process.env.DNB_INTERNAL_URL || undefined,
+    updateUrl: process.env.DNB_UPDATE_URL || undefined,
+    releaseKeys: RELEASE_KEYS,
     ...overrides,
   };
   if (cfg.env === 'production') {
     if (cfg.demoMode) throw new Error('DNB_DEMO_MODE must not be enabled in production');
     if (!cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
     if (!cfg.publicUrl.startsWith('https://')) throw new Error('PUBLIC_URL must be https in production');
+    if (cfg.updateUrl && !cfg.updateUrl.startsWith('https://')) throw new Error('DNB_UPDATE_URL must be https in production');
     if (!cfg.appsDomain) throw new Error('DNB_APPS_DOMAIN is required in production (e.g. apps.example.com with a wildcard DNS record and certificate)');
   }
   const consoleHost = new URL(cfg.publicUrl).hostname.toLowerCase();

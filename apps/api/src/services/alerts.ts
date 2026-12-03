@@ -14,7 +14,7 @@ import { layout, sendEmail, type Message } from './email.ts';
  * after that everything that happens during a pause arrives together in one message. Anyone can lock accounts by
  * typing wrong passwords, so the pause after lockouts alone is long; emergency events never wait for a pause.
  */
-export const ALERT_CATEGORIES = ['emergency', 'lockouts', 'connectors', 'backups', 'requests'] as const;
+export const ALERT_CATEGORIES = ['emergency', 'lockouts', 'connectors', 'backups', 'requests', 'updates'] as const;
 export type AlertCategory = (typeof ALERT_CATEGORIES)[number];
 
 const ACTIONS: Record<AlertCategory, string[]> = {
@@ -23,6 +23,7 @@ const ACTIONS: Record<AlertCategory, string[]> = {
   connectors: ['connector.heartbeat_failed', 'connector.healthy'],
   backups: ['backup.failed', 'backup.overdue', 'backup.recovered'],
   requests: ['policy.requested'],
+  updates: ['system.vulnerable_version'],
 };
 // Failed emergency sign-ins can be caused by anyone (the lockout is reported); a connector's first start is not a recovery.
 const RELEVANT = `NOT (action = 'auth.break_glass' AND result <> 'success') AND NOT (action = 'connector.healthy' AND COALESCE(details->>'from', '') <> 'offline')`;
@@ -54,6 +55,7 @@ export function describe(e: EventRow): { title: string; detail: string } {
     'backup.failed': ['Database backup failed', 'The last scheduled backup failed. The reason is on the Overview page (super admins).'],
     'backup.overdue': ['No recent database backup', 'There is no recent successful backup. Check the backup service.'],
     'policy.requested': ['Policy request waiting for approval', `${e.actor_label ?? 'Someone'} asks for the policy "${what}". Approve or reject it under Policies.`],
+    'system.vulnerable_version': ['Known vulnerability in the running version', `${what}:${why}`],
     'backup.recovered': ['Database backups work again', 'The last scheduled backup succeeded.'],
   };
   const [title, detail] = T[e.action] ?? [e.action, what];

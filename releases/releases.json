@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "minimumSupported": "0.1.2",
+  "releases": [
+    {
+      "version": "0.1.3",
+      "date": "2026-12-03",
+      "notes": [
+        "Email through your own mail server, invitations by email, and alerts by email, Slack and Teams (emergency access, locked accounts, connectors, backups, approval requests, vulnerabilities).",
+        "Administrators can link their account to single sign-on (Portal, Security). Passwords can only be turned off once a super admin is linked.",
+        "Fixed: with the default settings, sign-in through identity providers without a \"groups\" scope (such as Google, Microsoft Entra ID and Keycloak) was refused.",
+        "Fixed: while the identity provider was down, people saw a raw error instead of the sign-in page with the emergency link.",
+        "Version and updates (Settings): warns about vulnerable, unsupported and outdated versions from this signed file, imported by hand or fetched if you allow it.",
+        "Diagnostics: ./diagnostics.sh names what is wrong and collects one file for support without secrets, also when the API does not start."
+      ]
+    },
+    { "version": "0.1.2", "date": "2026-12-02", "notes": ["First release: control plane, console, connector, device agent and encrypted backups."] }
+  ],
+  "advisories": []
+}

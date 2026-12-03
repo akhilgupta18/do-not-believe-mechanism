@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 const admin = { path: '/api/auth/session', handler: () => session({ user: user({ roles: ['user', 'super_admin'], permissions: ['*', 'settings:read', 'settings:write'] }) }) };
 const auditor = { path: '/api/auth/session', handler: () => session({ user: user({ roles: ['user', 'auditor'], permissions: ['settings:read'] }) }) };
 const server = { configured: true, host: 'smtp.corp.test', port: 587, security: 'starttls', username: 'mailer', hasPassword: true, fromAddress: 'it@corp.test', fromName: 'Corp IT', lastSuccessAt: null, lastError: null, lastErrorAt: null };
-const alerts = { emailConfigured: true, enabled: true, toAdmins: true, extraRecipients: [], categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests'], admins: ['admin@corp.test'], backupsMonitored: true, lastDeliveryAt: null, lastError: null };
+const alerts = { emailConfigured: true, enabled: true, toAdmins: true, extraRecipients: [], categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests', 'updates'], admins: ['admin@corp.test'], backupsMonitored: true, lastDeliveryAt: null, lastError: null };
 
 describe('Email card', () => {
   it('sets up a mail server; the port follows the encryption', async () => {
@@ -61,7 +61,7 @@ describe('Alerts card', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /Connectors/ }));
     await userEvent.type(screen.getByLabelText('Other addresses'), 'soc@corp.test, oncall@corp.test');
     await userEvent.click(screen.getByRole('button', { name: 'Save alerts' }));
-    await waitFor(() => expect(m.find('PUT', '/api/settings/alerts')[0]!.body).toEqual({ enabled: true, toAdmins: true, extraRecipients: ['soc@corp.test', 'oncall@corp.test'], categories: ['emergency', 'lockouts', 'backups', 'requests'] }));
+    await waitFor(() => expect(m.find('PUT', '/api/settings/alerts')[0]!.body).toEqual({ enabled: true, toAdmins: true, extraRecipients: ['soc@corp.test', 'oncall@corp.test'], categories: ['emergency', 'lockouts', 'backups', 'requests', 'updates'] }));
   });
 });
 

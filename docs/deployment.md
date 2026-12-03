@@ -39,7 +39,7 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_IMPACT_MAX_EVALUATIONS` |  | 20000 | Upper bound of user × app pairs one policy impact analysis evaluates (larger tenants get a result marked partial) |
 | `DNB_AUDIT_EXPORT_BATCH` |  | 5000 | Rows per database batch while streaming an audit export (the export is always complete) |
 | `DNB_WEB_SOURCEMAP` |  | false | Build the console with source maps (not shipped by default) |
-| `DNB_CONNECTOR_IMAGE` |  | `ghcr.io/akhilgupta18/dnb-connector:0.1.2` | Connector image shown in the console's deploy commands (set it when you mirror images to your own registry) |
+| `DNB_CONNECTOR_IMAGE` |  | `ghcr.io/akhilgupta18/dnb-connector:0.1.3` | Connector image shown in the console's deploy commands (set it when you mirror images to your own registry) |
 | `DNB_ALLOW_INSECURE_CONTROL_PLANE` |  | false | Connector only: allow `http://` to a non-local control plane (the docker compose demo network); never in production |
 | `DNB_APP_SESSION_RATE_PER_MINUTE` |  | 6000 | Per app session (proxied traffic), cluster-wide |
 | `DNB_AUTH_CACHE_SECONDS` |  | 15 | Authorization cache TTL (changes still invalidate instantly via LISTEN/NOTIFY); 0 disables |
@@ -47,6 +47,7 @@ Private network:  dnb-connector ×2 ────────┘ ──▶ privat
 | `DNB_CLIENT_CERT_HEADER` |  | (unset) | Header in which your ingress forwards the verified device client certificate (URL-encoded PEM, e.g. `ssl-client-cert`). Set it only if the ingress overwrites that header. It turns on mTLS binding for device agents. |
 | `DNB_INTERNAL_URL` | multi-replica | (unset) | How other replicas reach this one, e.g. `http://$(POD_IP):8080`. Setting it enables multi-replica mode. Never expose `/internal/` publicly. |
 | `DNB_SMTP_ALLOWED_HOSTS` |  | — | Mail relays on internal addresses that organizations may enter under Settings → Email, comma-separated: `host` (ports 25, 465, 587, 2525) or `host:port`. Only these may be used without encryption. Public mail servers need no entry |
+| `DNB_UPDATE_URL` |  | — | https address of the signed release file (`dnb-releases.json`), fetched twice a day to warn about vulnerable versions. Unset: nothing is contacted, import the file in the console |
 | `DNB_AUDIT_ANCHOR_MINUTES` |  | 60 | Hash-chain anchor interval |
 | `DNB_REVERIFY_SECONDS` |  | 30 | How long a continuous-verification decision is reused per app session and action |
 | `DNB_BOOTSTRAP_ADMIN_EMAIL` | first run | | Creates the tenant and prints a one-time super-admin invite link |
@@ -125,7 +126,7 @@ Then:
 5. Audit log → Verify integrity.
 
 ## Upgrades and rollback
-Images are immutable and versioned. Take a backup, then `helm upgrade` (migrations run on start). To roll back, `helm rollback` to the previous image. Because migrations are additive, the older version keeps working. If a migration must be reverted, restore from the pre-upgrade backup (operations.md).
+Images are immutable and versioned. Take a backup, then `helm upgrade` (migrations run on start). To roll back, `helm rollback` to the previous image. Because migrations are additive, the older version keeps working (tested on every change with the previous release and the new code side by side on one database). If a migration must be reverted, restore from the pre-upgrade backup (operations.md).
 
 ## Security notes for production
 

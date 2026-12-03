@@ -36,10 +36,10 @@ The apps domain must not contain the console host (apps never share the console'
 If you can't pull them (air-gapped network, private registry), build and push your own from a checkout of this repository, then use your image names wherever this guide shows the ones above:
 
 ```bash
-docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.2 .
-docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.2 .
-docker build -f infra/docker/backup.Dockerfile    -t registry.example.com/dnb-backup:0.1.2 .
-for i in api connector backup; do docker push registry.example.com/dnb-$i:0.1.2; done
+docker build -f infra/docker/api.Dockerfile       -t registry.example.com/dnb-api:0.1.3 .
+docker build -f infra/docker/connector.Dockerfile -t registry.example.com/dnb-connector:0.1.3 .
+docker build -f infra/docker/backup.Dockerfile    -t registry.example.com/dnb-backup:0.1.3 .
+for i in api connector backup; do docker push registry.example.com/dnb-$i:0.1.3; done
 ```
 
 When you use your own registry, also set `DNB_CONNECTOR_IMAGE` on the control plane so the connector commands shown in the console point at your image.
@@ -111,15 +111,17 @@ Continue with [Connectors on a Docker host](#connectors-on-a-docker-host) when y
 ### A6. Operate the single server
 
 - **Backups:** the `backup` service backs up the database daily, encrypted. Before the first start, run `docker compose run --rm backup keygen`, put the public key in `.env` as `BACKUP_AGE_RECIPIENTS` and store the private key offline. Set `BACKUP_S3_*` for an off-site copy. The console warns when backups stop. Restore with one command: see [Backup and restore](operations.md#backup-and-restore). Also keep a copy of `DNB_ENCRYPTION_KEY`, stored separately from the backups.
+- **Is there something newer, or a known vulnerability?** Settings → Version and updates ([Updates](operations.md#updates)).
 - **Upgrade:**
   1. Take a backup: `docker compose run --rm backup backup`. Note its name: you need it to undo the upgrade.
-  2. If the release changed `docker-compose.yml` or `Caddyfile` in `infra/single-server/`, replace yours, and add any new settings from `.env.example` to your `.env`.
+  2. If the release changed `docker-compose.yml`, `Caddyfile` or `diagnostics.sh` in `infra/single-server/`, replace yours (0.1.3: the compose file changed, `diagnostics.sh` is new), and add any new settings from `.env.example` to your `.env`.
   3. Set `DNB_VERSION` in `.env` to the new release, then run `docker compose pull && docker compose up -d`. Migrations run automatically and are additive.
   4. If the `Caddyfile` changed, run `docker compose restart caddy` (it reads the file only when it starts).
   5. Upgrade the connectors the same way, in `infra/connector-docker/`. They keep their credentials.
 - **Roll back:** set the previous `DNB_VERSION` and run `docker compose up -d api`. The other services can stay as they are. The previous version runs on the newer database, and newer connectors keep working with it.
 - **Undo an upgrade completely** (only if the newer database itself is the problem; everything since the backup is lost): set the previous `DNB_VERSION`, then restore the backup you took before upgrading: `docker compose stop api`, then `docker compose run --rm -T backup restore <backup name> --yes < private-key.txt`, then `docker compose up -d api`.
 - **Logs:** `docker compose logs -f api` (structured JSON lines).
+- **Something is wrong, or support asks:** `./diagnostics.sh` names the problems it finds and collects everything in one file without secrets ([Diagnostics](operations.md#diagnostics)).
 - **Metrics:** set `DNB_METRICS_TOKEN`, then scrape `https://access.example.com/metrics` with that bearer token.
 
 ---
@@ -287,11 +289,22 @@ helm upgrade --install dnb-connector ./infra/helm/dnb-connector -n dnb-connector
 
 ## For maintainers: publishing a release
 
-1. Bump `version` in every `package.json` (then `npm install --package-lock-only --ignore-scripts`), `AGENT_VERSION` in `apps/agent/src/agent.ts`, `VERSION` in `apps/connector/src/connector.ts`, the API version in `apps/api/src/lib/http.ts`, `version` and `appVersion` in `infra/helm/dnb-platform/Chart.yaml` and `infra/helm/dnb-connector/Chart.yaml`, and the default `DNB_VERSION`/image tags in `infra/single-server/.env.example`, `infra/single-server/docker-compose.yml`, `infra/connector-docker/docker-compose.yml`, `infra/kubernetes/*.yaml` and `DNB_CONNECTOR_IMAGE`'s default.
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The **Release images** workflow (`.github/workflows/release.yml`):
+1. Bump `version` in every `package.json` (then `npm install --package-lock-only --ignore-scripts`), `AGENT_VERSION` in `apps/agent/src/agent.ts`, `VERSION` in `apps/connector/src/connector.ts`, `version` and `appVersion` in `infra/helm/dnb-platform/Chart.yaml` and `infra/helm/dnb-connector/Chart.yaml`, and the default `DNB_VERSION`/image tags in `infra/single-server/.env.example`, `infra/single-server/docker-compose.yml`, `infra/connector-docker/docker-compose.yml`, `infra/kubernetes/*.yaml` and `DNB_CONNECTOR_IMAGE`'s default.
+2. Add the version to `releases/releases.json` with its date and notes (a test fails until you do). Put fixed vulnerabilities under `advisories` (`id` `DNB-YYYY-N`, `severity`, `summary`, `introduced`, `fixed`), and raise `minimumSupported` when an old version gets no fixes any more.
+3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+4. The **Release images** workflow (`.github/workflows/release.yml`):
    - checks that the tag matches the charts' `appVersion`;
    - runs the test suites;
    - builds the three images for amd64 and arm64 and scans them (Trivy, HIGH/CRITICAL);
-   - pushes `X.Y.Z`, `X.Y` and `latest` with provenance and an SBOM.
-4. The first time, open each package on GitHub (`dnb-api`, `dnb-connector`, `dnb-backup`) → *Package settings* and make it **public**. New GHCR packages from a private repository are private, so outside users can't pull them until you do.
+   - pushes `X.Y.Z`, `X.Y` and `latest` with provenance and an SBOM;
+   - creates the GitHub release with the notes and the signed `dnb-releases.json`.
+5. The first time, open each package on GitHub (`dnb-api`, `dnb-connector`, `dnb-backup`) → *Package settings* and make it **public**. New GHCR packages from a private repository are private, so outside users can't pull them until you do.
+
+**The signing key.** Installations accept only a `dnb-releases.json` signed with the private key that belongs to `RELEASE_KEYS` in `apps/api/src/lib/releases.ts`. Keep the private key in a password manager and as the secret `DNB_RELEASE_SIGNING_KEY` of the GitHub environment `release` (repository settings → Environments; under *Deployment branches and tags* allow only the tag pattern `v*`), nowhere else. A repository secret works too, but any workflow on any branch could read it. Without the secret the release workflow stops at its first step. To replace the key: `node --import tsx scripts/releases.ts keygen <file>`, add the public key next to the old one, release that version (still signed with the old key), then change the secret. If the key is lost, installations need a new version to trust a new one.
+
+**An advisory between two releases:** add it to `releases/releases.json` on `main`, then sign and replace the file of the latest release:
+
+```bash
+DNB_RELEASE_SIGNING_KEY="$(cat release-signing-key.pem)" node --import tsx scripts/releases.ts sign dnb-releases.json
+gh release upload v0.2.0 dnb-releases.json --clobber
+```

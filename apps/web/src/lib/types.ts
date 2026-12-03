@@ -127,6 +127,13 @@ export interface Overview {
   unhealthyApps: { id: string; name: string }[];
   /** Super admins only, and only when the installation monitors backups (DNB_BACKUP_MAX_AGE_HOURS). */
   backup?: BackupStatus | null;
+  /** Super admins only. */
+  updates?: UpdateStatus | null;
+}
+export interface Advisory { id: string; severity: 'low' | 'medium' | 'high' | 'critical'; summary: string; fixed?: string; action?: string }
+export interface UpdateStatus {
+  version: string; latest: string | null; newer: { version: string; date: string; notes: string[] }[]; supported: boolean | null; advisories: Advisory[];
+  information: { generatedAt: string; ageDays: number; stale: boolean } | null; automatic: boolean; lastCheck: { at: string; error: string | null } | null;
 }
 export interface BackupStatus { maxAgeHours: number; lastSuccessAt: string | null; lastRun: { finishedAt: string; ok: boolean; error: string | null } | null; stale: boolean }
 export interface OnboardingStep { key: string; title: string; description: string; href: string; help: string; status: 'todo' | 'complete' | 'skipped'; automatic: boolean }

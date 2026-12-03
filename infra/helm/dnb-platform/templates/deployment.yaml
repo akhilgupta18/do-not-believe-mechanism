@@ -37,6 +37,9 @@ spec:
             {{- if .Values.smtpAllowedHosts }}
             - { name: DNB_SMTP_ALLOWED_HOSTS, value: {{ join "," .Values.smtpAllowedHosts | quote }} }
             {{- end }}
+            {{- if .Values.updateUrl }}
+            - { name: DNB_UPDATE_URL, value: {{ .Values.updateUrl | quote }} }
+            {{- end }}
             {{- if .Values.backup.enabled }}
             - { name: DNB_BACKUP_MAX_AGE_HOURS, value: {{ .Values.backup.maxAgeHours | quote }} }
             {{- end }}

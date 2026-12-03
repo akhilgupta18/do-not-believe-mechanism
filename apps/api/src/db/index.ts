@@ -34,15 +34,16 @@ const APPLY_SCOPE = `SELECT set_config('dnb.tenant_id', $1, false), set_config('
 const scopeKey = (s: DbScope) => (s.system ? 'S' : `T:${s.tenantId ?? ''}`);
 const scopeParams = (s: DbScope) => [s.system ? '' : (s.tenantId ?? ''), s.system ? 'on' : 'off'];
 
-export async function createDb(opts: { url?: string; dataDir?: string }): Promise<Db> {
+/** `snapshot`: an in-memory database starts as a copy of this data directory (tests). */
+export async function createDb(opts: { url?: string; dataDir?: string; snapshot?: Blob }): Promise<Db> {
   if (opts.url) return createPgDb(opts.url);
-  return createPgliteDb(opts.dataDir);
+  return createPgliteDb(opts.dataDir, opts.snapshot);
 }
 
-async function createPgliteDb(dataDir?: string): Promise<Db> {
+async function createPgliteDb(dataDir?: string, snapshot?: Blob): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite');
   if (dataDir) mkdirSync(dataDir, { recursive: true });
-  const pg = dataDir ? new PGlite(dataDir) : new PGlite();
+  const pg = dataDir ? new PGlite(dataDir) : new PGlite({ loadDataDir: snapshot });
   await pg.waitReady;
   // PGlite is single-connection; serialise transactions so concurrent requests can't interleave.
   let chain: Promise<unknown> = Promise.resolve();
@@ -191,13 +192,16 @@ const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'migrations
  */
 export const SCHEMA_LOCK = `SELECT pg_advisory_xact_lock(hashtext('dnb:schema'))`;
 
+/** Migrations this version knows, in order. */
+export const migrationFiles = () => readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
+
 export async function migrate(db: Db): Promise<string[]> {
   await db.tx(async (t) => {
     await t.query(SCHEMA_LOCK); // concurrent CREATE TABLE IF NOT EXISTS can otherwise fail on pg_type
     await t.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   });
   const applied = new Set((await db.query<{ name: string }>('SELECT name FROM schema_migrations')).map((r) => r.name));
-  const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
+  const files = migrationFiles();
   const ran: string[] = [];
   for (const f of files) {
     if (applied.has(f)) continue;

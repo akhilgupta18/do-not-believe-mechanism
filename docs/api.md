@@ -276,6 +276,9 @@
 | PATCH | `/api/settings/alert-channels/:id` | `settings:write` | Change, pause or resume a Slack or Teams channel |
 | DELETE | `/api/settings/alert-channels/:id` | `settings:write` | Stop alerts to a Slack or Teams channel and delete its webhook |
 | POST | `/api/settings/alert-channels/:id/test` | `settings:write` | Post a test message to the channel |
+| GET | `/api/updates` | `settings:read` | Running version, newer releases and known vulnerabilities |
+| POST | `/api/updates/import` | `settings:write` | Import the signed release file (for installations without internet access) |
+| POST | `/api/updates/check` | `settings:write` | Fetch the release file now (only if the operator set DNB_UPDATE_URL) |
 | GET | `/api/settings` | `settings:read` | Tenant settings (guardrails, posture profile, sign-in) |
 | PATCH | `/api/settings` | `settings:write` | Update tenant settings (super admin) |
 

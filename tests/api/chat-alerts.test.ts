@@ -22,7 +22,7 @@ describe('channels', () => {
     const a = await admin.post(API, { kind: 'slack', name: '#security', url: hook.url('/slack/secret-part') }); expect(a.status).toBe(201); slack = a.body.id;
     const b = await admin.post(API, { kind: 'teams', name: 'IT team', url: hook.url('/teams/secret-part'), categories: ['emergency', 'requests'] }); expect(b.status).toBe(201); teams = b.body.id;
     const list = await admin.get(API);
-    expect(list.body.items).toMatchObject([{ kind: 'slack', name: '#security', host: '127.0.0.1', enabled: true, categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests'] }, { kind: 'teams', categories: ['emergency', 'requests'] }]);
+    expect(list.body.items).toMatchObject([{ kind: 'slack', name: '#security', host: '127.0.0.1', enabled: true, categories: ['emergency', 'lockouts', 'connectors', 'backups', 'requests', 'updates'] }, { kind: 'teams', categories: ['emergency', 'requests'] }]);
     const audit = JSON.stringify(await h.db.query(`SELECT * FROM audit_events WHERE action LIKE 'alerts.%'`));
     for (const s of [list.text, audit, (await row(slack)).webhook_url_enc, (await admin.get('/api/settings/alerts')).text]) expect(s).not.toContain('secret-part');
   });

@@ -45,6 +45,8 @@ Other entry points: `docker compose up` (real Postgres; see [deployment](docs/de
 make test     # policy engine, RBAC, API, integration (real connector), security regressions, web UI
 make e2e      # browser end-to-end tests (headless Chromium against the full stack)
 make lint     # type-check everything + production web build
+make upgrade-drill        # the previous release and this code on one database: upgrade without failed requests, then back
+make diagnostics-drill    # the support bundle of a healthy and a broken installation
 make demo-outage          # single sign-on goes down: emergency account, alert, emergency mode
 make demo-notifications   # email, Slack and Teams alerts with local stand-ins (Docker)
 make help     # all targets

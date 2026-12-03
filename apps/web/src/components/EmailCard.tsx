@@ -101,6 +101,7 @@ export const CATEGORIES = [
   { key: 'connectors', label: 'Connectors', description: 'A connector goes offline or comes back.' },
   { key: 'backups', label: 'Backups', description: 'A database backup fails, is overdue, or works again.' },
   { key: 'requests', label: 'Approval requests', description: 'An application owner asks for a policy that needs your approval.' },
+  { key: 'updates', label: 'Vulnerabilities', description: 'The running DNB version has a newly known vulnerability (needs release information, see Version and updates).' },
 ];
 /** The chosen kinds in the order shown, so two selections can be compared. */
 const inOrder = (chosen: string[]) => CATEGORIES.map((c) => c.key).filter((k) => chosen.includes(k));

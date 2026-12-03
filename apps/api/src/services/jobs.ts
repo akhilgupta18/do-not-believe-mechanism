@@ -2,6 +2,7 @@ import type { AppDeps } from '../app.ts';
 import { anchorChains, auditStreamSweep } from './auditStream.ts';
 import { ensureAuditPartitions } from '../db/auditRetention.ts';
 import { alertSweep, backupStateSweep } from './alerts.ts';
+import { updateSweep } from './updates.ts';
 import { recordEmergencyExpired, refreshEmergencyGauge } from './emergencyMode.ts';
 
 /**
@@ -13,6 +14,8 @@ export function startJobs(d: AppDeps): () => void {
   // upcoming months), then every 6 hours. Leased so only one replica does it.
   const partitions = () => d.cluster.lease('audit-partitions', 3000).then((mine) => (mine ? ensureAuditPartitions(d.db) : undefined)).catch((e) => console.error('audit partition maintenance failed', e));
   void partitions();
+  const updates = () => updateSweep(d).catch((e) => console.error('update check failed', e));
+  void updates();
   // While this API was down connectors could not send heartbeats: give them time to, or every restart would
   // report all of them as offline.
   const judgeFrom = Date.now() + d.config.connectorOfflineSeconds * 1000;
@@ -24,6 +27,7 @@ export function startJobs(d: AppDeps): () => void {
     setInterval(() => void auditStreamSweep(d).catch((e) => console.error('audit stream failed', e)), 5_000),
     setInterval(() => void alertSweep(d).catch((e) => console.error('alert sweep failed', e)), 10_000),
     setInterval(() => void backupStateSweep(d).catch((e) => console.error('backup state sweep failed', e)), 60_000),
+    setInterval(() => void updates(), 10 * 60_000),
     setInterval(() => void partitions(), 6 * 3600_000),
     setInterval(() => void d.cluster.lease('key-sweep', 240).then((mine) => (mine ? d.keys.sweepRetired() : undefined)).catch((e) => console.error('key sweep failed', e)), 5 * 60_000),
     setInterval(() => void anchorChains(d).catch((e) => console.error('audit anchor failed', e)), Math.min(2 ** 31 - 1, Math.max(1, d.config.anchorMinutes) * 60_000)), // longer overflows to "every 1 ms"

@@ -14,7 +14,7 @@ import { linkResult, linkSessionUser, resolveFederatedUser, ssoErrorCode } from 
  * `IdentityProviderAdapter` shape; the SAML assertion consumer is on the roadmap.
  */
 
-export interface Discovery { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string; userinfo_endpoint?: string; id_token_signing_alg_values_supported?: string[] }
+export interface Discovery { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string; userinfo_endpoint?: string; id_token_signing_alg_values_supported?: string[]; scopes_supported?: string[] }
 
 const discoCache = new Map<string, { at: number; d: Discovery }>();
 
@@ -36,6 +36,14 @@ export async function discover(issuerUrl: string, allowPrivate: boolean): Promis
 interface IdpRow { id: string; tenant_id: string; name: string; issuer_url: string; client_id: string; client_secret_enc: string | null; scopes: string; claim_mappings: Record<string, string>; group_mappings: { claim: string; groupId: string }[]; enabled: boolean }
 
 const STATE_COOKIE = 'dnb_oidc';
+
+/** The column default: what a provider gets unless an admin edits its scopes. */
+const DEFAULT_SCOPES = 'openid email profile groups';
+/** "groups" is not a standard scope: Google, Microsoft Entra ID and others refuse the whole sign-in over it. With the
+ *  default scopes, ask for it only if the provider advertises it (or advertises nothing). Edited scopes are sent as they are. */
+export function requestedScopes(scopes: string, supported: unknown): string {
+  return scopes === DEFAULT_SCOPES && Array.isArray(supported) && !supported.includes('groups') ? 'openid email profile' : scopes;
+}
 
 export function redirectUri(publicUrl: string) { return `${publicUrl.replace(/\/$/, '')}/api/auth/oidc/callback`; }
 
@@ -67,7 +75,7 @@ export async function oidcStart(d: AppDeps, req: Req, reply: FastifyReply, idpId
   reply.setCookie(STATE_COOKIE, payload, { path: '/api/auth/oidc', httpOnly: true, sameSite: 'lax', secure: d.config.publicUrl.startsWith('https://'), maxAge: 600 });
   const u = new URL(disco.authorization_endpoint);
   u.search = new URLSearchParams({
-    response_type: 'code', client_id: idp.client_id, redirect_uri: redirectUri(d.config.publicUrl), scope: idp.scopes,
+    response_type: 'code', client_id: idp.client_id, redirect_uri: redirectUri(d.config.publicUrl), scope: requestedScopes(idp.scopes, disco.scopes_supported),
     state, nonce, code_challenge: challenge, code_challenge_method: 'S256',
   }).toString();
   return u.toString();
@@ -126,9 +134,8 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
   try { if (raw) st = JSON.parse(await d.keys.decrypt(null, 'oidc.state', raw)); } catch { /* not ours */ }
   const link = st?.link;
   const fail = (msg: string) => ({ redirect: link ? linkResult(msg) : `/login?error=${ssoErrorCode(msg)}` });
-  if (q.error) return fail(`Your identity provider returned: ${q.error_description ?? q.error}`);
   if (!st) return fail('Sign-in session expired. Please try again.');
-  if (st.exp < Date.now() || st.state !== q.state || !q.code) return fail('Sign-in state mismatch. Please try again.');
+  if (st.exp < Date.now() || st.state !== q.state || !(q.code || q.error)) return fail('Sign-in state mismatch. Please try again.');
 
   const idp = await d.db.one<IdpRow>(`SELECT * FROM identity_providers WHERE id = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [st.idpId]);
   if (!idp) return fail('Identity provider no longer exists.');
@@ -139,11 +146,13 @@ export async function oidcCallback(d: AppDeps, req: Req, reply: FastifyReply): P
     await d.db.query('UPDATE identity_providers SET last_test_at = now(), last_test_result = $2 WHERE id = $1', [idp.id, JSON.stringify({ ok, ...detail })]);
   };
   try {
+    // Refused at the provider (cancelled, not assigned to the app, wrong settings): the reason goes to the audit log and the test result.
+    if (q.error) throw new AppError('UPSTREAM_ERROR', `Your identity provider returned: ${[q.error, q.error_description].filter(Boolean).join(': ').slice(0, 500)}`);
     const disco = await discover(idp.issuer_url, d.config.allowPrivateIdpUrls);
     const tok = await safeFetchJson(disco.token_endpoint, d.config.allowPrivateIdpUrls, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: new URLSearchParams({
-        grant_type: 'authorization_code', code: q.code, redirect_uri: redirectUri(d.config.publicUrl), client_id: idp.client_id,
+        grant_type: 'authorization_code', code: q.code!, redirect_uri: redirectUri(d.config.publicUrl), client_id: idp.client_id,
         client_secret: idp.client_secret_enc ? await d.keys.decrypt(idp.tenant_id, 'idp.client_secret', idp.client_secret_enc) : '', code_verifier: st.verifier,
       }),
     });

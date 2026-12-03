@@ -4,7 +4,7 @@
  * request budgets and suspension.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, DEMO_PASSWORD, inviteToken } from '../helpers/harness.ts';
+import { clearOfMinuteEnd, Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, DEMO_PASSWORD, inviteToken } from '../helpers/harness.ts';
 import { txtLookup } from '../../apps/api/src/routes/domains.ts';
 
 const OP = 'op_'.padEnd(48, 'x');
@@ -113,7 +113,7 @@ describe('plan quotas and per-tenant request budget', () => {
 
   it('a noisy tenant hits its own request budget without affecting others', async () => {
     await op('PATCH', `/platform/v1/tenants/${globex.id}`, { quotas: { requestsPerMinute: 60 } });
-    let limited = 0;
+    let limited = 0; await clearOfMinuteEnd();
     for (let i = 0; i < 70; i++) if ((await globexAdmin.get('/api/users')).status === 429) limited++;
     expect(limited).toBeGreaterThan(0);
     const demo = new Client(h.app); await demo.login('admin');

@@ -106,7 +106,7 @@ describe('link my account to single sign-on', () => {
   });
 
   it('cancelling at the provider returns to the Security page', async () => {
-    await admin.post('/api/auth/sso-link', { providerId: 'idp_b' });
-    expect((await admin.get('/api/auth/oidc/callback?error=access_denied')).headers.location).toBe(failed('sso_failed'));
+    const u = new URL((await admin.post('/api/auth/sso-link', { providerId: 'idp_b' })).body.url);
+    expect((await admin.get(`/api/auth/oidc/callback?error=access_denied&state=${u.searchParams.get('state')}`)).headers.location).toBe(failed('sso_failed'));
   });
 });

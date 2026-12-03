@@ -27,6 +27,7 @@ import { StreamHub } from './services/streams.ts';
 import { mtlsFlag } from './services/posture.ts';
 import { Cluster } from './services/cluster.ts';
 import { startJobs } from './services/jobs.ts';
+import { VERSION } from './lib/version.ts';
 import { registerRoutes } from './routes/index.ts';
 
 export interface AppDeps {
@@ -103,6 +104,7 @@ export async function buildApp(config: Config, db: Db, opts: { jobs?: boolean } 
   SESSION_COOKIE = `${host}dnb_session`; CSRF_COOKIE = `${host}dnb_csrf`; DEVICE_COOKIE = `${host}dnb_device`;
   APP_COOKIE = `${host}dnb_app`; LAUNCH_COOKIE = `${host}dnb_launch`;
   const metrics = createMetrics();
+  metrics.buildInfo.set({ version: VERSION }, 1);
   const audit = new AuditLog(db, { groupCommit: true });
   audit.onEvent((e) => metrics.auditEvents.inc({ action: e.action, result: e.result }));
   const hub = new TunnelHub();

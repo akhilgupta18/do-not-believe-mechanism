@@ -18,7 +18,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: connector
-          image: ghcr.io/akhilgupta18/dnb-connector:0.1.2
+          image: ghcr.io/akhilgupta18/dnb-connector:0.1.3
           env:
             - { name: DNB_CONTROL_PLANE_URL, value: "https://access.example.com" }
             - { name: DNB_ENROLLMENT_TOKEN, valueFrom: { secretKeyRef: { name: dnb-connector-enrollment, key: DNB_ENROLLMENT_TOKEN } } }

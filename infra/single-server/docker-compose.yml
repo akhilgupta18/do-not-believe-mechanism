@@ -24,7 +24,7 @@ services:
     networks: [backend]
 
   api:
-    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.2}"
+    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.3}"
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:
@@ -40,6 +40,7 @@ services:
       DNB_PLATFORM_TOKEN: "${DNB_PLATFORM_TOKEN:-}"     # operator API (recovery, tenants); unset = disabled
       DNB_BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-26}" # console warning + metric when the last good backup is older; 0 = off
       DNB_SMTP_ALLOWED_HOSTS: "${SMTP_ALLOWED_HOSTS:-}"       # internal mail relays that Settings -> Email may use
+      DNB_UPDATE_URL: "${UPDATE_URL:-}"                      # signed release file: warns about vulnerable versions; empty = import it by hand
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     read_only: true
     tmpfs: [/tmp]
@@ -51,7 +52,7 @@ services:
   # it can write backups but not read them. Restore (the private key is piped in, never stored here):
   #   docker compose stop api && docker compose run --rm -T backup restore latest --yes < private-key.txt
   backup:
-    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.2}"
+    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.3}"
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:

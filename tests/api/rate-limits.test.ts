@@ -3,7 +3,7 @@
  * per-session budgets instead of per-IP (offices behind one NAT), cluster-wide shared counters.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Client, createHarness, type Harness } from '../helpers/harness.ts';
+import { clearOfMinuteEnd, Client, createHarness, type Harness } from '../helpers/harness.ts';
 import { SharedRateLimiter } from '../../apps/api/src/services/rateLimit.ts';
 
 let h: Harness;
@@ -14,7 +14,7 @@ describe('per-session budgets', () => {
   it('one busy session is throttled; another user behind the same IP is not', async () => {
     const busy = new Client(h.app); await busy.login('admin');
     const calm = new Client(h.app); await calm.login('alice');
-    const codes: number[] = [];
+    const codes: number[] = []; await clearOfMinuteEnd();
     for (let i = 0; i < 25; i++) codes.push((await busy.get('/api/users')).status);
     expect(codes.filter((c) => c === 429).length).toBeGreaterThan(0);
     expect((await calm.get('/api/portal/apps')).status).toBe(200); // same source IP (inject), different session
@@ -25,7 +25,7 @@ describe('cluster-wide counters', () => {
   it('two replicas share one budget once their counts are flushed', async () => {
     const a = new SharedRateLimiter(h.db); const b = new SharedRateLimiter(h.db);
     const key = `test:${Date.now()}`;
-    let allowed = 0;
+    let allowed = 0; await clearOfMinuteEnd();
     for (let i = 0; i < 6; i++) if (a.take(key, 10)) allowed++;
     for (let i = 0; i < 6; i++) if (b.take(key, 10)) allowed++;
     expect(allowed).toBe(12); // before any flush each replica only knows its own counts
@@ -37,7 +37,7 @@ describe('cluster-wide counters', () => {
   });
 
   it('limits are per key and per minute window', async () => {
-    const l = new SharedRateLimiter(h.db);
+    const l = new SharedRateLimiter(h.db); await clearOfMinuteEnd();
     expect(l.take('k1', 1)).toBe(true);
     expect(l.take('k1', 1)).toBe(false);
     expect(l.take('k2', 1)).toBe(true);

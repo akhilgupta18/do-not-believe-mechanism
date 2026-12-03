@@ -8,6 +8,7 @@ import { Client, createHarness, FakeConnector, type Harness, DEMO_DOMAIN, DEMO_P
 import { isPrivateAddress, assertSafeOutboundUrl } from '../../apps/api/src/lib/ssrf.ts';
 import { loadConfig } from '../../apps/api/src/config.ts';
 import { safeRelativePath } from '../../apps/api/src/routes/portal.ts';
+import { requestedScopes } from '../../apps/api/src/services/oidc.ts';
 import { totp } from '../../apps/api/src/lib/crypto.ts';
 
 let h: Harness;
@@ -80,6 +81,27 @@ describe('OIDC account linking cannot take over accounts (finding: oidc.ts:149)'
     expect(r.location).toBe('http://localhost:5173/');
     const s = (await r.c.get('/api/auth/session')).body.user;
     expect(s.roles).toEqual(['user']);
+  });
+});
+
+describe('real identity providers differ from the mock (finding: Keycloak check)', () => {
+  it('asks for the non-standard "groups" scope only where it is supported, unless an admin chose the scopes', () => {
+    const def = 'openid email profile groups';
+    expect(requestedScopes(def, ['openid', 'email', 'profile'])).toBe('openid email profile');
+    expect(requestedScopes(def, ['openid', 'groups'])).toBe(def);
+    expect(requestedScopes(def, undefined)).toBe(def);
+    expect(requestedScopes('openid groups email', ['openid'])).toBe('openid groups email');
+  });
+  it('a refusal by the provider reaches the test result and the audit log', async () => {
+    const admin = new Client(h.app); await admin.login('admin');
+    const refuse = async (c: Client, test: string) => {
+      const state = new URL(String((await c.get(`/api/auth/oidc/idp_mock/start${test}`)).headers.location)).searchParams.get('state');
+      return String((await c.get(`/api/auth/oidc/callback?error=invalid_scope&error_description=Invalid+scopes&state=${state}`)).headers.location);
+    };
+    expect(await refuse(admin, '?test=1')).toMatch(/identity-providers\/idp_mock\?test=failed$/);
+    expect((await h.db.one<{ r: unknown }>(`SELECT last_test_result AS r FROM identity_providers WHERE id = 'idp_mock'`))!.r).toEqual({ ok: false, error: 'Your identity provider returned: invalid_scope: Invalid scopes' });
+    expect(await refuse(new Client(h.app), '')).toMatch(/login\?error=sso_failed$/);
+    expect(await h.db.one(`SELECT action, result, reason FROM audit_events ORDER BY seq DESC LIMIT 1`)).toEqual({ action: 'auth.login', result: 'failure', reason: 'Your identity provider returned: invalid_scope: Invalid scopes' });
   });
 });
 
