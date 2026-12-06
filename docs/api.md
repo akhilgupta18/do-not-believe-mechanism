@@ -150,6 +150,7 @@
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | POST | `/connector/v1/register` | public | Exchange a one-time enrollment token for a connector credential |
+| POST | `/connector/v1/certificate` | connector bearer | Get or renew the connector certificate (PKCS#10 CSR; key stays on the connector). Also rotates the secret. |
 | POST | `/connector/v1/heartbeat` | connector bearer | Connector heartbeat; returns the apps this connector may serve |
 | GET | `/connector/v1/poll` | connector bearer | Long-poll for tunnel jobs (outbound-only transport) |
 | POST | `/connector/v1/respond/:jobId` | connector bearer | Return the result of a tunnel job |

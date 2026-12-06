@@ -5,7 +5,7 @@ import type { Keyring } from './keys.ts';
 import { AppError } from '../lib/errors.ts';
 
 /**
- * Per-tenant device certificate authority.
+ * Per-tenant client certificate authority (device agents, browsers bound to devices, connectors).
  *
  *  - ECDSA P-256 CA, created on first use; the private key is stored encrypted (AES-256-GCM with
  *    DNB_ENCRYPTION_KEY) and never leaves the control plane.
@@ -21,6 +21,8 @@ x509.cryptoProvider.set(webcrypto as unknown as Crypto);
 const ALG = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' } as const;
 const CLIENT_AUTH = '1.3.6.1.5.5.7.3.2';
 export const DEVICE_CERT_DAYS = 30;
+/** Connectors run unattended and are always online: a short life limits how long a stolen key works. */
+export const CONNECTOR_CERT_DAYS = 7;
 
 const subtle = webcrypto.subtle;
 const randomSerial = () => '01' + randomBytes(15).toString('hex'); // positive, 128 bits
@@ -69,19 +71,28 @@ export async function validateCsr(csrPem: string): Promise<x509.Pkcs10Certificat
 }
 
 export async function issueDeviceCert(db: Db, keyring: Keyring, tenantId: string, deviceId: string, csrPem: string): Promise<IssuedCert> {
+  return issueClientCert(db, keyring, tenantId, 'device', deviceId, csrPem, DEVICE_CERT_DAYS);
+}
+
+/** Connector certificates come from the same tenant CA (the ingress trusts one bundle); the SAN says what they are. */
+export async function issueConnectorCert(db: Db, keyring: Keyring, tenantId: string, connectorId: string, csrPem: string): Promise<IssuedCert> {
+  return issueClientCert(db, keyring, tenantId, 'connector', connectorId, csrPem, CONNECTOR_CERT_DAYS);
+}
+
+async function issueClientCert(db: Db, keyring: Keyring, tenantId: string, kind: 'device' | 'connector', id: string, csrPem: string, days: number): Promise<IssuedCert> {
   const csr = await validateCsr(csrPem);
   const ca = await getCa(db, keyring, tenantId);
   const now = Date.now();
   const serial = randomSerial();
   const cert = await x509.X509CertificateGenerator.create({
-    serialNumber: serial, subject: `CN=${deviceId}`, issuer: ca.cert.subject,
-    notBefore: new Date(now - 5 * 60_000), notAfter: new Date(now + DEVICE_CERT_DAYS * 86_400_000),
+    serialNumber: serial, subject: `CN=${id}`, issuer: ca.cert.subject,
+    notBefore: new Date(now - 5 * 60_000), notAfter: new Date(now + days * 86_400_000),
     signingAlgorithm: ALG, publicKey: await csr.publicKey.export(), signingKey: ca.key,
     extensions: [
       new x509.BasicConstraintsExtension(false, undefined, true),
       new x509.KeyUsagesExtension(x509.KeyUsageFlags.digitalSignature, true),
       new x509.ExtendedKeyUsageExtension([CLIENT_AUTH], false),
-      new x509.SubjectAlternativeNameExtension([{ type: 'url', value: `urn:dnb:device:${deviceId}` }], false),
+      new x509.SubjectAlternativeNameExtension([{ type: 'url', value: `urn:dnb:${kind}:${id}` }], false),
       await x509.AuthorityKeyIdentifierExtension.create(ca.cert, false),
     ],
   });

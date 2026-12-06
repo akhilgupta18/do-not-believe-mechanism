@@ -46,6 +46,9 @@ spec:
             {{- if .Values.deviceMtls.enabled }}
             # ingress-nginx forwards the (URL-encoded) client certificate in this header and overwrites any client-supplied value.
             - { name: DNB_CLIENT_CERT_HEADER, value: "ssl-client-cert" }
+            {{- if .Values.deviceMtls.requireConnectorCertificates }}
+            - { name: DNB_CONNECTOR_CERT_REQUIRED, value: "true" }
+            {{- end }}
             {{- end }}
           envFrom: [{ secretRef: { name: {{ .Values.existingSecret }} } }]
           readinessProbe: { httpGet: { path: /readyz, port: http } }

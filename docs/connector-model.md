@@ -2,13 +2,27 @@
 
 What travels between a connector and the control plane. For engineers. To install one, see [Connectors](guides/connectors.md).
 
-A connector makes outgoing connections only. It has a credential of its own (256 random bits; the server stores the hash, the connector keeps it in `connector.json`, readable only by itself), and a list of allowed targets that it receives with every heartbeat.
+A connector makes outgoing connections only. It receives a list of allowed targets with every heartbeat.
+
+## Credentials
+
+A connector has two credentials, kept in `connector.json` and readable only by the connector:
+
+- **A secret:** 256 random bits; the server stores only its hash.
+- **A client certificate:** the connector creates its own key pair (ECDSA P-256) and sends a certificate request at registration. The private key never leaves the connector. The certificate comes from the organization's certificate authority (the same one as device certificates, so the ingress trusts one bundle), lasts **7 days**, and names the connector (`urn:dnb:connector:<id>`).
+
+When a third of the certificate's life is left (after about 5 days), the connector renews it with a **new key**, and the secret is replaced at the same time. The previous secret and certificate keep working for up to a day, and for 5 more minutes once the connector first uses the new ones (requests already on their way still get through). If the response was lost or the new pair could not be saved, the connector keeps using the old pair; the heartbeat reply then says `renewCredential: true` and the connector renews at once (at most once a minute), so it is never locked out. The connector saves a new pair before it uses it. A secret and a certificate are accepted only as the pair they were issued as. A stolen copy of `connector.json` therefore works for 7 days at most, and when the real connector renews first, the stolen copy stops working.
+
+Behind an ingress that checks client certificates ([`DNB_CLIENT_CERT_HEADER`](configuration.md#traffic-and-proxies), `deviceMtls.enabled` in the Helm chart), a certificate that a connector presents is checked, and a wrong one is refused. To make the certificate **required**, so that a stolen secret alone is useless, also set [`DNB_CONNECTOR_CERT_REQUIRED=true`](configuration.md#traffic-and-proxies) (Helm `deviceMtls.requireConnectorCertificates`). Do that only if every connector reaches the API through that ingress: a connector that uses an in-cluster or private-network URL can't present its certificate and would be refused. Without such an ingress, certificates are not checked, but the secret still rotates. Connectors registered by an earlier version have no certificate: they keep working with the secret, and get a certificate on their first heartbeat after they are upgraded.
+
+A refused certificate is not a revocation: the connector logs it and keeps retrying (HTTP 401 with reason `CONNECTOR_CERTIFICATE_REJECTED` or `CONNECTOR_CERTIFICATE_REQUIRED`, stream close code 4495; at most one `connector.certificate_rejected` audit event per connector per minute). Only reason `CONNECTOR_CREDENTIAL_REVOKED` (stream close code 4401) stops it. Any other failure while checking a stream (the database is unavailable, for example) closes it with 4503, and the connector reconnects. A certificate that expired more than 30 days ago can't be renewed: enroll the connector again. Revoking a connector in the console cancels its current and previous credentials.
 
 ## Protocol (v1)
 
 | Call | Purpose |
 |---|---|
-| `POST /connector/v1/register` `{token, name, hostname, version}` → `{connectorId, secret, heartbeatIntervalSeconds}` | One-time enrollment |
+| `POST /connector/v1/register` `{token, name, hostname, version, csr}` → `{connectorId, secret, heartbeatIntervalSeconds, certificate, caCertificate, notAfter}` | One-time enrollment |
+| `POST /connector/v1/certificate` `{csr}` → `{certificate, caCertificate, notAfter, secret}` | Get a certificate (older connectors) or renew it; also replaces the secret |
 | `POST /connector/v1/heartbeat` `{version, hostname, metrics, degraded?}` → `{apps:[…]}` | Every 10 s. Status becomes `healthy` (or `degraded`). |
 | `WS /connector/v1/stream` | The main channel: web and TCP traffic as multiplexed streams (see below) |
 | `GET /connector/v1/poll?wait=25` → `{jobs:[…]}` | Long-poll for work (connectivity tests, and web requests when the stream channel is unavailable); one outstanding poll per connector |

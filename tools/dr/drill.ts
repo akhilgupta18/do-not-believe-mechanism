@@ -30,7 +30,8 @@ process.env.NODE_ENV = 'test';
 process.env.DNB_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 const config = loadConfig({ demoMode: true, logLevel: 'silent', publicUrl: 'http://localhost:8080', webOrigin: 'http://localhost:5173' });
 const TABLES = ['tenants', 'users', 'groups', 'applications', 'policies', 'devices', 'access_sessions', 'audit_events', 'data_keys', 'agents'];
-const counts = async (db: Db) => asOwner(db, async (t) => Object.fromEntries(await Promise.all(TABLES.map(async (x) => [x, (await t.one<{ n: number }>(`SELECT count(*)::int AS n FROM ${x}`))!.n]))));
+// One statement: a transaction holds a single connection, so queries on it must not overlap.
+const counts = async (db: Db) => asOwner(db, async (t) => (await t.one<Record<string, number>>(`SELECT ${TABLES.map((x) => `(SELECT count(*)::int FROM ${x}) AS ${x}`).join(', ')}`))!);
 const step = async <T>(name: string, fn: () => Promise<T>) => { const t0 = performance.now(); const r = await fn(); const s = +((performance.now() - t0) / 1000).toFixed(2); console.log(`✓ ${name} (${s}s)`); return { r, s }; };
 const report: Record<string, unknown> = { date: new Date().toISOString() };
 

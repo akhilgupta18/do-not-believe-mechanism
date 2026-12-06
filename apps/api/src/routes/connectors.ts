@@ -1,10 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { scopeToTenant } from '../db/scope.ts';
 import { assertQuota } from '../services/tenant.ts';
 import { z } from 'zod';
 import { newId, newToken, sha256 } from '../lib/crypto.ts';
 import { AppError, notFound } from '../lib/errors.ts';
 import { auditBase, requirePerm, route, safeName, safeText } from '../lib/http.ts';
+import { authenticateConnector, CONNECTOR_GRACE } from '../services/connectorAuth.ts';
+import { issueConnectorCert, validateCsr } from '../services/deviceCa.ts';
 
 /** The connector image shown in the deploy commands (published by the release workflow); override for a private registry. */
 const CONNECTOR_IMAGE = process.env.DNB_CONNECTOR_IMAGE || 'ghcr.io/akhilgupta18/dnb-connector:0.1.0';
@@ -98,7 +99,7 @@ export default async function connectorRoutes(app: FastifyInstance) {
     if (inUse && inUse.n > 0) throw new AppError('CONFLICT', `${inUse.n} application(s) still use this group. Move them to another group first.`);
     const g = await db.one<{ name: string }>(`UPDATE connector_groups SET deleted_at = now(), enroll_token_hash = NULL WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id]);
     if (!g) throw notFound('Connector group');
-    const gone = await db.query<{ id: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL WHERE connector_group_id = $1 RETURNING id`, [req.params.id]);
+    const gone = await db.query<{ id: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL, prev_secret_hash = NULL, cert_fingerprint = NULL, prev_cert_fingerprint = NULL WHERE connector_group_id = $1 RETURNING id`, [req.params.id]);
     for (const c of gone) { hub.detach(c.id); app.deps.streams.kick(c.id); }
     await db.query(`DELETE FROM connector_presence WHERE group_id = $1`, [req.params.id]);
     await audit.record({ ...auditBase(req), action: 'connector_group.deleted', result: 'success', target: { type: 'connector_group', id: req.params.id, label: g.name } });
@@ -126,7 +127,7 @@ export default async function connectorRoutes(app: FastifyInstance) {
 
   route(app, { method: 'DELETE', url: '/api/connectors/:id', summary: 'Revoke a connector (credential invalidated immediately)', tag: 'Connectors', permission: 'connectors:write' }, async (req) => {
     const a = requirePerm(req, 'connectors:write');
-    const c = await db.one<{ name: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL, status = 'offline' WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id]);
+    const c = await db.one<{ name: string }>(`UPDATE connectors SET deleted_at = now(), secret_hash = NULL, prev_secret_hash = NULL, cert_fingerprint = NULL, prev_cert_fingerprint = NULL, status = 'offline' WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING name`, [a.tenantId, req.params.id]);
     if (!c) throw notFound('Connector');
     hub.detach(req.params.id!);
     app.deps.streams.kick(req.params.id!);  // native TCP channel too, not just the long-poll channel
@@ -135,23 +136,17 @@ export default async function connectorRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ---- Connector-facing API (bearer auth, outbound from the private network) -------------------
-  const connectorAuth = async (req: FastifyRequest) => {
-    const h = req.headers.authorization;
-    const tok = h?.startsWith('Bearer ') ? h.slice(7) : '';
-    if (!tok) throw new AppError('UNAUTHENTICATED', 'Missing connector credential.');
-    const c = await db.one<{ id: string; tenant_id: string; name: string; connector_group_id: string; status: string }>(
-      `SELECT id, tenant_id, name, connector_group_id, status FROM connectors WHERE secret_hash = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(tok)]);
-    if (!c) throw new AppError('UNAUTHENTICATED', 'Connector credential is invalid or revoked.');
-    scopeToTenant(c.tenant_id);
-    return c;
-  };
+  // ---- Connector-facing API (bearer secret + client certificate, outbound from the private network) ----
+  const connectorAuth = (req: FastifyRequest, opts: { renewal?: boolean } = {}) =>
+    authenticateConnector({ db, keys: app.deps.keys, audit, clientCertHeader: config.clientCertHeader, certRequired: config.connectorCertRequired }, req, opts);
 
   route(app, {
     method: 'POST', url: '/connector/v1/register', summary: 'Exchange a one-time enrollment token for a connector credential', tag: 'Connector protocol', auth: 'none',
     rateLimit: { max: config.env === 'test' ? 1000 : 20, timeWindow: '1 minute' },
-    body: z.object({ token: z.string().min(20).max(200), name: safeName(80).optional(), hostname: safeName(253).optional(), version: safeName(40).optional() }),
+    body: z.object({ token: z.string().min(20).max(200), name: safeName(80).optional(), hostname: safeName(253).optional(), version: safeName(40).optional(), csr: z.string().min(100).max(20_000).optional() }),
   }, async (req, reply, { body }) => {
+    // A rejected CSR must not spend a use of the token.
+    if (body.csr) await validateCsr(body.csr);
     const pending = await db.one<{ tenant_id: string }>(`SELECT tenant_id FROM connector_groups WHERE enroll_token_hash = $1 AND deleted_at IS NULL`, [sha256(body.token)]);
     if (pending) await assertQuota(db, pending.tenant_id, 'connectors');
     // Bounded use: each registration atomically consumes one use; the hash is cleared on the last one.
@@ -166,11 +161,33 @@ export default async function connectorRoutes(app: FastifyInstance) {
     const id = newId('con');
     const secret = newToken('dnbcon');
     const name = body.name ?? body.hostname ?? `connector-${id.slice(-6)}`;
-    await db.query(`INSERT INTO connectors (id, tenant_id, connector_group_id, name, status, secret_hash, version, hostname, public_ip) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8)`,
-      [id, g.tenant_id, g.id, name, sha256(secret), body.version ?? null, body.hostname ?? null, req.clientIp]);
-    await audit.record({ tenantId: g.tenant_id, actor: { type: 'connector', id, label: name }, action: 'connector.registered', result: 'success', target: { type: 'connector_group', id: g.id, label: g.name }, sourceIp: req.clientIp, requestId: req.id, details: { hostname: body.hostname, version: body.version } });
+    const issued = body.csr ? await issueConnectorCert(db, app.deps.keys, g.tenant_id, id, body.csr) : undefined;
+    await db.query(`INSERT INTO connectors (id, tenant_id, connector_group_id, name, status, secret_hash, version, hostname, public_ip, cert_fingerprint, cert_serial, cert_not_after, credential_rotated_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,$11, now())`,
+      [id, g.tenant_id, g.id, name, sha256(secret), body.version ?? null, body.hostname ?? null, req.clientIp, issued?.fingerprint ?? null, issued?.serial ?? null, issued?.notAfter.toISOString() ?? null]);
+    await audit.record({ tenantId: g.tenant_id, actor: { type: 'connector', id, label: name }, action: 'connector.registered', result: 'success', target: { type: 'connector_group', id: g.id, label: g.name }, sourceIp: req.clientIp, requestId: req.id, details: { hostname: body.hostname, version: body.version, certificate: !!issued } });
     reply.status(201);
-    return { connectorId: id, secret, connectorGroupId: g.id, heartbeatIntervalSeconds: HEARTBEAT_SECONDS };
+    const cert = issued ? { certificate: issued.pem, caCertificate: issued.caPem, notAfter: issued.notAfter.toISOString() } : {};
+    return { connectorId: id, secret, connectorGroupId: g.id, heartbeatIntervalSeconds: HEARTBEAT_SECONDS, ...cert };
+  });
+
+  route(app, {
+    method: 'POST', url: '/connector/v1/certificate', summary: 'Get or renew the connector certificate (PKCS#10 CSR; key stays on the connector). Also rotates the secret.', tag: 'Connector protocol', auth: 'connector',
+    rateLimit: { max: config.env === 'test' ? 1000 : 10, timeWindow: '1 minute' },
+    body: z.object({ csr: z.string().min(100).max(20_000) }),
+  }, async (req, _r, { body }) => {
+    const c = await connectorAuth(req, { renewal: true });
+    const issued = await issueConnectorCert(db, app.deps.keys, c.tenant_id, c.id, body.csr);
+    const secret = newToken('dnbcon');
+    // From the current credential: it becomes the previous one (grace period). From the previous one (the
+    // last response was lost): keep it as the previous one, so the connector can never lock itself out.
+    const r = await db.one<{ id: string }>(c.viaPrevious
+      ? `UPDATE connectors SET secret_hash = $2, cert_fingerprint = $3, cert_serial = $4, cert_not_after = $5, credential_rotated_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`
+      : `UPDATE connectors SET prev_secret_hash = secret_hash, prev_cert_fingerprint = cert_fingerprint, prev_valid_until = now() + ${CONNECTOR_GRACE},
+                               secret_hash = $2, cert_fingerprint = $3, cert_serial = $4, cert_not_after = $5, credential_rotated_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+      [c.id, sha256(secret), issued.fingerprint, issued.serial, issued.notAfter.toISOString()]);
+    if (!r) throw new AppError('UNAUTHENTICATED', 'Connector credential is invalid or revoked.', { reason: 'CONNECTOR_CREDENTIAL_REVOKED' });
+    await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: c.cert_fingerprint ? 'connector.certificate_renewed' : 'connector.certificate_issued', result: 'success', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id, details: { serial: issued.serial, notAfter: issued.notAfter.toISOString(), fingerprint: issued.fingerprint, secretRotated: true } });
+    return { certificate: issued.pem, caCertificate: issued.caPem, notAfter: issued.notAfter.toISOString(), secret };
   });
 
   route(app, {
@@ -185,7 +202,8 @@ export default async function connectorRoutes(app: FastifyInstance) {
       await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: status === 'healthy' ? 'connector.healthy' : 'connector.degraded', result: status === 'healthy' ? 'success' : 'failure', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id, reason: `Status ${c.status} → ${status}`, details: { from: c.status } });
     }
     const apps = await db.query(`SELECT id, internal_host AS host, internal_port AS port, protocol FROM applications WHERE connector_group_id = $1 AND deleted_at IS NULL AND status <> 'decommissioned'`, [c.connector_group_id]);
-    return { ok: true, heartbeatIntervalSeconds: HEARTBEAT_SECONDS, apps };
+    // Still on the previous credential (a renewal response was lost or never saved): renew now, before its grace period ends.
+    return { ok: true, heartbeatIntervalSeconds: HEARTBEAT_SECONDS, apps, ...(c.viaPrevious ? { renewCredential: true } : {}) };
   });
 
   route(app, { method: 'GET', url: '/connector/v1/poll', summary: 'Long-poll for tunnel jobs (outbound-only transport)', tag: 'Connector protocol', auth: 'connector', query: z.object({ wait: z.coerce.number().int().min(0).max(30).default(25) }) }, async (req, reply, { query }) => {

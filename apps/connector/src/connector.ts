@@ -2,7 +2,9 @@ import { connect, isIP, type Socket } from 'node:net';
 import WebSocket from 'ws';
 import { keepAlive } from '@dnb/shared/keepalive';
 import { forbiddenAddress, guardedLookup, targetDenied } from './target-guard.ts';
-import { accessSync, chmodSync, constants as fsc, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants as fsc, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+import * as x509 from '@peculiar/x509';
 import { join } from 'node:path';
 import { hostname as osHostname } from 'node:os';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
@@ -16,9 +18,23 @@ import { request as httpsRequest } from 'node:https';
  *  - Least privilege: it only serves jobs for applications the control plane assigned to its
  *    connector group (refreshed on every heartbeat) and only to the exact host:port of that app.
  *    A compromised or confused broker cannot use it to scan the private network.
- *  - Credentials: the one-time enrollment token is exchanged for a connector secret stored in
- *    the state directory with 0600 permissions. Production path: mTLS client certificate.
+ *  - Credentials: the one-time enrollment token is exchanged for a connector secret and a client
+ *    certificate for a key generated HERE (CSR; the private key never leaves the connector), stored in
+ *    the state directory with 0600 permissions. The certificate lives 7 days; when a third is left the
+ *    connector renews it with a NEW key, and the secret is rotated with it. Behind an ingress that
+ *    checks client certificates (mTLS), the secret alone is not enough.
  */
+
+x509.cryptoProvider.set(webcrypto as unknown as Crypto);
+const ALG = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' } as const;
+async function newKeyAndCsr(cn: string) {
+  const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const csr = await x509.Pkcs10CertificateRequestGenerator.create({ name: `CN=${cn.replace(/[,=+<>#;\\"]/g, '_')}`, keys, signingAlgorithm: ALG });
+  const pkcs8 = Buffer.from(await webcrypto.subtle.exportKey('pkcs8', keys.privateKey)).toString('base64');
+  return { csr: csr.toString('pem'), keyPem: `-----BEGIN PRIVATE KEY-----\n${pkcs8.match(/.{1,64}/g)!.join('\n')}\n-----END PRIVATE KEY-----\n` };
+}
+/** 401 reasons that mean the credential is gone (stop); any other 401 is a certificate problem (keep retrying). */
+const REVOKED = new Set(['CONNECTOR_CREDENTIAL_REVOKED', undefined]);
 
 export interface ConnectorOptions {
   controlPlaneUrl: string;
@@ -35,7 +51,7 @@ export interface ConnectorOptions {
   onRevoked?: () => void;
 }
 
-interface State { connectorId: string; secret: string; connectorGroupId: string }
+interface State { connectorId: string; secret: string; connectorGroupId: string; keyPem?: string; certPem?: string; certNotAfter?: string }
 interface AssignedApp { id: string; host: string; port: number; protocol: string }
 interface Job { id: string; kind: 'http' | 'probe'; appId: string; target: { host: string; port: number; protocol: string }; method?: string; path?: string; headers?: Record<string, string>; bodyB64?: string }
 
@@ -61,7 +77,7 @@ export class Connector {
   private o: ConnectorOptions;
   constructor(o: ConnectorOptions) { this.o = o;
     this.log = o.log ?? ((level, msg, extra) => console.log(JSON.stringify({ time: new Date().toISOString(), level, msg, ...extra })));
-    this.f = o.fetchImpl ?? fetch;
+    this.f = o.fetchImpl ?? this.cpFetch;
     const u = new URL(o.controlPlaneUrl);
     if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname) && !o.allowInsecure) {
       throw new Error('Control plane URL must use https:// (plain http is only allowed for localhost development, or with DNB_ALLOW_INSECURE_CONTROL_PLANE=true on a private container network).');
@@ -74,6 +90,71 @@ export class Connector {
   private url(p: string) { return this.o.controlPlaneUrl.replace(/\/$/, '') + p; }
   private headers() { return { authorization: `Bearer ${this.state!.secret}`, 'content-type': 'application/json', 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` }; }
   private statePath() { return join(this.o.stateDir, 'connector.json'); }
+  /** Atomic, 0600, never following a planted symlink: a torn write would lose the only credential. */
+  private save(state: State) {
+    const f = this.statePath(); const tmp = `${f}.tmp`;
+    try { unlinkSync(tmp); } catch { /* not there */ }
+    const fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | (fsc.O_NOFOLLOW ?? 0), 0o600);
+    try { writeSync(fd, JSON.stringify(state)); } finally { closeSync(fd); }
+    renameSync(tmp, f);
+    chmodSync(f, 0o600);
+  }
+  private tls() { return this.state?.certPem && this.state.keyPem ? { cert: this.state.certPem, key: this.state.keyPem } : {}; }
+
+  /** fetch() that presents this connector's client certificate (the global fetch can't). */
+  private cpFetch: typeof fetch = (input, init = {}) => new Promise<Response>((resolve, reject) => {
+    const u = new URL(String(input));
+    const secure = u.protocol === 'https:';
+    const req = (secure ? httpsRequest : httpRequest)(u, { method: init.method ?? 'GET', headers: init.headers as Record<string, string>, signal: init.signal ?? undefined, ...(secure ? this.tls() : {}) }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (d: Buffer) => chunks.push(d));
+      res.on('error', reject);
+      res.on('end', () => {
+        const status = res.statusCode ?? 502;
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) for (const one of [v].flat()) headers.append(k, one);
+        resolve(new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers }));
+      });
+    });
+    req.on('error', reject);
+    req.end(init.body as string | undefined);
+  });
+
+  /** A 401: stop only when the credential itself is gone; a certificate problem is logged and retried. */
+  private async unauthorized(r: Response, where: string): Promise<boolean> {
+    const reason = ((await r.json().catch(() => ({}))) as { error?: { details?: { reason?: string } } }).error?.details?.reason;
+    if (REVOKED.has(reason)) { this.revoked(where); return true; }
+    this.log('error', 'control plane rejected this connector\'s client certificate; will retry', { where, reason });
+    return false;
+  }
+
+  private renewRetryAt = 0;
+  /** The server says we still use the previous credential: renew now, whatever the certificate's age. */
+  private renewNow = false;
+  /** Get a certificate (older connectors have none), or renew it with a NEW key when a third of its life is left. */
+  async renewIfDue(now = Date.now(), force = false): Promise<boolean> {
+    const s = this.state;
+    if (!s || now < this.renewRetryAt) return false;
+    if (!force && !this.renewNow && s.certPem && s.certNotAfter) {
+      const notAfter = new Date(s.certNotAfter).getTime();
+      const life = notAfter - new x509.X509Certificate(s.certPem).notBefore.getTime();
+      if (notAfter - now > life / 3) return false;
+    }
+    const { csr, keyPem } = await newKeyAndCsr(s.connectorId);
+    const r = await this.f(this.url('/connector/v1/certificate'), { method: 'POST', headers: this.headers(), body: JSON.stringify({ csr }), signal: AbortSignal.timeout(15_000) });
+    if (r.status === 404) { this.renewRetryAt = now + 3_600_000; this.log('warn', 'control plane does not issue connector certificates yet (older version); using the secret only'); return false; }
+    if (r.status === 401) { await this.unauthorized(r, 'certificate renewal'); return false; }
+    if (!r.ok) throw new Error(`certificate renewal HTTP ${r.status}`);
+    const b = await r.json() as { certificate: string; notAfter: string; secret: string };
+    // Save BEFORE switching: if the save fails, keep using the old pair (the server still accepts it), so a
+    // restart can never find an old secret on disk that the server has already dropped.
+    const next: State = { ...s, secret: b.secret, keyPem, certPem: b.certificate, certNotAfter: b.notAfter };
+    this.save(next);
+    this.state = next;
+    this.renewNow = false;
+    this.log('info', s.certPem ? 'certificate renewed (new key) and secret rotated' : 'certificate issued', { notAfter: b.notAfter });
+    return true;
+  }
 
   async ensureRegistered(): Promise<void> {
     if (existsSync(this.statePath())) {
@@ -84,16 +165,16 @@ export class Connector {
     // Before spending the token: a state directory we can't write to would lose the credential it buys.
     mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
     accessSync(this.o.stateDir, fsc.W_OK);
+    const { csr, keyPem } = await newKeyAndCsr(this.o.name ?? osHostname());
     const r = await this.f(this.url('/connector/v1/register'), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: this.o.enrollmentToken, name: this.o.name, hostname: osHostname(), version: this.o.version ?? VERSION }),
+      body: JSON.stringify({ token: this.o.enrollmentToken, name: this.o.name, hostname: osHostname(), version: this.o.version ?? VERSION, csr }),
     });
-    const body = await r.json().catch(() => ({})) as { connectorId?: string; secret?: string; connectorGroupId?: string; heartbeatIntervalSeconds?: number; error?: { message: string } };
+    const body = await r.json().catch(() => ({})) as { connectorId?: string; secret?: string; connectorGroupId?: string; heartbeatIntervalSeconds?: number; certificate?: string; notAfter?: string; error?: { message: string } };
     if (r.status !== 201 || !body.secret) throw new Error(`Registration failed: ${body.error?.message ?? `HTTP ${r.status}`}`);
-    this.state = { connectorId: body.connectorId!, secret: body.secret, connectorGroupId: body.connectorGroupId! };
-    writeFileSync(this.statePath(), JSON.stringify(this.state), { mode: 0o600 });
-    chmodSync(this.statePath(), 0o600);
-    this.log('info', 'registered with control plane', { connectorId: this.state.connectorId });
+    this.state = { connectorId: body.connectorId!, secret: body.secret, connectorGroupId: body.connectorGroupId!, ...(body.certificate ? { keyPem, certPem: body.certificate, certNotAfter: body.notAfter } : {}) };
+    this.save(this.state);
+    this.log('info', 'registered with control plane', { connectorId: this.state.connectorId, certificateUntil: body.notAfter });
   }
 
   async heartbeat(): Promise<boolean> {
@@ -103,9 +184,10 @@ export class Connector {
         body: JSON.stringify({ version: this.o.version ?? VERSION, hostname: osHostname(), metrics: { served: this.stats.served, rejected: this.stats.rejected, errors: this.stats.errors, uptimeSeconds: Math.round((Date.now() - this.stats.startedAt) / 1000) } }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (r.status === 401) { this.revoked('heartbeat'); return false; }
+      if (r.status === 401) { await this.unauthorized(r, 'heartbeat'); return false; }
       if (!r.ok) { this.log('warn', 'heartbeat failed', { status: r.status }); return false; }
-      const body = await r.json() as { apps: AssignedApp[]; heartbeatIntervalSeconds: number };
+      const body = await r.json() as { apps: AssignedApp[]; heartbeatIntervalSeconds: number; renewCredential?: boolean };
+      if (body.renewCredential) this.renewNow = true;
       this.apps = new Map(body.apps.map((a) => [a.id, a]));
       this.hbInterval = body.heartbeatIntervalSeconds ?? 10;
       return true;
@@ -118,12 +200,22 @@ export class Connector {
   async start(): Promise<void> {
     await this.ensureRegistered();
     this.running = true;
+    await this.renew();
     await this.heartbeat();
-    const beat = async () => { if (!this.running) return; await this.heartbeat(); this.hbTimer = setTimeout(beat, this.hbInterval * 1000); };
+    const beat = async () => { if (!this.running) return; await this.renew(); await this.heartbeat(); this.hbTimer = setTimeout(beat, this.hbInterval * 1000); };
     this.hbTimer = setTimeout(beat, this.hbInterval * 1000);
     void this.pollLoop();
     this.connectStream();
     this.log('info', 'connector running', { connectorId: this.id, apps: this.apps.size });
+  }
+
+  /** A failed renewal never stops the connector: the current certificate is still valid for days. */
+  private async renew() {
+    try { await this.renewIfDue(); }
+    catch (e) {
+      this.renewRetryAt = Date.now() + 60_000; // at most once a minute (the endpoint is rate-limited)
+      this.log('warn', 'certificate renewal failed, will retry', { error: (e as Error).message });
+    }
   }
 
   private revokedOnce = false;
@@ -148,7 +240,7 @@ export class Connector {
   private connectStream(attempt = 0) {
     if (!this.running) return;
     const url = this.url('/connector/v1/stream').replace(/^http/, 'ws');
-    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.state!.secret}`, 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` }, handshakeTimeout: 15_000 });
+    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.state!.secret}`, 'user-agent': `dnb-connector/${this.o.version ?? VERSION}` }, handshakeTimeout: 15_000, ...(url.startsWith('wss:') ? this.tls() : {}) });
     this.ws = ws;
     keepAlive(ws);
     ws.on('open', () => { attempt = 0; this.log('info', 'stream channel connected'); });
@@ -158,6 +250,7 @@ export class Connector {
       this.tcp.clear(); this.flow.clear();
       if (!this.running) return;
       if (code === 4401) { this.revoked('stream channel'); return; }
+      if (code === 4495) this.log('error', 'control plane rejected this connector\'s client certificate on the stream channel; will retry');
       const wait = Math.min(30_000, 500 * 2 ** attempt);
       this.log('warn', 'stream channel closed, reconnecting', { code, retryMs: wait });
       setTimeout(() => this.connectStream(attempt + 1), wait);
@@ -239,7 +332,7 @@ export class Connector {
     while (this.running) {
       try {
         const r = await this.f(this.url(`/connector/v1/poll?wait=${this.o.pollWaitSeconds ?? 25}`), { headers: this.headers(), signal: AbortSignal.timeout(((this.o.pollWaitSeconds ?? 25) + 10) * 1000) });
-        if (r.status === 401) { this.revoked('poll'); break; }
+        if (r.status === 401) { if (await this.unauthorized(r, 'poll')) break; throw new Error('client certificate rejected'); }
         if (!r.ok) throw new Error(`poll HTTP ${r.status}`);
         backoff = 500;
         const { jobs } = await r.json() as { jobs: Job[] };

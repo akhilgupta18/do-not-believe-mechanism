@@ -97,3 +97,27 @@ Security takes precedence here: the isolation is now enforced by the database, n
 - ✅ **Step-2 latency target met:** 1 KB at c=200 has p50 128 ms, under the 150 ms goal. It also beats the pre-RLS figure (608 req/s, 325 ms), so the row-level security overhead is more than recovered.
 - The API process is now CPU-bound (~95 %) instead of waiting on the database. Scaling out is now a matter of adding replicas.
 - Peak API RSS rose to ~700 MB under sustained ~1,400 req/s (garbage-collection high-water mark). Expired cache entries are swept every minute, and the cache is capped at 200k entries.
+
+## Re-run 2026-12-06 (v0.1.0, 603494c; same VM, same scenarios)
+
+Two full runs against PostgreSQL 18.7, 15 s per scenario. The table shows run 1 (written to [`loadtest-latest.json`](loadtest-latest.json)), with run 2 in brackets.
+
+| Scenario | Step 7 (2026-11-24) | 2026-12-06 | Change |
+|---|---|---|---|
+| Portal: list apps, c=20 | 391 req/s, p50 48 ms | **787 req/s, p50 24 ms** (733, 24 ms) | ~1.9× |
+| Proxy GET 1 KB, c=50 | 1,390 req/s, p50 30 ms | **1,683 req/s, p50 27 ms** (1,641, 28 ms) | +18–21 % |
+| Proxy GET 1 KB, c=200 | 1,424 req/s, p50 128 ms | **1,645 req/s, p50 125 ms** (1,704, 120 ms) | +16–20 % |
+| Proxy GET 1 MB, c=10 | 93 MB/s, p50 108 ms | 91 MB/s, p50 112 ms (96, 105 ms) | ≈ |
+| Proxy GET 8 MB, c=4 | 102 MB/s, p50 315 ms | 99 MB/s, p50 324 ms (98, 315 ms) | ≈ |
+| Proxy POST 2 MB upload, c=4 | 190 MB/s, p50 39 ms | 189 MB/s, p50 39 ms (192, 38 ms) | ≈ |
+| Proxy GET 32 MB, c=1 | 100 MB/s | 98 MB/s (101) | ≈ |
+| TCP stream echo 256 MB | 107 MB/s | 101 MB/s (105) | ≈ |
+| Peak API RSS | ~730 MB | **~440 MB** | −40 % |
+
+- 0 errors in every scenario of both runs.
+- The step-2 latency target still holds: 1 KB at c=200 has p50 120–125 ms (goal: under 150 ms).
+- Small requests and the portal got faster. The code changes since 2026-11-24 were not bisected, so the cause is not identified. Part of the gain may also come from the VM itself (for example kernel or host changes), which was not checked. Large transfers are unchanged, still limited by the shared 2 vCPUs (~100 MB/s).
+- The API is still CPU-bound (~95–107 %) on small requests. The next gain comes from more cores or replicas, not from the data path.
+- Peak API RSS is down from ~730 MB to ~440 MB at higher throughput.
+
+**DR drill (2026-12-06):** all checks pass (row counts, audit chains for 2 tenants, MFA sign-in, secrets decrypt with the KEK and stay unreadable without it). Backup 0.42 s (212 KiB), restore 0.83 s. These times include starting a container per command, because pg_dump and pg_restore ran from the postgres:18 image, so they are not comparable with the 0.08 / 0.15 s measured on 2026-11-24. Raw numbers: [`dr-drill-latest.json`](dr-drill-latest.json).

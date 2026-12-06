@@ -56,6 +56,8 @@ export interface Config {
   anchorMinutes: number;
   /** Header in which the ingress forwards the verified mTLS client certificate (URL-encoded PEM). Unset = mTLS not enforced. */
   clientCertHeader?: string;
+  /** Connectors that have a certificate must present it (through the ingress). Off: a presented certificate is still checked, but the secret alone is enough. */
+  connectorCertRequired: boolean;
   /** Mail relays on internal addresses that organizations may use: "host" (standard mail ports) or "host:port". */
   smtpAllowedHosts: string[];
   /** This replica's address as seen by OTHER replicas (e.g. http://<pod-ip>:8080). Set = multi-replica mode. */
@@ -187,6 +189,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     agentTotalRatePerMinute: envNumber('DNB_AGENT_TOTAL_RATE_PER_MINUTE', 12_000, { min: 0 }),
     anchorMinutes: envNumber('DNB_AUDIT_ANCHOR_MINUTES', 60),
     clientCertHeader: process.env.DNB_CLIENT_CERT_HEADER?.toLowerCase() || undefined,
+    connectorCertRequired: process.env.DNB_CONNECTOR_CERT_REQUIRED === 'true',
     smtpAllowedHosts: (process.env.DNB_SMTP_ALLOWED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
     internalUrl: process.env.DNB_INTERNAL_URL || undefined,
     updateUrl: process.env.DNB_UPDATE_URL || undefined,

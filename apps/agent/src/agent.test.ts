@@ -125,3 +125,57 @@ it('enrolling with sudo stores the device where the service looks for it', async
   expect(packaged('com.donotbelieve.agent.plist')).toContain(`<string>${defaultStateDir('darwin', true)}</string>`);
   expect(defaultStateDir('linux', false)).toMatch(/dnb-agent$/); expect(defaultStateDir('linux', false)).not.toBe(defaultStateDir('linux', true));
 });
+
+describe('device agent: certificate for browsers', () => {
+  const store = () => {
+    const calls: { op: 'install' | 'remove'; certPem?: string; previousCertPem?: string; user?: string }[] = [];
+    return { calls, browserStore: {
+      install: (i: { certPem: string; previousCertPem?: string; user?: string }) => { calls.push({ op: 'install', certPem: i.certPem, previousCertPem: i.previousCertPem, user: i.user }); return [{ store: 'test', ok: true }]; },
+      remove: (i: { certPem?: string }) => { calls.push({ op: 'remove', certPem: i.certPem }); return [{ store: 'test', ok: true }]; },
+    } };
+  };
+  const newCode = async () => { const c = new Client(h.app); await c.login('alice'); return (await c.post('/api/portal/devices/enrollments')).body.code as string; };
+
+  it('installs at enrollment, replaces after each renewal, and can be switched off and on again', async () => {
+    const s = store();
+    const a = new DeviceAgent({ stateDir: mkdtempSync(join(tmpdir(), 'dnbb-')), log: quiet, collect: async () => facts, browserStore: s.browserStore });
+    const r = await a.enroll(url, await newCode(), 'Browser laptop');
+    expect(r.browser).toEqual([{ store: 'test', ok: true }]);
+    expect(s.calls).toEqual([{ op: 'install', certPem: a.state!.certPem, previousCertPem: undefined, user: undefined }]);
+    const first = a.state!.certPem;
+    expect(await a.renewIfDue(Date.now(), true)).toBe(true);
+    expect(s.calls[1]).toEqual({ op: 'install', certPem: a.state!.certPem, previousCertPem: first, user: undefined });
+    a.browserCert(false);
+    expect(s.calls[2]).toMatchObject({ op: 'remove', certPem: a.state!.certPem });
+    expect(a.state!.browserCertOff).toBe(true);
+    await a.renewIfDue(Date.now(), true);
+    expect(s.calls).toHaveLength(3); // opted out: renewals leave the browsers alone
+    a.browserCert(true);
+    expect(s.calls[3]).toMatchObject({ op: 'install', certPem: a.state!.certPem });
+    expect(a.state!.browserCertOff).toBe(false);
+  });
+
+  it('re-enrolling removes the earlier device certificate from the browsers', async () => {
+    const s = store();
+    const a = new DeviceAgent({ stateDir: mkdtempSync(join(tmpdir(), 'dnbb-')), log: quiet, collect: async () => facts, browserStore: s.browserStore });
+    await a.enroll(url, await newCode(), 'First');
+    const old = { id: a.state!.deviceId, cert: a.state!.certPem };
+    await a.enroll(url, await newCode(), 'Second');
+    expect(a.state!.deviceId).not.toBe(old.id);
+    expect(s.calls.map((c) => c.op)).toEqual(['install', 'install', 'remove']);
+    expect(s.calls[2]).toMatchObject({ op: 'remove', certPem: old.cert });
+  });
+
+  it('--no-browser-cert at enrollment: nothing installed; a failing store never breaks enrollment or renewal', async () => {
+    const s = store();
+    const off = new DeviceAgent({ stateDir: mkdtempSync(join(tmpdir(), 'dnbb-')), log: quiet, collect: async () => facts, browserStore: s.browserStore });
+    expect((await off.enroll(url, await newCode(), 'No browser', { browserCert: false })).browser).toBeUndefined();
+    expect(s.calls).toHaveLength(0);
+    const logs: string[] = [];
+    const broken = new DeviceAgent({ stateDir: mkdtempSync(join(tmpdir(), 'dnbb-')), log: (_l, m) => logs.push(m), collect: async () => facts, browserStore: { install: () => { throw new Error('keychain locked'); }, remove: () => [] } });
+    const r = await broken.enroll(url, await newCode(), 'Broken store');
+    expect(r.browser).toEqual([{ store: 'browser certificate store', ok: false, detail: 'keychain locked' }]);
+    expect(await broken.renewIfDue(Date.now(), true)).toBe(true);
+    expect(logs.filter((m) => m === 'could not install the device certificate for browsers')).toHaveLength(2);
+  });
+});

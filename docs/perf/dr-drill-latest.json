@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-24T22:49:53.426Z",
+  "date": "2026-12-06T16:22:18.372Z",
   "before": {
     "tenants": 2,
     "users": 7,
@@ -13,11 +13,11 @@
     "agents": 1
   },
   "backup": {
-    "seconds": 0.08,
-    "bytes": 189602
+    "seconds": 0.43,
+    "bytes": 216744
   },
   "restore": {
-    "seconds": 0.15
+    "seconds": 0.84
   },
   "verified": {
     "rowCounts": true,

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@dnb/shared": "0.1.0",
+    "@peculiar/x509": "^1.14.3",
     "ws": "^8.23.0"
   }
 }

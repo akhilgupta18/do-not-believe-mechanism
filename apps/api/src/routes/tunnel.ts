@@ -14,6 +14,7 @@ import { keepAlive } from '@dnb/shared/keepalive';
 import { EventEmitter } from 'node:events';
 import { loadUserFacts, type AppFacts, type DeviceRow } from '../services/context.ts';
 import { authCache } from '../services/authCache.ts';
+import { authenticateConnector, type AuthedConnector } from '../services/connectorAuth.ts';
 import { country } from './portal.ts';
 
 /**
@@ -28,7 +29,7 @@ import { country } from './portal.ts';
  *     revoked portal session closes the connection.
  */
 
-const WS_CLOSE = { unauthorized: 4401, denied: 4403, unavailable: 4503, ended: 4410 } as const;
+const WS_CLOSE = { unauthorized: 4401, certificate: 4495, denied: 4403, unavailable: 4503, ended: 4410 } as const;
 
 interface TunnelSession {
   id: string; tenant_id: string; user_id: string; user_session_id: string; device_id: string | null; application_id: string;
@@ -75,13 +76,18 @@ export default async function tunnelRoutes(app: FastifyInstance) {
 
   // ---- Connector side: persistent multiplexed stream ------------------------------------------
   app.get('/connector/v1/stream', { websocket: true }, async (socket: WebSocket, req) => {
-    const h = req.headers.authorization;
-    const tok = h?.startsWith('Bearer ') ? h.slice(7) : '';
-    const c = tok ? await db.one<{ id: string; tenant_id: string; name: string; connector_group_id: string }>(
-      `SELECT id, tenant_id, name, connector_group_id FROM connectors WHERE secret_hash = $1 AND deleted_at IS NULL AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`, [sha256(tok)]) : undefined;
-    if (!c) { socket.close(WS_CLOSE.unauthorized, 'invalid connector credential'); return; }
+    // Same check as the HTTP connector API: secret, plus the bound client certificate when mTLS is on.
+    // A certificate problem is not a revocation: the connector keeps retrying (and renews) instead of stopping.
+    let c: AuthedConnector;
+    try { c = await authenticateConnector({ db, keys: app.deps.keys, audit, clientCertHeader: config.clientCertHeader, certRequired: config.connectorCertRequired }, req); }
+    catch (e) {
+      const reason = e instanceof AppError ? (e.details as { reason?: string } | undefined)?.reason : undefined;
+      if (reason === 'CONNECTOR_CREDENTIAL_REVOKED') socket.close(WS_CLOSE.unauthorized, 'invalid connector credential');
+      else if (reason?.startsWith('CONNECTOR_CERTIFICATE_')) socket.close(WS_CLOSE.certificate, 'connector certificate rejected');
+      else { app.log.warn({ err: e }, 'connector stream authentication failed'); socket.close(WS_CLOSE.unavailable, 'temporarily unavailable'); }
+      return;
+    }
     if (socket.readyState !== socket.OPEN) return; // gone while we checked: its 'close' will not fire again
-    scopeToTenant(c.tenant_id);
     streams.attach(c.id, c.connector_group_id, socket);
     await audit.record({ tenantId: c.tenant_id, actor: { type: 'connector', id: c.id, label: c.name }, action: 'connector.stream_connected', result: 'info', target: { type: 'connector', id: c.id, label: c.name }, sourceIp: req.clientIp, requestId: req.id });
   });

@@ -45,6 +45,9 @@ Legend: ✅ done · 🟡 partial / stub (with production path) · ⬜ not starte
 - ✅ Admin MDM attestation (managed flag), recheck, revoke
 - ✅ Policy integration and end-user remediation messages
 - ✅ Device certificates from a per-tenant platform CA, mTLS-bound
+- ✅ Connector client certificates (7 days, renewed with a new key) and secret rotation with a one-day grace period; mTLS-bound behind the ingress like device agents (2026-12-06)
+- 🟡 Agent puts the device certificate into browser stores (Windows user store, macOS login keychain, Linux NSS for Chrome and Firefox), at enrollment and after each renewal. Linux tested; **Windows and macOS untested on real machines**; on Windows the SYSTEM service can't update a person's store after a renewal (needs a logon task). Known limitations: on Linux the old certificate is deleted before the new one is imported, so a failed import leaves that browser without one until the next attempt; the store commands run synchronously and can delay a check-in during a renewal (2026-12-06)
+- 🟡 Hardware-backed device keys: `KeyStore` interface in the agent (file store only) and a [design](hardware-device-keys.md); TPM / Secure Enclave / CNG implementations need real hardware and signing certificates
 
 ## Milestone 7: Observability and enterprise readiness ✅
 - ✅ Prometheus metrics, liveness/readiness, structured JSON logs with redaction, W3C trace context

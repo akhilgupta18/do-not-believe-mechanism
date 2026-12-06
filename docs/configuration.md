@@ -47,6 +47,7 @@ services:
 | `TRUST_PROXY` (Helm `trustProxy`) | `false`; both installations set `true` | How many proxies in front of DNB to believe about the visitor's address. `true` means exactly one. A number or a list of networks is possible. **Too high, and visitors can fake their address** |
 | `DNB_GEO_HEADER` (Helm `geoHeader`) | none | Header with the visitor's country, such as `cf-ipcountry`, for rules about countries. Only if your proxy always sets and overwrites it |
 | `DNB_CLIENT_CERT_HEADER` (Helm `deviceMtls`) | none | Header with the verified device certificate ([Devices](guides/devices.md#6-bind-browsers-to-devices-optional)). Only if your proxy always overwrites it |
+| `DNB_CONNECTOR_CERT_REQUIRED` (Helm `deviceMtls.requireConnectorCertificates`) | `false` | `true`: a connector that has a certificate must present it through the ingress; its secret alone is refused. Turn it on only if every connector reaches the API through that ingress ([details](connector-model.md#credentials)) |
 | `DNB_MAX_UPLOAD_MB` | `1024` | Largest upload to an app |
 | `DNB_UPSTREAM_IDLE_SECONDS` | `120` | An app that sends nothing for this long ends with an error |
 | `NODE_EXTRA_CA_CERTS` | none | File with the certificates of your own certificate authority, for apps and mail servers that use it. [How to add it](#trust-your-own-certificate-authority) |

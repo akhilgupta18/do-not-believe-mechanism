@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { AGENT_VERSION, DeviceAgent } from './agent.ts';
 import { collectFacts } from './collectors.ts';
+import { installBrowserCert, removeBrowserCert, type StoreResult } from './browserCert.ts';
 import { spawn } from 'node:child_process';
 
 /**
@@ -32,33 +33,44 @@ const showClaim = (raw: string, controlPlane: string) => {
 };
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  url: { type: 'string' }, code: { type: 'string' }, name: { type: 'string' }, interval: { type: 'string' }, 'state-dir': { type: 'string' }, 'no-browser': { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h' },
+  url: { type: 'string' }, code: { type: 'string' }, name: { type: 'string' }, interval: { type: 'string' }, 'state-dir': { type: 'string' }, 'no-browser': { type: 'boolean', default: false }, 'no-browser-cert': { type: 'boolean', default: false }, off: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h' },
 } });
 const cmd = positionals[0];
 const usage = `dnb-agent ${AGENT_VERSION} — Do Not Believe device agent
 
   dnb-agent facts                                   show what this device reports (and why)
-  dnb-agent enroll --url <control plane> --code <code> [--name <device name>]
-                                                   enroll with a code from your portal (My device)
+  dnb-agent enroll --url <control plane> --code <code> [--name <device name>] [--no-browser-cert]
+                                                   enroll with a code from your portal (My device); also puts the
+                                                   device certificate into this user's browsers (not with --no-browser-cert)
   dnb-agent run [--interval <seconds>]              check in periodically (run as a service)
   dnb-agent claim [--no-browser]                    bind a browser on THIS computer to this device
+  dnb-agent browser-cert [--off]                    put the device certificate into this user's browsers (again), or
+                                                   take it out and stop doing so (--off)
   dnb-agent checkin                                 check in once
   dnb-agent status                                  enrollment state
 
   State: --state-dir or DNB_AGENT_STATE_DIR (default per OS). Extra EDR process names: DNB_AGENT_EDR_PROCESSES.`;
 if (values.help || !cmd) { console.log(usage); process.exit(cmd ? 0 : 2); }
-const agent = new DeviceAgent({ stateDir: values['state-dir'] });
+const agent = new DeviceAgent({ stateDir: values['state-dir'], browserStore: { install: (i) => installBrowserCert(i), remove: (i) => removeBrowserCert(i) } });
+const showStores = (r: StoreResult[] | undefined) => { for (const x of r ?? []) console.log(`  ${x.ok ? '✓' : '✗'} ${x.store}${x.detail ? `: ${x.detail}` : ''}`); };
 try {
   if (cmd === 'facts') console.log(JSON.stringify(await collectFacts(), null, 2));
   else if (cmd === 'enroll') {
     if (!values.url || !values.code) { console.error('enroll needs --url and --code'); process.exit(2); }
-    const r = await agent.enroll(values.url, values.code, values.name);
+    const r = await agent.enroll(values.url, values.code, values.name, { browserCert: !values['no-browser-cert'] });
     console.log(`Enrolled as ${r.deviceId}. Posture: ${r.posture.status}.`);
+    if (r.browser) { console.log('Device certificate for browsers:'); showStores(r.browser); }
     if (r.claimUrl) showClaim(r.claimUrl, values.url);
     console.log('Then run the agent as a service: dnb-agent run');
   } else if (cmd === 'claim') {
     if (!agent.state) { console.error('dnb-agent: not enrolled yet (dnb-agent enroll --url … --code …)'); process.exit(2); }
     showClaim(await agent.claimLink(), agent.state.url);
+  } else if (cmd === 'browser-cert') {
+    if (!agent.state) { console.error('dnb-agent: not enrolled yet (dnb-agent enroll --url … --code …)'); process.exit(2); }
+    const r = agent.browserCert(!values.off);
+    console.log(values.off ? 'Device certificate removed from browsers; it will not be installed again (run without --off to undo):' : 'Device certificate for browsers:');
+    showStores(r);
+    if (!values.off && r.some((x) => !x.ok)) process.exit(1);
   } else if (cmd === 'checkin') console.log(JSON.stringify(await agent.checkin(), null, 2));
   else if (cmd === 'status') console.log(JSON.stringify(agent.state ? { enrolled: true, url: agent.state.url, deviceId: agent.state.deviceId, certificateUntil: agent.state.certNotAfter ?? null, stateFile: agent.statePath } : { enrolled: false, stateFile: agent.statePath }, null, 2));
   else if (cmd === 'run') {
