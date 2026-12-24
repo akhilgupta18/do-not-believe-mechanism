@@ -1,0 +1,107 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans:
+    Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto,
+    Helvetica Neue, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --animate-fade-in: fade-in 150ms ease-out;
+  --animate-slide-in-right: slide-in-right 200ms ease-out;
+  --animate-slide-in-left: slide-in-left 200ms ease-out;
+  --animate-pop-in: pop-in 160ms ease-out;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes slide-in-left {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+/*
+  Borders are light grey unless an element says otherwise (Tailwind's own default is `currentcolor`).
+  Elements without a border colour utility depend on this.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+}
+
+@utility card {
+  @apply min-w-0 rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900;
+}
+
+@utility link {
+  @apply font-medium text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-400;
+}
+
+@utility muted {
+  @apply text-slate-500 dark:text-slate-400;
+}
+
+@utility input-base {
+  @apply block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 shadow-xs transition focus:border-indigo-500 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 dark:disabled:bg-slate-800;
+}
+
+@utility input-invalid {
+  @apply border-rose-500 focus:border-rose-500 focus:ring-rose-500/30 dark:border-rose-400;
+}
+
+@layer base {
+  /* Buttons show the pointer cursor (Tailwind's preflight sets `cursor: default`). */
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  html { -webkit-text-size-adjust: 100%; }
+  :root { color-scheme: light; }
+  .dark { color-scheme: dark; }
+  body { @apply min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100; }
+  /* Visible, consistent focus ring for keyboard users. */
+  :focus-visible { @apply outline-hidden ring-2 ring-indigo-500 ring-offset-2 ring-offset-white dark:ring-indigo-400 dark:ring-offset-slate-950; }
+  code, pre, kbd { @apply font-mono; }
+}
+
+/* One sheet for one envelope: only the open dialog is printed, in black on white, and without its buttons. */
+@media print {
+  body:has(> .print-sheet) { overflow: visible !important; }
+  body:has(> .print-sheet) > :not(.print-sheet), .print-sheet > [aria-hidden], .print-sheet button { display: none !important; }
+  .print-sheet, .print-sheet > [role='dialog'], .print-sheet > [role='dialog'] > div { position: static !important; display: block !important; max-height: none !important; overflow: visible !important; }
+  .print-sheet * { color: #000 !important; background: #fff !important; box-shadow: none !important; animation: none !important; }
+}

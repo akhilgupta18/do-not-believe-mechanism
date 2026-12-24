@@ -1,0 +1,214 @@
+name: Release images
+# Push a tag vX.Y.Z (equal to the Helm charts' appVersion) to publish multi-architecture images:
+#   ghcr.io/<owner>/dnb-api:X.Y.Z (+ X.Y and latest when it is the newest release of its line / overall, moved
+#   last), dnb-connector, dnb-backup and dnb-gateway (same tags)
+# The suites run first; each image is scanned (Trivy, HIGH/CRITICAL): amd64 before it is pushed, arm64 as pushed, before `latest` moves.
+# The programs for people's computers (dnb-agent and the dnb client) are built on each system and attached to the
+# release, with SHA256SUMS and a signed record of where they were built. Last, the GitHub release is created with the signed list of releases and advisories
+# (dnb-releases.json), which installations use to warn about vulnerable versions. Needs the secret DNB_RELEASE_SIGNING_KEY (the release file's signing key).
+on:
+  push: { tags: ["v[0-9]+.[0-9]+.[0-9]+"] }
+permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: false }
+
+jobs:
+  signing-key:
+    name: The signing key fits
+    environment: release      # holds DNB_RELEASE_SIGNING_KEY, for v* tags only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, package-manager-cache: false }
+      # No `npm ci` in a job that holds the key: a compromised package could take it.
+      - run: node scripts/release-key.mjs check
+        env: { DNB_RELEASE_SIGNING_KEY: "${{ secrets.DNB_RELEASE_SIGNING_KEY }}" }
+
+  verify:
+    name: Version check and test suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the charts' appVersion
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          for c in infra/helm/dnb-platform/Chart.yaml infra/helm/dnb-connector/Chart.yaml; do
+            app=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$c")
+            [ "$app" = "$v" ] || { echo "::error file=$c::appVersion is '$app' but the tag is '$v'. Bump the charts first."; exit 1; }
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: releases/releases.json lists this version; the release file (still unsigned) and the notes
+        run: |
+          node --import tsx scripts/releases.ts check "${GITHUB_REF_NAME#v}"
+          mkdir release-file
+          node --import tsx scripts/releases.ts payload release-file/payload.json
+          node --import tsx scripts/releases.ts notes "${GITHUB_REF_NAME#v}" > release-file/notes.md
+      - run: npx tsc -p tsconfig.check.json --noEmit
+      - run: npx vitest run
+      - run: npm test -w @dnb/web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: release-file, path: release-file/, if-no-files-found: error, retention-days: 7 }
+
+  images:
+    name: Build, scan and push ${{ matrix.image }}
+    needs: [signing-key, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { contents: read, packages: write }
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [api, connector, backup, gateway]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Image name and tags
+        id: meta
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          v="${GITHUB_REF_NAME#v}"
+          name="ghcr.io/${owner}/dnb-${{ matrix.image }}"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "version=${v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      # Without the build cache of GitHub Actions: ordinary runs on main can write to it, with every development package at hand.
+      - name: Build (amd64) for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: scan/dnb-${{ matrix.image }}:${{ steps.meta.outputs.version }}
+      - name: Scan (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "scan/dnb-${{ matrix.image }}:${{ steps.meta.outputs.version }}", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.name }}:${{ steps.meta.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=dnb-${{ matrix.image }}
+      - name: Scan arm64 as pushed (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env: { TRIVY_PLATFORM: linux/arm64 }
+        with: { image-ref: "${{ steps.meta.outputs.name }}:${{ steps.meta.outputs.version }}", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - name: Summary
+        run: |
+          {
+            echo "### Published ${{ steps.meta.outputs.name }}"
+            echo '```'; echo "${{ steps.meta.outputs.name }}:${{ steps.meta.outputs.version }}"; echo '```'
+            echo "New GHCR packages are private: make them public (package settings) or give users pull access."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  clients:
+    name: dnb-agent and dnb for ${{ matrix.target }}
+    needs: [signing-key, verify]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions: { contents: read, id-token: write, attestations: write }   # sign where the programs were built
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-latest }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: macos-arm64, runner: macos-latest }
+          - { target: windows-x64, runner: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Build, check that they run, and name them for the release
+        shell: bash
+        run: |
+          node scripts/build-clients.mjs
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          ./dist/clients/dnb-agent$ext facts > /dev/null
+          ./dist/clients/dnb$ext --help > /dev/null
+          mkdir -p out
+          mv "dist/clients/dnb-agent$ext" "out/dnb-agent-${{ matrix.target }}$ext"
+          mv "dist/clients/dnb$ext" "out/dnb-${{ matrix.target }}$ext"
+      # Checked with: gh attestation verify <file> --repo <owner>/<repository>. SHA256SUMS alone comes from the same page as
+      # the files: whoever could replace one could replace both.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "out/*" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "clients-${{ matrix.target }}", path: out/, if-no-files-found: error, retention-days: 7 }
+
+  release-page:
+    name: GitHub release with the signed release file and the programs
+    environment: release
+    needs: [images, clients]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, package-manager-cache: false }      # and no `npm ci`: this job holds the signing key
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "clients-*", path: clients, merge-multiple: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-file, path: release-file }
+      - name: Sign and publish
+        env:
+          DNB_RELEASE_SIGNING_KEY: "${{ secrets.DNB_RELEASE_SIGNING_KEY }}"
+          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+        run: |
+          # The list came from a job that runs other people's packages: only what the repository says gets signed.
+          node -e 'const fs = require("fs"); const j = (f) => JSON.parse(fs.readFileSync(f, "utf8")); const { generatedAt, ...p } = j("release-file/payload.json");
+            require("assert").deepStrictEqual(p, j("releases/releases.json")); if (Math.abs(Date.now() - Date.parse(generatedAt)) > 864e5) throw new Error("generatedAt is off");'
+          node scripts/release-key.mjs sign release-file/payload.json dnb-releases.json
+          # A draft until every file is there: `releases/latest/download/…` must never point at half a release.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-file/notes.md
+          gh release upload "$GITHUB_REF_NAME" dnb-releases.json --clobber
+          # The service files the installation guide uses.
+          cp apps/agent/packaging/dnb-agent.service apps/agent/packaging/com.donotbelieve.agent.plist apps/agent/packaging/install-windows.ps1 clients/
+          (cd clients && sha256sum * > SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" clients/* --clobber
+          # A hotfix of an older line is not the latest release.
+          newest=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          latest=false; [ "$newest" = "${GITHUB_REF_NAME#v}" ] && latest=true
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$latest"
+
+  tags:
+    name: Move X.Y and latest
+    needs: [release-page]     # last: nobody gets half a release by asking for "latest"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Point them at this version's images
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]'); v="${GITHUB_REF_NAME#v}"
+          # They move only forward: a hotfix for an older line doesn't take
+          # `latest` (or the newer line's X.Y) back. Released versions come from the repository's tags.
+          all=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
+          line=$(printf '%s\n' "$all" | grep -F "${v%.*}." | grep -E "^${v%.*}\.[0-9]+$" | tail -1)
+          for image in api connector backup gateway; do
+            name="ghcr.io/${owner}/dnb-${image}"; tags=()
+            [ "$line" = "$v" ] && tags+=(-t "${name}:${v%.*}")
+            [ "$(printf '%s\n' "$all" | tail -1)" = "$v" ] && tags+=(-t "${name}:latest")
+            [ "${#tags[@]}" -eq 0 ] || docker buildx imagetools create "${tags[@]}" "${name}:${v}"
+          done

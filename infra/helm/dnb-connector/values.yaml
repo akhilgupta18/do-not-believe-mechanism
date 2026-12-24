@@ -1,0 +1,12 @@
+# Published by .github/workflows/release.yml on every vX.Y.Z tag. Empty tag = the chart's appVersion.
+image: { repository: ghcr.io/akhilgupta18/dnb-connector, tag: "" }
+controlPlaneUrl: https://access.example.com
+enrollmentToken: ""        # from the admin console; generate it for the same number of replicas
+replicas: 2                # must not exceed the token's allowed registrations
+stateStorage: 64Mi         # holds the connector credential (0600)
+# Name of a ConfigMap with ca.crt: certificate authorities to trust besides the public ones (a managed database's, your own).
+#   kubectl create configmap extra-ca --from-file=ca.crt=<file>
+extraCaCerts: ""
+resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 256Mi, ephemeral-storage: 256Mi } }
+# Nothing may connect to the connector. egress: everything by default; better: DNS, the control plane and your apps only.
+networkPolicy: { enabled: true, egress: [{}] }

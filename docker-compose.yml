@@ -1,0 +1,47 @@
+# Local full stack. LOCAL DEMO ONLY — the values below are placeholders for a laptop, never for production.
+# Usage: cp .env.example .env && docker compose up --build
+# Its own name: an installation (infra/single-server) is called "dnb", and `make docker-down` here must never delete its database.
+name: dnb-demo
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+    environment:
+      POSTGRES_DB: donotbelieve
+      POSTGRES_USER: donotbelieve
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U donotbelieve"], interval: 5s, retries: 10 }
+
+  redis:
+    # Reserved for multi-replica session cache / tunnel queue (see docs/architecture.md). Not required by a single API replica.
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    profiles: [scale]
+
+  api:
+    build: { context: ., dockerfile: infra/docker/api.Dockerfile }
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      NODE_ENV: development          # enables demo mode; use production + real secrets elsewhere
+      DNB_DEMO_MODE: "true"
+      DATABASE_URL: postgres://donotbelieve:${POSTGRES_PASSWORD}@postgres:5432/donotbelieve
+      DNB_ENCRYPTION_KEY: "${DNB_ENCRYPTION_KEY:?generate with: openssl rand -base64 32}"
+      PUBLIC_URL: http://localhost:8080
+      WEB_ORIGIN: http://localhost:8080
+      DNB_DEV_KEY_FILE: /tmp/unused
+    volumes: [apidata:/app/.data]
+    ports: ["127.0.0.1:8080:8080"]   # this machine only: the demo has published passwords
+
+  connector:
+    build: { context: ., dockerfile: infra/docker/connector.Dockerfile }
+    depends_on: [api]
+    command: ["node", "apps/connector/src/cli.ts", "--demo"]
+    working_dir: /app
+    environment:
+      DNB_CONTROL_PLANE_URL: http://api:8080
+      DNB_ALLOW_INSECURE_CONTROL_PLANE: "true"   # private compose network only; real connectors use https
+      DNB_STATE_DIR: /var/lib/dnb-connector
+    volumes: [apidata:/app/.data:ro, connector:/var/lib/dnb-connector]
+    # Note: demo private apps listen on 127.0.0.1 *inside* this container; seed data points apps at 127.0.0.1:910x,
+    # which resolves inside the connector — exactly how a real private network works.
+
+volumes: { pgdata: {}, apidata: {}, connector: {} }

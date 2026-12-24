@@ -1,0 +1,60 @@
+{{- /* The token is needed to register, i.e. on install (and to add replicas later). Upgrades don't need it: each
+       replica keeps its connector credential on its volume, and the token is single-use and expires in an hour. */}}
+{{- if and .Release.IsInstall (not .Values.enrollmentToken) }}{{ fail "enrollmentToken is required (generate one in the admin console)" }}{{ end }}
+{{- if .Values.enrollmentToken }}
+apiVersion: v1
+kind: Secret
+metadata: { name: {{ .Release.Name }}-enrollment }
+stringData: { DNB_ENROLLMENT_TOKEN: {{ .Values.enrollmentToken | quote }} }
+---
+{{- end }}
+# StatefulSet: each replica registers once (the token allows `replicas` registrations within 1 hour)
+# and keeps its own connector credential on a persistent volume, so restarts never need re-enrollment.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: {{ .Release.Name }} }
+spec:
+  serviceName: {{ .Release.Name }}
+  replicas: {{ .Values.replicas }}
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: dnb-connector, app.kubernetes.io/instance: {{ .Release.Name }} } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false      # no DNB_API_SERVICE_HOST and the like among the settings
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: connector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          env:
+            - { name: DNB_CONTROL_PLANE_URL, value: {{ .Values.controlPlaneUrl | quote }} }
+            {{- if .Values.extraCaCerts }}
+            - { name: NODE_EXTRA_CA_CERTS, value: /etc/dnb-ca/ca.crt }
+            {{- end }}
+          envFrom: [{ secretRef: { name: {{ .Release.Name }}-enrollment, optional: true } }]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/dnb-connector }
+            {{- if .Values.extraCaCerts }}
+            - { name: extra-ca, mountPath: /etc/dnb-ca, readOnly: true }
+            {{- end }}
+      {{- if .Values.extraCaCerts }}
+      volumes: [{ name: extra-ca, configMap: { name: {{ .Values.extraCaCerts | quote }} } }]
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata: { name: state }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: {{ .Values.stateStorage }} } } }
+{{- if .Values.networkPolicy.enabled }}
+---
+# The connector only makes connections; nothing may connect to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: {{ .Release.Name }} }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: dnb-connector, app.kubernetes.io/instance: {{ .Release.Name }} } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: {{- toYaml .Values.networkPolicy.egress | nindent 4 }}
+{{- end }}

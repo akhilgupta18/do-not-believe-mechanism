@@ -1,0 +1,14 @@
+name: Pinned images
+# PostgreSQL is pinned to a digest, and the gateway contains the Go it was built with: a new hole in them shows here, not when
+# somebody happens to push.
+on:
+  schedule: [{ cron: "17 5 * * 1" }]
+  workflow_dispatch: {}
+permissions: { contents: read }
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-pinned-images.sh

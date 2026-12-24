@@ -1,0 +1,11 @@
+name: An idea or a missing feature
+description: Something DNB should do, or do differently
+labels: [idea]
+body:
+  - type: textarea
+    id: who
+    attributes: { label: Who needs it, and why, description: "The situation: who, what they try to do, and what stops them today." }
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes: { label: What would help, description: "Optional: how you picture it, or how you work around it now." }

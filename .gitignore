@@ -1,0 +1,31 @@
+node_modules/
+dist/
+.data/
+*.log
+.env
+.env.*
+!.env.example
+coverage/
+.data-e2e/
+test-results/
+playwright-report/
+
+# The SonarQube Cloud check (scripts/sonar-check.sh): its work folder and the token file
+.scannerwork/
+.sonar-token
+.verify/
+
+# Security reviews describe weaknesses that may still be open: kept only locally, never in the repository
+docs/security-reviews/
+
+# Maintainers' internal notes (roadmap and task tracker, research and future work, the release procedure) and the raw
+# output of the load test and the restore drill: kept only on the maintainers' computers
+docs/development/TASKS.md
+docs/development/future-work-and-dependencies.md
+docs/development/hardware-device-keys.md
+docs/development/releasing.md
+docs/perf/loadtest-latest.json
+docs/perf/dr-drill-latest.json
+
+# Left over by local test runs
+.vitest/

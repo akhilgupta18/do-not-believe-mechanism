@@ -1,0 +1,15 @@
+# Who reviews a change. GitHub enforces it when the ruleset for main has "Require review from Code Owners" on.
+# The last matching line wins: keep the default first.
+
+*                                   @akhilgupta18
+
+# Changes here decide what runs with the project's credentials, what is published, and who can see what.
+# They are listed on their own so they keep a named reviewer when more maintainers join.
+/.github/                           @akhilgupta18
+/infra/                             @akhilgupta18
+/scripts/                           @akhilgupta18
+/apps/api/src/db/                   @akhilgupta18
+/apps/api/src/lib/crypto.ts         @akhilgupta18
+/packages/policy/                   @akhilgupta18
+/SECURITY.md                        @akhilgupta18
+/LICENSE                            @akhilgupta18

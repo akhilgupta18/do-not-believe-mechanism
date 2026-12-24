@@ -1,0 +1,38 @@
+# systemd unit (Linux). Install: copy to /etc/systemd/system/, then
+#   sudo dnb-agent enroll --url https://access.example.com   (open the link it prints, type the code the portal shows)
+#   sudo systemctl enable --now dnb-agent
+# Runs as root so it can read firewall rules and DMI serials; it only READS system state.
+[Unit]
+Description=Do Not Believe device agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=DNB_AGENT_STATE_DIR=/var/lib/dnb-agent
+# A home folder on a network drive that is down can keep a few of these waiting; the others carry on with the check-ins.
+Environment=UV_THREADPOOL_SIZE=16
+ExecStart=/usr/bin/env dnb-agent run --interval 300
+Restart=on-failure
+RestartSec=30
+# Hardening: read-only system, private state directory, no new privileges.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Not read-only: after each certificate renewal the agent updates the device certificate in the user's browser
+# stores (~/.pki/nssdb and Firefox profiles, as that user); with /home read-only those updates fail and browsers
+# lose the device certificate a week later. The rest of the system stays read-only (ProtectSystem=strict).
+ProtectHome=no
+StateDirectory=dnb-agent
+StateDirectoryMode=0700
+# Fedora and Red Hat: dnf lists the waiting security updates only if it can write its log (here: /run/dnb-agent) and
+# its own cache. Nothing is installed or downloaded. "-": not there on other distributions.
+RuntimeDirectory=dnb-agent
+RuntimeDirectoryMode=0700
+ReadWritePaths=-/var/cache/dnf -/var/cache/libdnf5
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

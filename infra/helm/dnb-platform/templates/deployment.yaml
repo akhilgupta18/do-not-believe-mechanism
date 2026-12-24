@@ -1,0 +1,195 @@
+{{- if and .Values.networkPolicy.enabled (not .Values.gateway.enabled) (not .Values.networkPolicy.ingressPodLabels) }}
+{{- fail "gateway.enabled=false: set networkPolicy.ingressNamespace and networkPolicy.ingressPodLabels to the pods of your own proxy. Only they may reach the API." }}
+{{- end }}
+{{- if and .Values.deviceMtls.enabled (not .Values.networkPolicy.enabled) (not .Values.deviceMtls.withoutNetworkPolicy) }}
+{{- fail "deviceMtls needs networkPolicy.enabled: without it any pod in the cluster can reach the API directly and forge the client-certificate header. If your own policy already lets only the ingress controller in, set deviceMtls.withoutNetworkPolicy=true" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: {{ .Release.Name }}-api, labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080" }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false      # no DNB_API_SERVICE_HOST and the like among the settings
+      # Prefer replicas on different nodes and zones, so one node or zone failure leaves the API up (soft: a
+      # small cluster still schedules them).
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }
+        - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PUBLIC_URL, value: {{ .Values.publicUrl | quote }} }
+            - { name: WEB_ORIGIN, value: {{ .Values.publicUrl | quote }} }
+            - { name: TRUST_PROXY, value: {{ .Values.trustProxy | quote }} }
+            - { name: DNB_APPS_DOMAIN, value: {{ .Values.appsDomain | quote }} }
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: DNB_INTERNAL_URL, value: "http://$(POD_IP):8080" }
+            {{- if .Values.geoHeader }}
+            - { name: DNB_GEO_HEADER, value: {{ .Values.geoHeader | quote }} }
+            {{- end }}
+            {{- if .Values.extraCaCerts }}
+            - { name: NODE_EXTRA_CA_CERTS, value: /etc/dnb-ca/ca.crt }
+            {{- end }}
+            - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
+            {{- if .Values.smtpAllowedHosts }}
+            - { name: DNB_SMTP_ALLOWED_HOSTS, value: {{ join "," .Values.smtpAllowedHosts | quote }} }
+            {{- end }}
+            {{- if .Values.updateUrl }}
+            - { name: DNB_UPDATE_URL, value: {{ .Values.updateUrl | quote }} }
+            {{- end }}
+            {{- if .Values.backup.enabled }}
+            - { name: DNB_BACKUP_MAX_AGE_HOURS, value: {{ .Values.backup.maxAgeHours | quote }} }
+            {{- end }}
+            {{- if .Values.deviceMtls.enabled }}
+            # The gateway sends the client certificate in this header, and overwrites whatever a client puts there.
+            - { name: DNB_CLIENT_CERT_HEADER, value: "x-forwarded-client-cert" }
+            {{- if .Values.deviceMtls.requireConnectorCertificates }}
+            - { name: DNB_CONNECTOR_CERT_REQUIRED, value: "true" }
+            {{- end }}
+            {{- end }}
+          envFrom: [{ secretRef: { name: {{ .Values.existingSecret }} } }]
+          readinessProbe: { httpGet: { path: /readyz, port: http } }
+          livenessProbe: { httpGet: { path: /healthz, port: http } }
+          # It listens once the database is up to date: a long update (up to 10 minutes) must not be killed half-way, again and again.
+          startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5, failureThreshold: 120 }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /app/.data }
+            {{- if .Values.extraCaCerts }}
+            - { name: extra-ca, mountPath: /etc/dnb-ca, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: data, emptyDir: {} }
+        {{- if .Values.extraCaCerts }}
+        - { name: extra-ca, configMap: { name: {{ .Values.extraCaCerts | quote }} } }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  selector: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports: [{ name: http, port: 80, targetPort: http }]
+{{- if .Values.gateway.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  listeners:
+    - { name: http, protocol: HTTP, port: 80, allowedRoutes: { namespaces: { from: Same } } }
+    # One listener for the console and the apps' names: two with the same certificate would make Envoy Gateway turn HTTP/2 off.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls: { mode: Terminate, certificateRefs: [{ name: {{ .Values.gateway.tlsSecret }} }] }
+      allowedRoutes: { namespaces: { from: Same } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  parentRefs: [{ name: {{ .Release.Name }}-api, sectionName: https }]
+  hostnames: [{{ include "dnb.host" . | quote }}, "*.{{ .Values.appsDomain }}"]
+  rules:
+    - backendRefs: [{ name: {{ .Release.Name }}-api, port: 80 }]
+      timeouts: { request: 0s }          # long downloads, event streams and connectors' WebSockets: DNB has its own limits
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: {{ .Release.Name }}-api-https }
+spec:
+  parentRefs: [{ name: {{ .Release.Name }}-api, sectionName: http }]
+  hostnames: [{{ include "dnb.host" . | quote }}, "*.{{ .Values.appsDomain }}"]
+  rules:
+    - filters: [{ type: RequestRedirect, requestRedirect: { scheme: https, statusCode: 301 } }]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: {{ .Release.Name }}-api }]
+  # Envoy refuses the 1,025th request at a time by default. Every open WebSocket, tunnel and connector counts as one here;
+  # DNB has limits of its own, per person, agent and organization.
+  circuitBreaker: { maxConnections: 100000, maxParallelRequests: 100000, maxPendingRequests: 100000 }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata: { name: {{ .Release.Name }}-api }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: {{ .Release.Name }}-api }]
+  # Apps get the path exactly as the browser sent it; DNB decides on the same one.
+  path: { escapedSlashesAction: KeepUnchanged, disableMergeSlashes: true }
+  headers:
+    # Servers may read X_DNB_Groups as X-DNB-Groups. Dropped, not refused: they are allowed, only unusual.
+    withUnderscoresAction: DropHeader
+    {{- if .Values.deviceMtls.enabled }}
+    # The certificate goes to DNB in this header, always set or removed by the gateway, never taken from the client.
+    xForwardedClientCert: { mode: SanitizeSet, certDetailsToAdd: [Cert] }
+  # Asks for a certificate, but doesn't judge it: DNB checks who issued it and whose it is, per organization. The certificate
+  # authorities (GET /platform/v1/device-cas.pem) tell browsers which certificate to offer.
+  tls: { clientValidation: { mode: Request, caCertificateRefs: [{ kind: Secret, name: {{ .Values.deviceMtls.caSecret }} }] } }
+    {{- end }}
+  # A quiet WebSocket (a connector's, a terminal's) stays open; DNB pings its own.
+  timeout: { http: { streamIdleTimeout: 3600s } }
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Only this gateway's own proxy pods (and monitoring) may reach the API pods; replicas may reach each other.
+# Without this, any workload in the cluster could bypass the gateway and, e.g., forge the forwarded
+# client-certificate header.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: {{ .Release.Name }}-api, labels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }} } }
+          {{- if .Values.networkPolicy.ingressPodLabels }}
+          podSelector: { matchLabels: {{ toJson .Values.networkPolicy.ingressPodLabels }} }
+          {{- else }}
+          podSelector: { matchLabels: { gateway.envoyproxy.io/owning-gateway-name: {{ .Release.Name }}-api, gateway.envoyproxy.io/owning-gateway-namespace: {{ .Release.Namespace }} } }
+          {{- end }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }} } }
+          podSelector: { matchLabels: {{ toJson .Values.networkPolicy.monitoringPodLabels }} }
+      ports: [{ port: 8080 }]
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }]
+      ports: [{ port: 8080 }]
+  egress:
+    - to: [{ namespaceSelector: {} }]                 # DNS inside the cluster
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - ports: [{ port: 5432 }]                          # PostgreSQL: in the cluster or managed (RDS, Cloud SQL...)
+    - ports: [{ port: 25 }, { port: 465 }, { port: 587 }, { port: 2525 }]   # your mail server (Settings -> Email)
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }]
+      ports: [{ port: 8080 }]                          # replica-to-replica forwarding
+    - ports: [{ port: 443 }]                           # sign-in providers, audit destinations, chat, updates, KMS
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if gt (int .Values.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: {{ .Release.Name }}-api }
+spec: { minAvailable: 1, selector: { matchLabels: { app.kubernetes.io/name: dnb-api, app.kubernetes.io/instance: {{ .Release.Name }} } } }
+{{- end }}

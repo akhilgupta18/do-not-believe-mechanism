@@ -1,0 +1,23 @@
+# Never send secrets, history or local build output to the Docker build context.
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+.sonar-token
+.scannerwork
+.data
+.data-e2e
+**/.data
+**/node_modules
+**/dist
+**/coverage
+test-results
+playwright-report
+*.log
+.verify
+# Tests never go into an image: not needed to run, and not covered by the diagnostics scrub.
+tests
+**/*.test.ts
+**/*.test.tsx
+apps/web/src/test

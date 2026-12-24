@@ -1,0 +1,26 @@
+# Restore a backup made by the chart's backup job (docs/operations.md#restore-on-kubernetes). It waits for the private key on
+# its standard input, so the key is never stored in the cluster:
+#   kubectl -n do-not-believe apply -f infra/kubernetes/restore.yaml
+#   kubectl -n do-not-believe attach -i dnb-restore < private-key.txt
+apiVersion: v1
+kind: Pod
+metadata: { name: dnb-restore, labels: { app.kubernetes.io/name: dnb-restore } }
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext: { runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: restore
+      image: ghcr.io/akhilgupta18/dnb-backup:0.1.0
+      args: [restore, latest, --yes]          # or the name of a backup instead of latest
+      stdin: true
+      stdinOnce: true
+      env: [{ name: DNB_BACKUP_DIR, value: "" }, { name: TMPDIR, value: /work }]
+      # A managed database with an authority of its own: mount your ConfigMap (extraCaCerts) here, too, and set PGSSLROOTCERT to its file.
+      envFrom: [{ secretRef: { name: dnb-backup } }]     # the secret of the backup job; its role must be able to create databases and roles
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      # The work folder counts as this container's storage: room for the dump (8Gi, below) and a little more.
+      resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 512Mi, ephemeral-storage: 9Gi } }
+      volumeMounts: [{ name: work, mountPath: /work }]
+  volumes: [{ name: work, emptyDir: { sizeLimit: 8Gi } }]

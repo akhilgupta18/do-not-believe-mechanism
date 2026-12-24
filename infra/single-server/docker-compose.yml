@@ -1,0 +1,109 @@
+# Production on ONE server (VM or bare metal) with Docker Compose: gateway (HTTPS with automatic
+# certificates) → API (console + broker) → PostgreSQL. See docs/install.md.
+#
+#   cp .env.example .env    # then fill it in (every value marked REQUIRED)
+#   docker compose up -d
+#
+# Only the gateway is reachable from outside (ports 80 and 443). Connectors run inside your private
+# networks (infra/connector-docker) and connect OUT to https://$CONSOLE_HOST.
+name: dnb
+
+# Docker keeps logs without a limit by default, on the same disk as the database.
+x-logging: &logging { driver: json-file, options: { max-size: 50m, max-file: "5" } }
+
+services:
+  postgres:
+    logging: *logging
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: postgres
+      DNB_DB_PASSWORD: "${DNB_DB_PASSWORD:?set DNB_DB_PASSWORD in .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-dnb.sh:ro
+    healthcheck: { test: ["CMD-SHELL", "psql -U postgres -d dnb -Atc 'SELECT 1'"], interval: 5s, retries: 20 }
+    networks: [backend]
+
+  api:
+    logging: *logging
+    image: "ghcr.io/akhilgupta18/dnb-api:${DNB_VERSION:-0.1.0}"
+    build: { context: ../.., dockerfile: infra/docker/api.Dockerfile }   # docker compose build: from this checkout instead of the published image
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://dnb:${DNB_DB_PASSWORD}@postgres:5432/dnb
+      DNB_ENCRYPTION_KEY: "${DNB_ENCRYPTION_KEY:?generate with: openssl rand -base64 32}"
+      PUBLIC_URL: https://${CONSOLE_HOST:?set CONSOLE_HOST in .env}
+      DNB_APPS_DOMAIN: "${APPS_DOMAIN:?set APPS_DOMAIN in .env}"
+      TRUST_PROXY: "true"                 # exactly one proxy: the gateway
+      DNB_BOOTSTRAP_ADMIN_EMAIL: "${ADMIN_EMAIL:-}"
+      DNB_BOOTSTRAP_ORG_NAME: "${ORG_NAME:-My organization}"
+      DNB_METRICS_TOKEN: "${DNB_METRICS_TOKEN:-}"
+      DNB_PLATFORM_TOKEN: "${DNB_PLATFORM_TOKEN:-}"     # operator API (recovery, tenants); unset = disabled
+      DNB_OPERATOR_TENANT: "${DNB_OPERATOR_TENANT:-}"   # organization that sees backups and the version; unset = the first
+      DNB_BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-26}" # console warning + metric when the last good backup is older; 0 = off
+      DNB_SMTP_ALLOWED_HOSTS: "${SMTP_ALLOWED_HOSTS:-}"       # internal mail relays that Settings -> Email may use
+      DNB_UPDATE_URL: "${UPDATE_URL:-}"                      # signed release file: warns about vulnerable versions; empty = import it by hand
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [backend]
+
+  # Encrypted daily database backups (docs/operations.md#backup-and-restore). Holds only the age PUBLIC key:
+  # it can write backups but not read them. Restore (the private key is piped in, never stored here):
+  #   docker compose stop api && docker compose run --rm -T backup restore latest --yes < private-key.txt
+  backup:
+    logging: *logging
+    image: "ghcr.io/akhilgupta18/dnb-backup:${DNB_VERSION:-0.1.0}"
+    build: { context: ../.., dockerfile: infra/docker/backup.Dockerfile }   # docker compose build: from this checkout instead of the published image
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      DNB_BACKUP_AGE_RECIPIENTS: "${BACKUP_AGE_RECIPIENTS:-}"
+      DNB_BACKUP_SCHEDULE_UTC: "${BACKUP_SCHEDULE_UTC:-02:30}"
+      DNB_BACKUP_KEEP_DAILY: "${BACKUP_KEEP_DAILY:-7}"
+      DNB_BACKUP_KEEP_WEEKLY: "${BACKUP_KEEP_WEEKLY:-4}"
+      DNB_BACKUP_S3_BUCKET: "${BACKUP_S3_BUCKET:-}"
+      DNB_BACKUP_S3_PREFIX: "${BACKUP_S3_PREFIX:-dnb}"
+      DNB_BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      DNB_BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      AWS_ACCESS_KEY_ID: "${BACKUP_S3_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${BACKUP_S3_SECRET_ACCESS_KEY:-}"
+      TMPDIR: /backups/.tmp             # dump scratch space on disk, not in memory
+    volumes:
+      - backups:/backups                # local copies; also copy them off this server (or set BACKUP_S3_*)
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [backend]
+
+  gateway:
+    logging: *logging
+    image: "ghcr.io/akhilgupta18/dnb-gateway:${DNB_VERSION:-0.1.0}"
+    build: { context: ../.., dockerfile: infra/docker/gateway.Dockerfile }
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["80:80", "443:443"]
+    environment:
+      CONSOLE_HOST: "${CONSOLE_HOST}"
+      APPS_DOMAIN: "${APPS_DOMAIN}"
+      UPSTREAM_URL: http://api:8080
+      ACME_EMAIL: "${ACME_EMAIL:?set ACME_EMAIL in .env (Let's Encrypt account e-mail)}"
+      ACME_DIRECTORY: "${ACME_DIRECTORY:-}"     # another certificate authority with ACME; empty = Let's Encrypt
+    volumes: [certificates:/data]               # certificates and the Let's Encrypt account
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [backend]
+
+volumes: { pgdata: {}, backups: {}, certificates: {} }
+networks: { backend: {} }

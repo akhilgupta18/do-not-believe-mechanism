@@ -1,0 +1,47 @@
+# Security score, packs and the weekly report
+
+**Security score** (in the console's *Security* section) shows how well your organization is protected. Super admins, security administrators and auditors can see it.
+
+## The score
+
+Each check looks at what is really set up, never at what someone answered in a questionnaire. Each one says what it found, in numbers, and what to do next.
+
+![The security score: each check, what it found and the next step](../images/security-score.png)
+
+| Check | Looks at |
+|---|---|
+| Passkeys, second factor | Active people without a passkey; people who sign in with a password alone (single sign-on counts as a second factor) |
+| Administrators with passkeys | Super and security admins without a passkey |
+| Sensitivity guardrails | Whether they are enforced |
+| Sensitive apps on company devices only | High and critical apps that a device the company doesn't manage can open |
+| Healthy devices | Registered devices that are unhealthy |
+| Risk signals looked at | High-risk signals open for more than a week |
+| Unused accounts | Active accounts nobody signed in to for 90 days |
+| Connectors | Groups serving apps with no working connector, or only one |
+| Alerts, single sign-on, emergency access, audit streaming | Whether they are set up |
+| AI agent tokens | Agents that accept tokens without proof of their key (DPoP) |
+| Database backups, running version | Super admins only: failing or missing backups, a version with known vulnerabilities |
+
+A check that is partly met gets partial credit; the score is out of 100, with a grade from A to F. The checks with the most to gain come first.
+
+## Security packs
+
+A pack sets requirements for a whole organization in one click:
+
+- **Small company baseline**: a second factor for every app, a registered device for medium apps, a healthy one for high apps, and a passkey and company-managed healthy device for critical apps. Computers are asked for security updates and a screen lock (warnings).
+- **Strict for finance apps**: high and critical apps need a passkey or security key, a company-managed healthy computer and a low risk score; missing updates or screen lock make a computer unhealthy.
+
+A pack **only ever adds requirements**. Each value is compared with yours, and the stricter one wins, so a pack never undoes something you made stricter and never gives anyone access. Before you apply it, **Review and apply** lists every change and warns about people who don't meet the new requirements yet, for example *"2 critical apps will need a passkey or security key, and 4 people have none yet."* Applying one needs a super admin and is audited (`security.pack_applied`). Applying the same pack again changes nothing.
+
+## The weekly report
+
+Every week the super and security admins get an email with:
+
+- the score, the change since last week and the three next steps;
+- device compliance (healthy, warnings, unhealthy, not checked in);
+- people with open risk signals;
+- apps nobody opened in 30 days, and accounts unused for 90 days;
+- temporary access approved, denied and waiting;
+- what each AI agent did (requests and refusals).
+
+Choose the day and time under **Weekly report**. You choose them in your own time; DNB keeps them in UTC, so the report goes out at the same moment wherever your administrators are. Super admins' copy also covers backups and the running version. **Send now** sends the last 7 days at once. The schedule and **Send now** are for super admins. The last 12 reports stay listed, also when email isn't set up (they are then kept but not sent).

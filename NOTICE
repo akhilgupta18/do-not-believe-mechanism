@@ -1,0 +1,6 @@
+Do Not Believe Access
+Copyright 2026 The Do Not Believe Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes third-party software under their own licences; see the licence files of the packages in
+package-lock.json, those of the Go modules in apps/gateway/go.mod (in the image: /LICENSES), and the base images named in infra/docker/*.Dockerfile.

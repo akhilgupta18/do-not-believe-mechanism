@@ -1,0 +1,43 @@
+{
+  "name": "donotbelieve-platform",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "npm run build -w @dnb/shared -w @dnb/policy && npm run build -w @dnb/web",
+    "test": "vitest run",
+    "lint": "tsc -p tsconfig.check.json --noEmit",
+    "dev:api": "tsx watch apps/api/src/server.ts",
+    "dev:web": "npm run dev -w @dnb/web",
+    "dev:connector": "tsx apps/connector/src/cli.ts --demo",
+    "seed": "tsx apps/api/src/db/cli.ts seed",
+    "migrate": "tsx apps/api/src/db/cli.ts migrate",
+    "docs:api": "tsx scripts/gen-api-docs.ts",
+    "dnb": "tsx apps/cli/src/cli.ts",
+    "loadtest": "node --import tsx tools/loadtest/run.ts",
+    "keys": "tsx apps/api/src/db/keys-cli.ts",
+    "agent": "tsx apps/agent/src/cli.ts",
+    "audit": "tsx apps/api/src/db/audit-cli.ts",
+    "dr-drill": "node --import tsx tools/dr/drill.ts"
+  },
+  "devDependencies": {
+    "@peculiar/x509": "^1.14.3",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^22.9.0",
+    "@types/ws": "^8.18.2",
+    "@vitest/coverage-v8": "^5.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2",
+    "xml-crypto": "^6.4.0"
+  }
+}

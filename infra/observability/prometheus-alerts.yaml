@@ -1,0 +1,132 @@
+# Prometheus alerting rules for the Do Not Believe Access Platform (PrometheusRule-compatible `groups:` body).
+groups:
+  - name: do-not-believe-platform
+    rules:
+      - alert: DNBApiDown
+        # Scrape the API as job "dnb-api" (or change the job name here).
+        expr: up{job="dnb-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A DNB API replica is not answering scrapes: if all are down, nobody can reach any app"
+          runbook: "docs/outage.md#outage-runbook"
+      - alert: DNBDatabaseDown
+        expr: max by (instance) (dnb_database_up) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The API cannot reach PostgreSQL: sign-ins and app access fail within seconds, tunnels close within ~90 s"
+          runbook: "docs/outage.md#outage-runbook"
+      - alert: DNBConnectorGroupDown
+        expr: max(dnb_connector_groups_down) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} connector group(s) with published apps have no working connector: their apps are unreachable"
+          runbook: "docs/outage.md#connector-offline"
+      - alert: DNBConnectorOffline
+        expr: dnb_connectors{status="offline"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} connector(s) offline"
+          runbook: "docs/outage.md#connector-offline"
+      - alert: DNBAccessDenySpike
+        expr: sum(rate(dnb_access_denies_total[10m])) / clamp_min(sum(rate(dnb_access_requests_total[10m])), 1e-9) > 0.5 and sum(rate(dnb_access_requests_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than half of access requests are being denied (policy change or posture outage?)"
+          runbook: "docs/outage.md#deny-spike"
+      - alert: DNBFailedLoginBurst
+        expr: sum(rate(dnb_auth_failed_logins_total[5m])) * 300 > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Possible credential stuffing: more than 50 failed logins in 5 minutes"
+      - alert: DNBPolicyEvaluationSlow
+        expr: histogram_quantile(0.99, sum(rate(dnb_policy_evaluation_duration_seconds_bucket[5m])) by (le)) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 policy evaluation above 10ms"
+      - alert: DNBApiErrors
+        # Published apps (route /__dnb_app/…) are left out: an app answering 500 is not a platform error.
+        expr: sum(rate(dnb_http_errors_total{route!~"/__dnb_app/.*"}[5m])) / clamp_min(sum(rate(dnb_http_request_duration_seconds_count{route!~"/__dnb_app/.*"}[5m])), 1e-9) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate above 2%"
+      - alert: DNBApiLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(dnb_http_request_duration_seconds_bucket{route!~"/connector/v1/(poll|stream)|/api/tunnel/connect|/__dnb_app/.*"}[5m])) by (le)) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency above 500ms"
+      - alert: DNBPostureFailuresRising
+        expr: sum(increase(dnb_device_posture_failures_total[1h])) > 100
+        labels:
+          severity: info
+        annotations:
+          summary: "Many device posture failures in the last hour (EDR or MDM outage?)"
+      - alert: DNBAuditStreamFailing
+        expr: max(dnb_audit_sinks_failing) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit events are not reaching the SIEM (tamper-evidence gap)"
+          runbook: "docs/outage.md#audit-stream-failing"
+      - alert: DNBKnownVulnerability
+        expr: max(dnb_known_vulnerabilities) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The running DNB version has a known vulnerability"
+          runbook: "docs/operations.md#updates"
+      - alert: DNBBackupMissing
+        # Only exported when backup monitoring is on (DNB_BACKUP_MAX_AGE_HOURS); 0 = never succeeded.
+        expr: time() - max(dnb_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful database backup in the last 26 hours"
+          runbook: "docs/operations.md#backup-and-restore"
+      - alert: DNBBackupFailed
+        expr: max(dnb_backup_last_run_ok) == 0 and max(dnb_backup_last_success_timestamp_seconds) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The latest database backup failed (an older backup exists)"
+          runbook: "docs/operations.md#backup-and-restore"
+      - alert: DNBBreakGlassUsed
+        expr: sum(increase(dnb_break_glass_sign_ins_total{result="success"}[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "An emergency (break-glass) admin account signed in: confirm it is a real emergency, then reseal it"
+          runbook: "docs/outage.md#break-glass-access"
+      - alert: DNBBreakGlassAttempts
+        expr: sum(increase(dnb_break_glass_sign_ins_total{result="failure"}[15m])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated failed emergency sign-ins: someone may be guessing, or holds an old envelope"
+          runbook: "docs/outage.md#break-glass-access"
+      - alert: DNBEmergencyModeOn
+        expr: max(dnb_emergency_mode_apps) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} app(s) in emergency mode: device checks are relaxed and break-glass sessions may connect; end it once EDR/MDM/IdP are back"
+          runbook: "docs/outage.md#emergency-mode"

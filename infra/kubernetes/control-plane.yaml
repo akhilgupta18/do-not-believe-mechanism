@@ -1,0 +1,145 @@
+# Plain manifests for the control plane (the Helm chart in infra/helm/dnb-platform renders the same objects).
+# Secrets are referenced, never inlined: create `dnb-control-plane` from your secret manager (External Secrets / Vault / SOPS).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: do-not-believe
+  labels: { pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dnb-api, namespace: do-not-believe }
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dnb-api, namespace: do-not-believe, labels: { app: dnb-api } }
+spec:
+  # Multi-replica: replicas forward connector work to each other (docs/architecture.md, "Several replicas").
+  replicas: 2
+  strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  selector: { matchLabels: { app: dnb-api } }
+  template:
+    metadata:
+      labels: { app: dnb-api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: /metrics }
+    spec:
+      serviceAccountName: dnb-api
+      enableServiceLinks: false      # no DNB_API_SERVICE_HOST and the like among the settings
+      # Prefer replicas on different nodes and zones (soft: a small cluster still schedules them).
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: dnb-api } } }
+        - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: dnb-api } } }
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: ghcr.io/akhilgupta18/dnb-api:0.1.0
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PUBLIC_URL, value: "https://access.example.com" }
+            - { name: WEB_ORIGIN, value: "https://access.example.com" }
+            - { name: DNB_APPS_DOMAIN, value: "apps.example.com" }     # wildcard DNS + TLS: *.apps.example.com
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: DNB_INTERNAL_URL, value: "http://$(POD_IP):8080" } # how other replicas reach this one
+            - { name: TRUST_PROXY, value: "true" }
+            # - { name: DNB_GEO_HEADER, value: "cf-ipcountry" }       # only if your edge sets AND overwrites it
+            - { name: LOG_LEVEL, value: info }
+          envFrom: [{ secretRef: { name: dnb-control-plane } }]   # DATABASE_URL, DNB_ENCRYPTION_KEY, DNB_BOOTSTRAP_ADMIN_EMAIL
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5, failureThreshold: 120 }   # it listens once the database is up to date
+          resources: { requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 128Mi }, limits: { memory: 512Mi, ephemeral-storage: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }, { name: data, mountPath: /app/.data }]
+      volumes: [{ name: tmp, emptyDir: {} }, { name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  selector: { app: dnb-api }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+# How people reach DNB. Needs Envoy Gateway and a GatewayClass named `envoy` (docs/install-kubernetes.md).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - { name: http, protocol: HTTP, port: 80, allowedRoutes: { namespaces: { from: Same } } }
+    # One listener for the console and the apps' names: two with the same certificate would make Envoy Gateway turn HTTP/2 off.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls: { mode: Terminate, certificateRefs: [{ name: dnb-tls }] }
+      allowedRoutes: { namespaces: { from: Same } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  parentRefs: [{ name: dnb-api, sectionName: https }]
+  hostnames: [access.example.com, "*.apps.example.com"]
+  rules:
+    - backendRefs: [{ name: dnb-api, port: 80 }]
+      timeouts: { request: 0s }          # long downloads, event streams and connectors' WebSockets: DNB has its own limits
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: dnb-api-https, namespace: do-not-believe }
+spec:
+  parentRefs: [{ name: dnb-api, sectionName: http }]
+  hostnames: [access.example.com, "*.apps.example.com"]
+  rules:
+    - filters: [{ type: RequestRedirect, requestRedirect: { scheme: https, statusCode: 301 } }]
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: dnb-api }]
+  # Envoy refuses the 1,025th request at a time by default. Every open WebSocket, tunnel and connector counts as one here;
+  # DNB has limits of its own, per person, agent and organization.
+  circuitBreaker: { maxConnections: 100000, maxParallelRequests: 100000, maxPendingRequests: 100000 }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: dnb-api }]
+  # Apps get the path exactly as the browser sent it; DNB decides on the same one.
+  path: { escapedSlashesAction: KeepUnchanged, disableMergeSlashes: true }
+  headers:
+    # Servers may read X_DNB_Groups as X-DNB-Groups. Dropped, not refused: they are allowed, only unusual.
+    withUnderscoresAction: DropHeader
+  # A quiet WebSocket (a connector's, a terminal's) stays open; DNB pings its own.
+  timeout: { http: { streamIdleTimeout: 3600s } }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec:
+  podSelector: { matchLabels: { app: dnb-api } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only the gateway's proxy pods and the Prometheus pods: the API trusts the client-certificate header from the
+    # gateway alone, so other pods of its namespace must not reach the API.
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: envoy-gateway-system } }, podSelector: { matchLabels: { gateway.envoyproxy.io/owning-gateway-name: dnb-api, gateway.envoyproxy.io/owning-gateway-namespace: do-not-believe } } }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }, podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } } }]
+      ports: [{ port: 8080 }]
+    - from: [{ podSelector: { matchLabels: { app: dnb-api } } }]   # replica-to-replica forwarding
+      ports: [{ port: 8080 }]
+  egress:
+    - to: [{ namespaceSelector: {} }]                 # DNS inside the cluster
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - ports: [{ port: 5432 }]                          # PostgreSQL: in the cluster or managed (RDS, Cloud SQL…)
+    - ports: [{ port: 25 }, { port: 465 }, { port: 587 }, { port: 2525 }]   # your mail server (Settings → Email)
+    - to: [{ podSelector: { matchLabels: { app: dnb-api } } }]     # replica-to-replica forwarding
+      ports: [{ port: 8080 }]
+    - ports: [{ port: 443 }]                           # OIDC discovery/JWKS/token endpoints
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: dnb-api, namespace: do-not-believe }
+spec: { minAvailable: 1, selector: { matchLabels: { app: dnb-api } } }

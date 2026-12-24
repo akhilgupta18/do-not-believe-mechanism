@@ -1,0 +1,36 @@
+# A connector on a Docker host INSIDE a private network (the network your internal apps live in).
+# It only makes outbound HTTPS connections to the control plane; nothing listens on this host.
+#
+#   1. Console → Connectors → (group) → "Deploy connector": generate a token for 2 registrations.
+#   2. DNB_CONTROL_PLANE_URL=https://access.example.com DNB_ENROLLMENT_TOKEN=dnbenroll_… docker compose up -d
+#      (or put both in a .env file next to this one)
+#
+# Two replicas = two connectors (each registers once and keeps its own credential in its volume).
+# After the first start the token is no longer needed; keep the volumes (they hold the credentials).
+name: dnb-connector
+
+x-connector: &connector
+  image: "ghcr.io/akhilgupta18/dnb-connector:${DNB_VERSION:-0.1.0}"
+  restart: unless-stopped        # a revoked connector exits with status 3 (Docker restarts it with back-off): check `docker compose logs`
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: { driver: json-file, options: { max-size: 50m, max-file: "5" } }   # Docker keeps logs without a limit by default
+
+services:
+  connector-1:
+    <<: *connector
+    environment:
+      DNB_CONTROL_PLANE_URL: "${DNB_CONTROL_PLANE_URL:?set DNB_CONTROL_PLANE_URL, e.g. https://access.example.com}"
+      DNB_ENROLLMENT_TOKEN: "${DNB_ENROLLMENT_TOKEN:-}"
+      DNB_CONNECTOR_NAME: ${HOSTNAME_PREFIX:-connector}-1
+    volumes: [state1:/var/lib/dnb-connector]
+  connector-2:
+    <<: *connector
+    environment:
+      DNB_CONTROL_PLANE_URL: "${DNB_CONTROL_PLANE_URL:?set DNB_CONTROL_PLANE_URL, e.g. https://access.example.com}"
+      DNB_ENROLLMENT_TOKEN: "${DNB_ENROLLMENT_TOKEN:-}"
+      DNB_CONNECTOR_NAME: ${HOSTNAME_PREFIX:-connector}-2
+    volumes: [state2:/var/lib/dnb-connector]
+
+volumes: { state1: {}, state2: {} }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd daemon (macOS). Install to /Library/LaunchDaemons/, enroll once with sudo dnb-agent enroll
+     (docs/guides/devices.md: open the link it prints, type the code the portal shows),
+     then: sudo launchctl bootstrap system /Library/LaunchDaemons/com.donotbelieve.agent.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.donotbelieve.agent</string>
+  <key>ProgramArguments</key><array><string>/Library/PrivilegedHelperTools/dnb-agent</string><string>run</string><string>--interval</string><string>300</string></array>
+  <key>EnvironmentVariables</key><dict><key>DNB_AGENT_STATE_DIR</key><string>/Library/Application Support/dnb-agent</string></dict>
+  <key>RunAtLoad</key><true/>
+  <!-- Restart after a crash, but not after exit 0 (the device was revoked: it must be enrolled again). -->
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardErrorPath</key><string>/var/log/dnb-agent.log</string>
+  <key>StandardOutPath</key><string>/var/log/dnb-agent.log</string>
+</dict>
+</plist>

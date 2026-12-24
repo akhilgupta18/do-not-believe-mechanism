@@ -1,0 +1,70 @@
+name: Device agent on Windows and macOS
+# The device agent on real Windows and macOS machines, against the real API (on an in-memory database):
+# its unit tests, what it reports, the device certificate in the person's store, and installing it as a service.
+# By hand only (Actions → this workflow → Run workflow). Run it after changing apps/agent or these tests, and
+# before a release.
+on:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "agent-os-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  windows-install:
+    name: "Windows: as a SYSTEM service (install, reinstall, crash, the store of a person without administrator rights, lost)"
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Build dnb-agent.exe (Node single executable)
+        shell: bash
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+          "$RUNNER_TEMP/sea/dnb-agent.exe" facts
+      - name: Install and check
+        shell: powershell   # Windows PowerShell 5.1, what administrators have by default
+        run: .\tests\windows\install.ps1 -AgentExe "$env:RUNNER_TEMP\sea\dnb-agent.exe"
+
+  windows-user:
+    name: "Windows: unit tests and everything a person does (store, claim, renewal, lost, enroll again)"
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Agent and certificate tests on Windows
+        run: npx vitest run apps/agent tests/security/review19-devices.test.ts
+      - name: Build dnb-agent.exe (Node single executable)
+        shell: bash
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+      - name: As the person (store, claim, renewal, lost, enroll again)
+        shell: bash
+        run: node tests/agent-os/flows.mjs "$RUNNER_TEMP/sea/dnb-agent.exe" windows
+
+  macos:
+    name: "macOS: unit tests, everything a person does, and the launchd daemon"
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Agent and certificate tests on macOS
+        run: npx vitest run apps/agent tests/security/review19-devices.test.ts
+      - name: Build dnb-agent (Node single executable)
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+          "$RUNNER_TEMP/sea/dnb-agent" facts
+      - name: As the person (login keychain, claim, renewal, lost, enroll again)
+        run: node tests/agent-os/flows.mjs "$RUNNER_TEMP/sea/dnb-agent" macos
+      - name: As a launchd daemon (install, crash, the person's keychain, reinstall, lost)
+        run: tests/macos/install.sh "$RUNNER_TEMP/sea/dnb-agent"

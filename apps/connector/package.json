@@ -1,0 +1,19 @@
+{
+  "name": "@dnb/connector",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dnb-connector": "src/cli.ts"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.ts --demo",
+    "start": "node src/cli.ts"
+  },
+  "dependencies": {
+    "@dnb/shared": "0.1.0",
+    "@peculiar/x509": "^1.14.3",
+    "ws": "^8.23.0"
+  }
+}

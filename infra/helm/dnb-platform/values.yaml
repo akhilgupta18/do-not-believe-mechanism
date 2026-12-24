@@ -1,0 +1,60 @@
+# Published by .github/workflows/release.yml on every vX.Y.Z tag. Empty tag = the chart's appVersion.
+image: { repository: ghcr.io/akhilgupta18/dnb-api, tag: "", pullPolicy: IfNotPresent }
+replicas: 2                    # replicas forward connector work to each other via DNB_INTERNAL_URL
+publicUrl: https://access.example.com
+appsDomain: apps.example.com   # needs wildcard DNS + certificate for *.apps.example.com
+geoHeader: ""                  # e.g. cf-ipcountry — only if your edge sets AND overwrites it
+trustProxy: true               # = exactly 1 hop (the gateway); use a number or a CIDR for longer proxy chains
+logLevel: info
+# Name of an existing Secret with DATABASE_URL, DNB_ENCRYPTION_KEY, (first install) DNB_BOOTSTRAP_ADMIN_EMAIL
+# and optionally DNB_METRICS_TOKEN (Prometheus bearer token; without it /metrics answers private source IPs only).
+existingSecret: dnb-control-plane
+resources: { requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 128Mi }, limits: { memory: 512Mi, ephemeral-storage: 1Gi } }
+# Name of a ConfigMap with ca.crt: certificate authorities to trust besides the public ones (a managed database's, your own).
+#   kubectl create configmap extra-ca --from-file=ca.crt=<file>
+extraCaCerts: ""
+# How people reach DNB: a Gateway (Gateway API) for Envoy Gateway, with its own proxy pods. className: your GatewayClass.
+# enabled: false if you route the traffic yourself (docs/install-kubernetes.md says what your proxy must do).
+gateway:
+  enabled: true
+  className: envoy
+  host: ""                     # empty = the name in publicUrl
+  tlsSecret: dnb-tls
+# Device / browser mutual TLS at the gateway (posture "require device certificate" and
+# "require browsers to present the device certificate"). caSecret: a Secret with ca.crt = bundle of
+# tenant device CAs (GET /platform/v1/device-cas.pem).
+# requireConnectorCertificates: only when EVERY connector reaches the API through this gateway (not an in-cluster URL).
+# withoutNetworkPolicy: only if your own policy already lets nothing but your proxy reach the API pods.
+deviceMtls: { enabled: false, caSecret: dnb-device-cas, requireConnectorCertificates: false, withoutNetworkPolicy: false }
+# Restrict who can reach the API pods, and what they can reach (recommended).
+# Only these pods of those namespaces may reach the API. Not the whole namespaces: with deviceMtls the API trusts the
+# client-certificate header, and only the gateway may set it. ingressPodLabels: empty = the proxy pods of this chart's Gateway.
+# Outbound, the API may reach DNS, PostgreSQL (5432), mail (25, 465, 587, 2525), its other replicas and port 443.
+# extraEgress: more rules, e.g. Vault on 8200 or a Splunk HEC on 8088:  [{ ports: [{ port: 8200 }] }]
+networkPolicy:
+  enabled: true
+  ingressNamespace: envoy-gateway-system
+  ingressPodLabels: {}
+  monitoringNamespace: monitoring
+  monitoringPodLabels: { app.kubernetes.io/name: prometheus }
+  extraEgress: []
+# Mail relays on internal addresses that Settings -> Email may use: "host" or "host:port". Public mail servers need nothing here.
+smtpAllowedHosts: []
+# https address of the signed release file (dnb-releases.json): DNB checks twice a day and warns about vulnerable
+# versions. Empty = nothing is contacted; import the file in Settings -> Version and updates.
+updateUrl: ""
+
+# Encrypted daily backups to an S3-compatible bucket (CronJob). With managed PostgreSQL, also turn on its
+# point-in-time recovery: that is the primary recovery path; these are portable, provider-independent copies.
+backup:
+  enabled: false
+  image: { repository: ghcr.io/akhilgupta18/dnb-backup, tag: "" }
+  schedule: "30 2 * * *"         # UTC
+  keepDaily: 7
+  keepWeekly: 4
+  maxAgeHours: 26                # console warning + metric when the last good backup is older
+  existingSecret: dnb-backup     # see templates/backup-cronjob.yaml for the keys
+  timeoutSeconds: 3600
+  sslRootCert: ""                # with extraCaCerts: "" checks the database with that file, "system" with the public authorities
+  workSize: 4Gi                  # scratch space for one dump (size it to ~2x the compressed database)
+  resources: { requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }, limits: { memory: 512Mi } }   # the storage limit is workSize

@@ -1,0 +1,156 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  test:
+    name: Lint, unit, API, security and web tests (backend on real PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }   # the new-code coverage check compares with where the push or pull request starts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      # Coverage is measured on real PostgreSQL, as `make verify` does: the driver code for it (the app's own login role,
+      # the tagged scope) only runs there. The in-memory database gets its own job below.
+      # Started here rather than as a service container: those get three quick pull attempts, too few for a registry hiccup.
+      - name: PostgreSQL
+        run: |
+          scripts/docker-pull.sh postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+          # No password: only this job can reach it.
+          docker run -d --name pg -p 127.0.0.1:5432:5432 -e POSTGRES_USER=dnb -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=postgres postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+          for _ in $(seq 60); do docker exec pg pg_isready -h 127.0.0.1 -U dnb >/dev/null 2>&1 && exit 0; sleep 1; done; docker logs pg; exit 1
+      - run: npm ci --ignore-scripts   # no dependency lifecycle scripts: only esbuild has one, and its binary ships as an optional dependency
+      - run: npx tsc -p tsconfig.check.json --noEmit
+      - run: npx vitest run --coverage
+        env: { DNB_TEST_PG_URL: "postgres://dnb@127.0.0.1:5432/postgres" }
+      - run: npm test -w @dnb/web -- --coverage
+      - run: npm run build -w @dnb/web
+      - name: Keep the coverage reports for SonarQube Cloud
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: coverage, path: "coverage/lcov.info\napps/web/coverage/lcov.info", retention-days: 7 }
+      - name: New and changed lines are covered by tests (80 %)
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/new-code-coverage.mjs --base "$BASE"
+      - name: API reference is up to date
+        run: npx tsx scripts/gen-api-docs.ts && git diff --exit-code docs/api.md
+
+  memory:
+    name: Backend suite in memory (PGlite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - run: npx vitest run
+
+  agent-linux:
+    name: Device agent on Linux (the packaged program, as the person)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      # The browsers' certificate store (NSS, as Chrome and Firefox use it on Linux), so the store checks run too.
+      - name: NSS tools and the person's certificate store
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libnss3-tools
+          mkdir -p ~/.pki/nssdb && certutil -N -d sql:"$HOME/.pki/nssdb" --empty-password
+      - name: Build dnb-agent and dnb as the release does
+        run: node scripts/build-clients.mjs && dist/clients/dnb-agent facts >/dev/null && dist/clients/dnb --help >/dev/null
+      - name: Enroll, store, claim, renewal, lost, enroll again
+        run: node tests/agent-os/flows.mjs "$PWD/dist/clients/dnb-agent" linux
+
+  e2e:
+    name: Browser end-to-end (headless Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium   # CI runners have root; locally use `make e2e`
+      - run: npx playwright test
+      - name: Single sign-on against a real identity provider (Keycloak, OpenID Connect and SAML)
+        run: npm run build -w @dnb/web && node --import tsx tools/keycloak/check.ts
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: playwright-results, path: test-results/, retention-days: 7 }
+
+  supply-chain:
+    name: Dependency audit and image scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: npm audit (production dependencies, high and above)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Base and tool images (waiting out registry hiccups)
+        run: scripts/docker-pull.sh node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585 golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
+      - name: Build images
+        run: |
+          docker build -f infra/docker/api.Dockerfile -t dnb-api:ci .
+          docker build -f infra/docker/connector.Dockerfile -t dnb-connector:ci .
+          docker build -f infra/docker/backup.Dockerfile -t dnb-backup:ci .
+          docker build -f infra/docker/gateway.Dockerfile -t dnb-gateway:ci .        # runs its tests
+      - name: Scan images (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "dnb-api:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "dnb-connector:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "dnb-backup:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1" }
+      # It faces the internet: nothing known at all, whatever the severity, also without a fix.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0, pinned by commit (tags were re-pointed in the 2026 incident)
+        with: { image-ref: "dnb-gateway:ci", exit-code: "1" }
+      - name: Backup and restore drill (back up, destroy the database, restore from S3, sign in)
+        run: DNB_API_IMAGE=dnb-api:ci DNB_BACKUP_IMAGE=dnb-backup:ci scripts/backup-drill.sh
+      - name: Diagnostics drill (support bundle of a healthy and a broken installation, nothing secret in it)
+        run: DNB_API_IMAGE=dnb-api:ci DNB_BACKUP_IMAGE=dnb-backup:ci scripts/diagnostics-drill.sh
+      - name: Packaged stack (HTTPS with certificates over ACME, two connectors in a private network, an app through them, hardened containers)
+        run: DNB_API_IMAGE=dnb-api:ci DNB_CONNECTOR_IMAGE=dnb-connector:ci DNB_BACKUP_IMAGE=dnb-backup:ci DNB_GATEWAY_IMAGE=dnb-gateway:ci scripts/stack-drill.sh
+      - name: Installation files are valid (YAML, Compose, the gateway's settings, alert rules, Helm charts)
+        run: DNB_GATEWAY_IMAGE=dnb-gateway:ci scripts/check-configs.sh
+
+  sonar:
+    name: SonarQube Cloud (bugs, security, duplication, coverage)
+    needs: test   # analyses with the coverage reports of the test job
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A red quality gate fails the pipeline. Pull requests from forks and from Dependabot can't sign in to SonarQube Cloud,
+    # so they are analysed once they are on main.
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    permissions: { contents: read, id-token: write }   # signs in with GitHub's own identity: no stored secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }   # the full history tells new code from old
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts   # the packages' types: without them the analysis guesses, and differs from `make sonar`
+      - name: Coverage reports of the test job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: coverage }
+      - name: Version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          args: >
+            -Dsonar.projectVersion=${{ steps.version.outputs.version }}
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=600

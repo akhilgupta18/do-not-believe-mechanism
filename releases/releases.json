@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "minimumSupported": "0.1.0",
+  "releases": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-25",
+      "notes": [
+        "This is a beta. It passed its automated tests, but few people have used it with real sign-in providers and mail servers. Try it with a few people and unimportant apps first, keep another way in, and tell us what goes wrong.",
+        "First release. Access to private websites, SSH, databases and other services through a portal, without a VPN and without open ports.",
+        "Sign-in with OpenID Connect, SAML, passkeys or an authenticator app, and automatic accounts (SCIM).",
+        "Policies in plain English with simulation and impact preview, device checks for Windows, macOS and Linux.",
+        "Narrow access for AI agents, with limits that protect people, automatic suspension and a kill switch.",
+        "A tamper-evident audit log with streaming to your log system; alerts by email, Slack and Teams.",
+        "Emergency accounts, emergency mode, encrypted backups, an update check and a diagnostics command.",
+        "Installation on one server with Docker or on Kubernetes with Helm."
+      ]
+    }
+  ],
+  "advisories": []
+}

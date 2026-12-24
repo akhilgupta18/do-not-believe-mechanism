@@ -1,0 +1,7 @@
+# Files that run or are read on Linux and macOS keep LF line endings, also in a Windows checkout
+# (a CRLF systemd unit or shell script breaks; git on Windows converts by default).
+*.sh       text eol=lf
+*.service  text eol=lf
+*.plist    text eol=lf
+*.go  text eol=lf
+*.env.example text eol=lf
