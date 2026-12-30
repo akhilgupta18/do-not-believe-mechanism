@@ -1,0 +1,7 @@
+# Checks of Trivy that don't apply here, with the reason (make security-scan).
+# "Only trusted registries": which ones are trusted is the customer's decision (their admission policy); ours are pinned and signed.
+KSV-0125
+AVD-KSV-0125
+# IAM sign-in to the database: DNB signs in as its own user with a password that changes (AWS keeps it, or DNB_DB_PASSWORD).
+AWS-0176
+AVD-AWS-0176

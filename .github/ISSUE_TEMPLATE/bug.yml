@@ -1,0 +1,21 @@
+name: Something doesn't work
+description: A bug, or behaviour that contradicts the documentation
+labels: [bug]
+body:
+  - type: markdown
+    attributes: { value: "A security vulnerability? Please don't report it here: see SECURITY.md (Security → Report a vulnerability)." }
+  - type: input
+    id: version
+    attributes: { label: Version, description: "Settings → Version and updates, or the image tag", placeholder: "0.1.0" }
+    validations: { required: true }
+  - type: dropdown
+    id: install
+    attributes: { label: How it runs, options: ["One server (Docker Compose)", "Kubernetes (Helm)", "The demo (make dev)", "Other"] }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: "What you did, what you expected, and what happened instead. Error messages and the request id help." }
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes: { label: Logs or diagnostics, description: "Optional. ./diagnostics.sh writes a bundle without secrets. Remove anything private.", render: text }

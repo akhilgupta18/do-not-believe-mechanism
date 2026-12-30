@@ -1,0 +1,1264 @@
+Rules of real computers (2026-12-31), as nft and iptables show them: only the chains that incoming traffic can reach.
+##### ubuntu-24-04 public nft
+table inet firewalld {
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_POLICIES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES {
+  jump filter_IN_policy_allow-host-ipv6
+  jump filter_IN_public
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public {
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  meta l4proto { icmp, ipv6-icmp } accept
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+}
+##### ubuntu-24-04 public ipt
+-P INPUT ACCEPT
+##### ubuntu-24-04 public legacy
+-P INPUT ACCEPT
+##### ubuntu-24-04 ufw nft
+table ip security {
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+ }
+}
+table ip mangle {
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+ }
+}
+table ip filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  counter packets 7 bytes 420 jump ufw-before-logging-input
+  counter packets 7 bytes 420 jump ufw-before-input
+  counter packets 7 bytes 420 jump ufw-after-input
+  counter packets 7 bytes 420 jump ufw-after-logging-input
+  counter packets 7 bytes 420 jump ufw-reject-input
+  counter packets 7 bytes 420 jump ufw-track-input
+ }
+ chain ufw-before-logging-input {
+ }
+ chain ufw-before-input {
+  iifname "lo" counter packets 7 bytes 420 accept
+  ct state related,established counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 jump ufw-logging-deny
+  ct state invalid counter packets 7 bytes 420 drop
+  ip protocol icmp icmp type destination-unreachable counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type time-exceeded counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type parameter-problem counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type echo-request counter packets 7 bytes 420 accept
+  udp sport 67 udp dport 68 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw-not-local
+  ip daddr 224.0.0.251 udp dport 5353 counter packets 7 bytes 420 accept
+  ip daddr 239.255.255.250 udp dport 1900 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw-user-input
+ }
+ chain ufw-after-input {
+  udp dport 137 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 138 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  tcp dport 139 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  tcp dport 445 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 67 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 68 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  fib daddr type broadcast counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+ }
+ chain ufw-after-logging-input {
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw-reject-input {
+ }
+ chain ufw-track-input {
+ }
+ chain ufw-logging-deny {
+  ct state invalid limit rate 3/minute burst 10 packets counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw-skip-to-policy-input {
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw-not-local {
+  fib daddr type local counter packets 7 bytes 420 return
+  fib daddr type multicast counter packets 7 bytes 420 return
+  fib daddr type broadcast counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 jump ufw-logging-deny
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw-user-input {
+ }
+}
+table ip6 security {
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+ }
+}
+table ip6 mangle {
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+ }
+}
+table ip6 filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  counter packets 7 bytes 420 jump ufw6-before-logging-input
+  counter packets 7 bytes 420 jump ufw6-before-input
+  counter packets 7 bytes 420 jump ufw6-after-input
+  counter packets 7 bytes 420 jump ufw6-after-logging-input
+  counter packets 7 bytes 420 jump ufw6-reject-input
+  counter packets 7 bytes 420 jump ufw6-track-input
+ }
+ chain ufw6-before-logging-input {
+ }
+ chain ufw6-before-input {
+  iifname "lo" counter packets 7 bytes 420 accept
+  rt type 0 counter packets 7 bytes 420 drop
+  ct state related,established counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type echo-reply counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 jump ufw6-logging-deny
+  ct state invalid counter packets 7 bytes 420 drop
+  meta l4proto ipv6-icmp icmpv6 type destination-unreachable counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type packet-too-big counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type time-exceeded counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type parameter-problem counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type echo-request counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-router-solicit ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-router-advert ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-advert ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-query counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-report counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-done counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp sport 547 udp dport 546 counter packets 7 bytes 420 accept
+  ip6 daddr ff02::fb udp dport 5353 counter packets 7 bytes 420 accept
+  ip6 daddr ff02::f udp dport 1900 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw6-user-input
+ }
+ chain ufw6-after-input {
+  udp dport 137 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 138 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  tcp dport 139 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  tcp dport 445 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 546 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 547 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+ }
+ chain ufw6-after-logging-input {
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw6-reject-input {
+ }
+ chain ufw6-track-input {
+ }
+ chain ufw6-logging-deny {
+  ct state invalid limit rate 3/minute burst 10 packets counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw6-skip-to-policy-input {
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw6-user-input {
+ }
+}
+table bridge filter {
+ chain INPUT {
+  type filter hook input priority filter; policy accept;
+ }
+}
+##### ubuntu-24-04 ufw ipt
+-P INPUT DROP
+-N ufw-after-input
+-N ufw-after-logging-input
+-N ufw-before-input
+-N ufw-before-logging-input
+-N ufw-logging-deny
+-N ufw-not-local
+-N ufw-reject-input
+-N ufw-skip-to-policy-input
+-N ufw-track-input
+-N ufw-user-input
+-A INPUT -j ufw-before-logging-input
+-A INPUT -j ufw-before-input
+-A INPUT -j ufw-after-input
+-A INPUT -j ufw-after-logging-input
+-A INPUT -j ufw-reject-input
+-A INPUT -j ufw-track-input
+-A ufw-after-input -p udp -m udp --dport 137 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 138 -j ufw-skip-to-policy-input
+-A ufw-after-input -p tcp -m tcp --dport 139 -j ufw-skip-to-policy-input
+-A ufw-after-input -p tcp -m tcp --dport 445 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 67 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 68 -j ufw-skip-to-policy-input
+-A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
+-A ufw-after-logging-input -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-before-input -i lo -j ACCEPT
+-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A ufw-before-input -m conntrack --ctstate INVALID -j ufw-logging-deny
+-A ufw-before-input -m conntrack --ctstate INVALID -j DROP
+-A ufw-before-input -p icmp -m icmp --icmp-type 3 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 11 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 12 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 8 -j ACCEPT
+-A ufw-before-input -p udp -m udp --sport 67 --dport 68 -j ACCEPT
+-A ufw-before-input -j ufw-not-local
+-A ufw-before-input -d 224.0.0.251/32 -p udp -m udp --dport 5353 -j ACCEPT
+-A ufw-before-input -d 239.255.255.250/32 -p udp -m udp --dport 1900 -j ACCEPT
+-A ufw-before-input -j ufw-user-input
+-A ufw-logging-deny -m conntrack --ctstate INVALID -m limit --limit 3/min --limit-burst 10 -j RETURN
+-A ufw-logging-deny -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-not-local -m addrtype --dst-type LOCAL -j RETURN
+-A ufw-not-local -m addrtype --dst-type MULTICAST -j RETURN
+-A ufw-not-local -m addrtype --dst-type BROADCAST -j RETURN
+-A ufw-not-local -m limit --limit 3/min --limit-burst 10 -j ufw-logging-deny
+-A ufw-not-local -j DROP
+-A ufw-skip-to-policy-input -j DROP
+##### ubuntu-24-04 ufw legacy
+-P INPUT ACCEPT
+##### ubuntu-24-04 ufw-any nft
+table ip security {
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+ }
+}
+table ip mangle {
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+ }
+}
+table ip filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  counter packets 7 bytes 420 jump ufw-before-logging-input
+  counter packets 7 bytes 420 jump ufw-before-input
+  counter packets 7 bytes 420 jump ufw-after-input
+  counter packets 7 bytes 420 jump ufw-after-logging-input
+  counter packets 7 bytes 420 jump ufw-reject-input
+  counter packets 7 bytes 420 jump ufw-track-input
+ }
+ chain ufw-before-logging-input {
+ }
+ chain ufw-before-input {
+  iifname "lo" counter packets 7 bytes 420 accept
+  ct state related,established counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 jump ufw-logging-deny
+  ct state invalid counter packets 7 bytes 420 drop
+  ip protocol icmp icmp type destination-unreachable counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type time-exceeded counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type parameter-problem counter packets 7 bytes 420 accept
+  ip protocol icmp icmp type echo-request counter packets 7 bytes 420 accept
+  udp sport 67 udp dport 68 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw-not-local
+  ip daddr 224.0.0.251 udp dport 5353 counter packets 7 bytes 420 accept
+  ip daddr 239.255.255.250 udp dport 1900 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw-user-input
+ }
+ chain ufw-after-input {
+  udp dport 137 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 138 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  tcp dport 139 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  tcp dport 445 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 67 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  udp dport 68 counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+  fib daddr type broadcast counter packets 7 bytes 420 jump ufw-skip-to-policy-input
+ }
+ chain ufw-after-logging-input {
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw-reject-input {
+ }
+ chain ufw-track-input {
+ }
+ chain ufw-logging-deny {
+  ct state invalid limit rate 3/minute burst 10 packets counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw-skip-to-policy-input {
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw-not-local {
+  fib daddr type local counter packets 7 bytes 420 return
+  fib daddr type multicast counter packets 7 bytes 420 return
+  fib daddr type broadcast counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 jump ufw-logging-deny
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw-user-input {
+  counter packets 7 bytes 420 accept
+ }
+}
+table ip6 security {
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+ }
+}
+table ip6 mangle {
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+ }
+}
+table ip6 filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  counter packets 7 bytes 420 jump ufw6-before-logging-input
+  counter packets 7 bytes 420 jump ufw6-before-input
+  counter packets 7 bytes 420 jump ufw6-after-input
+  counter packets 7 bytes 420 jump ufw6-after-logging-input
+  counter packets 7 bytes 420 jump ufw6-reject-input
+  counter packets 7 bytes 420 jump ufw6-track-input
+ }
+ chain ufw6-before-logging-input {
+ }
+ chain ufw6-before-input {
+  iifname "lo" counter packets 7 bytes 420 accept
+  rt type 0 counter packets 7 bytes 420 drop
+  ct state related,established counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type echo-reply counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 jump ufw6-logging-deny
+  ct state invalid counter packets 7 bytes 420 drop
+  meta l4proto ipv6-icmp icmpv6 type destination-unreachable counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type packet-too-big counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type time-exceeded counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type parameter-problem counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type echo-request counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-router-solicit ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-router-advert ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-advert ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-query counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-report counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type mld-listener-done counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 255 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 meta l4proto ipv6-icmp xt match "icmp6" ip6 hoplimit 1 counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp xt match "icmp6" counter packets 7 bytes 420 accept
+  ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp sport 547 udp dport 546 counter packets 7 bytes 420 accept
+  ip6 daddr ff02::fb udp dport 5353 counter packets 7 bytes 420 accept
+  ip6 daddr ff02::f udp dport 1900 counter packets 7 bytes 420 accept
+  counter packets 7 bytes 420 jump ufw6-user-input
+ }
+ chain ufw6-after-input {
+  udp dport 137 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 138 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  tcp dport 139 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  tcp dport 445 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 546 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+  udp dport 547 counter packets 7 bytes 420 jump ufw6-skip-to-policy-input
+ }
+ chain ufw6-after-logging-input {
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw6-reject-input {
+ }
+ chain ufw6-track-input {
+ }
+ chain ufw6-logging-deny {
+  ct state invalid limit rate 3/minute burst 10 packets counter packets 7 bytes 420 return
+  limit rate 3/minute burst 10 packets counter packets 7 bytes 420 log prefix "[UFW BLOCK] "
+ }
+ chain ufw6-skip-to-policy-input {
+  counter packets 7 bytes 420 drop
+ }
+ chain ufw6-user-input {
+  counter packets 7 bytes 420 accept
+ }
+}
+table bridge filter {
+ chain INPUT {
+  type filter hook input priority filter; policy accept;
+ }
+}
+##### ubuntu-24-04 ufw-any ipt
+-P INPUT DROP
+-N ufw-after-input
+-N ufw-after-logging-input
+-N ufw-before-input
+-N ufw-before-logging-input
+-N ufw-logging-deny
+-N ufw-not-local
+-N ufw-reject-input
+-N ufw-skip-to-policy-input
+-N ufw-track-input
+-N ufw-user-input
+-A INPUT -j ufw-before-logging-input
+-A INPUT -j ufw-before-input
+-A INPUT -j ufw-after-input
+-A INPUT -j ufw-after-logging-input
+-A INPUT -j ufw-reject-input
+-A INPUT -j ufw-track-input
+-A ufw-after-input -p udp -m udp --dport 137 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 138 -j ufw-skip-to-policy-input
+-A ufw-after-input -p tcp -m tcp --dport 139 -j ufw-skip-to-policy-input
+-A ufw-after-input -p tcp -m tcp --dport 445 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 67 -j ufw-skip-to-policy-input
+-A ufw-after-input -p udp -m udp --dport 68 -j ufw-skip-to-policy-input
+-A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
+-A ufw-after-logging-input -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-before-input -i lo -j ACCEPT
+-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A ufw-before-input -m conntrack --ctstate INVALID -j ufw-logging-deny
+-A ufw-before-input -m conntrack --ctstate INVALID -j DROP
+-A ufw-before-input -p icmp -m icmp --icmp-type 3 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 11 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 12 -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 8 -j ACCEPT
+-A ufw-before-input -p udp -m udp --sport 67 --dport 68 -j ACCEPT
+-A ufw-before-input -j ufw-not-local
+-A ufw-before-input -d 224.0.0.251/32 -p udp -m udp --dport 5353 -j ACCEPT
+-A ufw-before-input -d 239.255.255.250/32 -p udp -m udp --dport 1900 -j ACCEPT
+-A ufw-before-input -j ufw-user-input
+-A ufw-logging-deny -m conntrack --ctstate INVALID -m limit --limit 3/min --limit-burst 10 -j RETURN
+-A ufw-logging-deny -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW BLOCK] "
+-A ufw-not-local -m addrtype --dst-type LOCAL -j RETURN
+-A ufw-not-local -m addrtype --dst-type MULTICAST -j RETURN
+-A ufw-not-local -m addrtype --dst-type BROADCAST -j RETURN
+-A ufw-not-local -m limit --limit 3/min --limit-burst 10 -j ufw-logging-deny
+-A ufw-not-local -j DROP
+-A ufw-skip-to-policy-input -j DROP
+-A ufw-user-input -j ACCEPT
+##### ubuntu-24-04 ufw-any legacy
+-P INPUT ACCEPT
+##### ubuntu-24-04 legacy-drop nft
+##### ubuntu-24-04 legacy-drop ipt
+-P INPUT ACCEPT
+##### ubuntu-24-04 legacy-drop legacy
+-P INPUT DROP
+##### ubuntu-24-04 iptables-backend nft
+table ip security {
+ chain INPUT_direct {
+ }
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+  counter packets 7 bytes 420 jump INPUT_direct
+ }
+}
+table ip mangle {
+ chain INPUT_direct {
+ }
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+  counter packets 7 bytes 420 jump INPUT_direct
+ }
+}
+table ip filter {
+ chain INPUT {
+  type filter hook input priority filter; policy accept;
+  ct status dnat counter packets 7 bytes 420 accept
+  iifname "lo" counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 drop
+  counter packets 7 bytes 420 jump INPUT_direct
+  counter packets 7 bytes 420 jump INPUT_POLICIES
+  counter packets 7 bytes 420 reject with icmp type host-prohibited
+ }
+ chain INPUT_direct {
+ }
+ chain INPUT_POLICIES {
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6
+  counter packets 7 bytes 420 jump IN_public
+  counter packets 7 bytes 420 reject
+ }
+ chain IN_public {
+  counter packets 7 bytes 420 jump IN_public_pre
+  counter packets 7 bytes 420 jump IN_public_log
+  counter packets 7 bytes 420 jump IN_public_deny
+  counter packets 7 bytes 420 jump IN_public_allow
+  counter packets 7 bytes 420 jump IN_public_post
+  ip protocol icmp counter packets 7 bytes 420 accept
+ }
+ chain IN_public_pre {
+ }
+ chain IN_public_log {
+ }
+ chain IN_public_deny {
+ }
+ chain IN_public_allow {
+  tcp dport 22 counter packets 7 bytes 420 accept
+ }
+ chain IN_public_post {
+ }
+ chain IN_allow-host-ipv6 {
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_pre
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_log
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_deny
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_allow
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_post
+ }
+ chain IN_allow-host-ipv6_pre {
+ }
+ chain IN_allow-host-ipv6_log {
+ }
+ chain IN_allow-host-ipv6_deny {
+ }
+ chain IN_allow-host-ipv6_allow {
+ }
+ chain IN_allow-host-ipv6_post {
+ }
+}
+table ip6 security {
+ chain INPUT_direct {
+ }
+ chain INPUT {
+  type filter hook input priority 150; policy accept;
+  counter packets 7 bytes 420 jump INPUT_direct
+ }
+}
+table ip6 mangle {
+ chain INPUT_direct {
+ }
+ chain INPUT {
+  type filter hook input priority mangle; policy accept;
+  counter packets 7 bytes 420 jump INPUT_direct
+ }
+}
+table ip6 filter {
+ chain INPUT {
+  type filter hook input priority filter; policy accept;
+  ct status dnat counter packets 7 bytes 420 accept
+  iifname "lo" counter packets 7 bytes 420 accept
+  ct state invalid counter packets 7 bytes 420 drop
+  counter packets 7 bytes 420 jump INPUT_direct
+  counter packets 7 bytes 420 jump INPUT_POLICIES
+  counter packets 7 bytes 420 reject with icmpv6 type admin-prohibited
+ }
+ chain INPUT_direct {
+ }
+ chain INPUT_POLICIES {
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6
+  counter packets 7 bytes 420 jump IN_public
+  counter packets 7 bytes 420 reject
+ }
+ chain IN_public {
+  counter packets 7 bytes 420 jump IN_public_pre
+  counter packets 7 bytes 420 jump IN_public_log
+  counter packets 7 bytes 420 jump IN_public_deny
+  counter packets 7 bytes 420 jump IN_public_allow
+  counter packets 7 bytes 420 jump IN_public_post
+  meta l4proto ipv6-icmp counter packets 7 bytes 420 accept
+ }
+ chain IN_public_pre {
+ }
+ chain IN_public_log {
+ }
+ chain IN_public_deny {
+ }
+ chain IN_public_allow {
+  tcp dport 22 counter packets 7 bytes 420 accept
+  ip6 daddr fe80::/64 udp dport 546 counter packets 7 bytes 420 accept
+ }
+ chain IN_public_post {
+ }
+ chain IN_allow-host-ipv6 {
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_pre
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_log
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_deny
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_allow
+  counter packets 7 bytes 420 jump IN_allow-host-ipv6_post
+ }
+ chain IN_allow-host-ipv6_pre {
+ }
+ chain IN_allow-host-ipv6_log {
+ }
+ chain IN_allow-host-ipv6_deny {
+ }
+ chain IN_allow-host-ipv6_allow {
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-advert counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-neighbor-solicit counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-router-advert counter packets 7 bytes 420 accept
+  meta l4proto ipv6-icmp icmpv6 type nd-redirect counter packets 7 bytes 420 accept
+ }
+ chain IN_allow-host-ipv6_post {
+ }
+}
+table bridge filter {
+ chain INPUT_direct {
+  counter packets 7 bytes 420 return
+  counter packets 7 bytes 420 accept
+ }
+ chain INPUT {
+  type filter hook input priority filter; policy accept;
+  counter packets 7 bytes 420 jump INPUT_direct
+ }
+}
+##### ubuntu-24-04 iptables-backend ipt
+-P INPUT ACCEPT
+-N INPUT_POLICIES
+-N INPUT_direct
+-N IN_allow-host-ipv6
+-N IN_allow-host-ipv6_allow
+-N IN_allow-host-ipv6_deny
+-N IN_allow-host-ipv6_log
+-N IN_allow-host-ipv6_post
+-N IN_allow-host-ipv6_pre
+-N IN_public
+-N IN_public_allow
+-N IN_public_deny
+-N IN_public_log
+-N IN_public_post
+-N IN_public_pre
+-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED,DNAT -j ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -j INPUT_direct
+-A INPUT -j INPUT_POLICIES
+-A INPUT -j REJECT --reject-with icmp-host-prohibited
+-A INPUT_POLICIES -j IN_allow-host-ipv6
+-A INPUT_POLICIES -j IN_public
+-A INPUT_POLICIES -j REJECT --reject-with icmp-port-unreachable
+-A IN_allow-host-ipv6 -j IN_allow-host-ipv6_pre
+-A IN_allow-host-ipv6 -j IN_allow-host-ipv6_log
+-A IN_allow-host-ipv6 -j IN_allow-host-ipv6_deny
+-A IN_allow-host-ipv6 -j IN_allow-host-ipv6_allow
+-A IN_allow-host-ipv6 -j IN_allow-host-ipv6_post
+-A IN_public -j IN_public_pre
+-A IN_public -j IN_public_log
+-A IN_public -j IN_public_deny
+-A IN_public -j IN_public_allow
+-A IN_public -j IN_public_post
+-A IN_public -p icmp -j ACCEPT
+-A IN_public_allow -p tcp -m tcp --dport 22 -j ACCEPT
+##### ubuntu-24-04 iptables-backend legacy
+-P INPUT ACCEPT
+##### rockylinux-9 public nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  goto filter_IN_public
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_public {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  jump filter_INPUT_POLICIES_post
+  meta l4proto { icmp, ipv6-icmp } accept
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+  tcp dport 9090 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+}
+##### rockylinux-9 public ipt
+-P INPUT ACCEPT
+##### rockylinux-9 eth0-trusted nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  iifname "eth0" goto filter_IN_trusted
+  goto filter_IN_public
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_public {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  jump filter_INPUT_POLICIES_post
+  meta l4proto { icmp, ipv6-icmp } accept
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+  tcp dport 9090 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+ chain filter_IN_trusted {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_trusted_pre
+  jump filter_IN_trusted_log
+  jump filter_IN_trusted_deny
+  jump filter_IN_trusted_allow
+  jump filter_IN_trusted_post
+  jump filter_INPUT_POLICIES_post
+  accept
+ }
+ chain filter_IN_trusted_pre {
+ }
+ chain filter_IN_trusted_log {
+ }
+ chain filter_IN_trusted_deny {
+ }
+ chain filter_IN_trusted_allow {
+ }
+ chain filter_IN_trusted_post {
+ }
+}
+##### rockylinux-9 eth0-trusted ipt
+-P INPUT ACCEPT
+##### rockylinux-9 docker0-trusted nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  iifname "docker0" goto filter_IN_trusted
+  iifname "eth0" goto filter_IN_public
+  goto filter_IN_public
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_public {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  jump filter_INPUT_POLICIES_post
+  meta l4proto { icmp, ipv6-icmp } accept
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+  tcp dport 9090 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+ chain filter_IN_trusted {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_trusted_pre
+  jump filter_IN_trusted_log
+  jump filter_IN_trusted_deny
+  jump filter_IN_trusted_allow
+  jump filter_IN_trusted_post
+  jump filter_INPUT_POLICIES_post
+  accept
+ }
+ chain filter_IN_trusted_pre {
+ }
+ chain filter_IN_trusted_log {
+ }
+ chain filter_IN_trusted_deny {
+ }
+ chain filter_IN_trusted_allow {
+ }
+ chain filter_IN_trusted_post {
+ }
+}
+##### rockylinux-9 docker0-trusted ipt
+-P INPUT ACCEPT
+##### rockylinux-9 trusted nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  goto filter_IN_trusted
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+ chain filter_IN_trusted {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_trusted_pre
+  jump filter_IN_trusted_log
+  jump filter_IN_trusted_deny
+  jump filter_IN_trusted_allow
+  jump filter_IN_trusted_post
+  jump filter_INPUT_POLICIES_post
+  accept
+ }
+ chain filter_IN_trusted_pre {
+ }
+ chain filter_IN_trusted_log {
+ }
+ chain filter_IN_trusted_deny {
+ }
+ chain filter_IN_trusted_allow {
+ }
+ chain filter_IN_trusted_post {
+ }
+}
+##### rockylinux-9 trusted ipt
+-P INPUT ACCEPT
+##### rockylinux-9 default-trusted-eth0-public nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  iifname "eth0" goto filter_IN_public
+  goto filter_IN_trusted
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_public {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  jump filter_INPUT_POLICIES_post
+  meta l4proto { icmp, ipv6-icmp } accept
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+  tcp dport 9090 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+ chain filter_IN_trusted {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_trusted_pre
+  jump filter_IN_trusted_log
+  jump filter_IN_trusted_deny
+  jump filter_IN_trusted_allow
+  jump filter_IN_trusted_post
+  jump filter_INPUT_POLICIES_post
+  accept
+ }
+ chain filter_IN_trusted_pre {
+ }
+ chain filter_IN_trusted_log {
+ }
+ chain filter_IN_trusted_deny {
+ }
+ chain filter_IN_trusted_allow {
+ }
+ chain filter_IN_trusted_post {
+ }
+}
+##### rockylinux-9 default-trusted-eth0-public ipt
+-P INPUT ACCEPT
+##### rockylinux-9 drop nft
+table inet firewalld { # progname firewalld
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  goto filter_IN_drop
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+ chain filter_IN_drop {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_drop_pre
+  jump filter_IN_drop_log
+  jump filter_IN_drop_deny
+  jump filter_IN_drop_allow
+  jump filter_IN_drop_post
+  jump filter_INPUT_POLICIES_post
+  drop
+ }
+ chain filter_IN_drop_pre {
+ }
+ chain filter_IN_drop_log {
+ }
+ chain filter_IN_drop_deny {
+ }
+ chain filter_IN_drop_allow {
+ }
+ chain filter_IN_drop_post {
+ }
+}
+##### rockylinux-9 drop ipt
+-P INPUT ACCEPT
+##### rockylinux-9 killed nft
+table inet firewalld {
+ chain filter_INPUT {
+  type filter hook input priority filter + 10; policy accept;
+  ct state { established, related } accept
+  ct status dnat accept
+  iifname "lo" accept
+  ct state invalid drop
+  jump filter_INPUT_ZONES
+  reject with icmpx admin-prohibited
+ }
+ chain filter_INPUT_POLICIES_pre {
+  jump filter_IN_policy_allow-host-ipv6
+ }
+ chain filter_INPUT_ZONES {
+  goto filter_IN_public
+ }
+ chain filter_INPUT_POLICIES_post {
+ }
+ chain filter_IN_public {
+  jump filter_INPUT_POLICIES_pre
+  jump filter_IN_public_pre
+  jump filter_IN_public_log
+  jump filter_IN_public_deny
+  jump filter_IN_public_allow
+  jump filter_IN_public_post
+  jump filter_INPUT_POLICIES_post
+  meta l4proto { icmp, ipv6-icmp } accept
+  reject with icmpx admin-prohibited
+ }
+ chain filter_IN_public_pre {
+ }
+ chain filter_IN_public_log {
+ }
+ chain filter_IN_public_deny {
+ }
+ chain filter_IN_public_allow {
+  tcp dport 22 accept
+  ip6 daddr fe80::/64 udp dport 546 accept
+  tcp dport 9090 accept
+ }
+ chain filter_IN_public_post {
+ }
+ chain filter_IN_policy_allow-host-ipv6 {
+  jump filter_IN_policy_allow-host-ipv6_pre
+  jump filter_IN_policy_allow-host-ipv6_log
+  jump filter_IN_policy_allow-host-ipv6_deny
+  jump filter_IN_policy_allow-host-ipv6_allow
+  jump filter_IN_policy_allow-host-ipv6_post
+ }
+ chain filter_IN_policy_allow-host-ipv6_pre {
+ }
+ chain filter_IN_policy_allow-host-ipv6_log {
+ }
+ chain filter_IN_policy_allow-host-ipv6_deny {
+ }
+ chain filter_IN_policy_allow-host-ipv6_allow {
+  icmpv6 type nd-neighbor-advert accept
+  icmpv6 type nd-neighbor-solicit accept
+  icmpv6 type nd-router-advert accept
+  icmpv6 type nd-redirect accept
+  icmpv6 type mld-listener-done accept
+  icmpv6 type mld-listener-query accept
+  icmpv6 type mld-listener-report accept
+  icmpv6 type mld2-listener-report accept
+ }
+ chain filter_IN_policy_allow-host-ipv6_post {
+ }
+}
+##### rockylinux-9 killed ipt
+-P INPUT ACCEPT
+##### rockylinux-9 stopped nft
+##### rockylinux-9 stopped ipt
+-P INPUT ACCEPT
+##### rockylinux-9 ipt-drop nft
+table ip filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  ct state established counter packets 7 bytes 420 accept
+  tcp dport 22 counter packets 7 bytes 420 accept
+ }
+}
+##### rockylinux-9 ipt-drop ipt
+-P INPUT DROP
+-A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT
+-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT
+##### rockylinux-9 ipt-drop-open nft
+table ip filter {
+ chain INPUT {
+  type filter hook input priority filter; policy drop;
+  counter packets 7 bytes 420 accept
+  ct state established counter packets 7 bytes 420 accept
+  tcp dport 22 counter packets 7 bytes 420 accept
+ }
+}
+##### rockylinux-9 ipt-drop-open ipt
+-P INPUT DROP
+-A INPUT -j ACCEPT
+-A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT
+-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT

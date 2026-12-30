@@ -1,0 +1,59 @@
+{{- if .Values.backup.enabled }}
+{{- /* The scratch folder counts as the container's storage: the limit follows its size. */}}
+{{- $res := deepCopy .Values.backup.resources }}
+{{- $_ := set $res "limits" (merge (dict "ephemeral-storage" .Values.backup.workSize) ($res.limits | default dict)) }}
+# Encrypted database backups to an S3-compatible bucket (docs/operations.md#backup-and-restore).
+# The pod holds only the age PUBLIC key: it can write backups but not read them.
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: {{ .Release.Name }}-backup, labels: { app.kubernetes.io/name: dnb-backup, app.kubernetes.io/instance: {{ .Release.Name }} } }
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: {{ .Values.backup.timeoutSeconds }}
+      template:
+        metadata: { labels: { app.kubernetes.io/name: dnb-backup, app.kubernetes.io/instance: {{ .Release.Name }} } }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false      # no DNB_API_SERVICE_HOST and the like among the settings
+          securityContext: { runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: backup
+              image: "{{ .Values.backup.image.repository }}:{{ .Values.backup.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: [backup]
+              env:
+                - { name: DNB_BACKUP_DIR, value: "" }          # pods are ephemeral: the bucket is the destination
+                - { name: TMPDIR, value: /work }
+                {{- if .Values.extraCaCerts }}
+                - { name: PGSSLROOTCERT, value: {{ .Values.backup.sslRootCert | default "/extra-ca/ca.crt" | quote }} }
+                {{- end }}
+                - { name: DNB_BACKUP_KEEP_DAILY, value: {{ .Values.backup.keepDaily | quote }} }
+                - { name: DNB_BACKUP_KEEP_WEEKLY, value: {{ .Values.backup.keepWeekly | quote }} }
+              # PGHOST, PGUSER, PGPASSWORD (a role that is not filtered by row-level security: superuser or
+              # BYPASSRLS), DNB_BACKUP_AGE_RECIPIENTS, DNB_BACKUP_S3_BUCKET, AWS_ACCESS_KEY_ID,
+              # AWS_SECRET_ACCESS_KEY and optionally DNB_BACKUP_S3_ENDPOINT / _REGION / _PREFIX. For a managed database also
+              # PGSSLMODE=verify-full (and, if its certificate is from a public authority, PGSSLROOTCERT=system; with extraCaCerts set
+              # backup.sslRootCert=system instead, because the chart names that file here and wins over the secret):
+              # without it the connection isn't checked.
+              envFrom: [{ secretRef: { name: {{ .Values.backup.existingSecret }} } }]
+              resources: {{- toYaml $res | nindent 16 }}
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                {{- if .Values.extraCaCerts }}
+                - { name: extra-ca, mountPath: /extra-ca, readOnly: true }
+                {{- end }}
+          volumes:
+            - { name: work, emptyDir: { sizeLimit: {{ .Values.backup.workSize }} } }
+            {{- if .Values.extraCaCerts }}
+            - { name: extra-ca, configMap: { name: {{ .Values.extraCaCerts | quote }} } }
+            {{- end }}
+{{- end }}

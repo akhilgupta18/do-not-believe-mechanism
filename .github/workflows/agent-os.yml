@@ -1,0 +1,128 @@
+name: Device agent on Windows and macOS
+# The device agent on real Windows and macOS machines, against the real API (on an in-memory database):
+# its unit tests, what it reports, the device certificate in the person's store, and installing it as a service.
+# On every pull request that touches the agent, or what it is tested with (scripts/agent-os-needed.mjs decides, for each system). By hand
+# (Actions → this workflow → Run workflow) after pushing to main directly: not at every push, Windows and macOS machines are slow and dear.
+# A release runs it by itself, and nothing is published unless all of it passes (release.yml). A pull request from a fork gets no secrets:
+# there are none here, and this is `pull_request`, never `pull_request_target`.
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions: { contents: read }
+concurrency: { group: "agent-os-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  needed:
+    name: Which systems does this change concern?
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: { windows: "${{ steps.which.outputs.windows }}", macos: "${{ steps.which.outputs.macos }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, package-manager-cache: false }
+      - id: which
+        run: node scripts/agent-os-needed.mjs "$BASE" | tee -a "$GITHUB_OUTPUT"
+        env: { BASE: "${{ github.event.pull_request.base.sha }}" }
+  windows-install:
+    name: "Windows: as a SYSTEM service (who may change the program, install, reinstall, crash, the store of a person without administrator rights, lost)"
+    needs: needed
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.needed.outputs.windows == 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Build dnb-agent.exe (Node single executable)
+        shell: bash
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+          "$RUNNER_TEMP/sea/dnb-agent.exe" facts
+      - name: Install and check
+        shell: powershell   # Windows PowerShell 5.1, what administrators have by default
+        run: .\tests\windows\install.ps1 -AgentExe "$env:RUNNER_TEMP\sea\dnb-agent.exe"
+
+  windows-user:
+    name: "Windows: unit tests and everything a person does (store, claim, renewal, lost, enroll again)"
+    needs: needed
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.needed.outputs.windows == 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Agent and certificate tests on Windows
+        run: npx vitest run apps/agent tests/security/review19-devices.test.ts
+      - name: Build dnb-agent.exe (Node single executable)
+        shell: bash
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+      - name: As the person (store, claim, renewal, lost, enroll again)
+        shell: bash
+        # Where only administrators may write: the runner is one, and the agent wouldn't enroll from another folder.
+        run: |
+          mkdir -p "/c/Program Files/DoNotBelieveTest" && cp "$RUNNER_TEMP/sea/dnb-agent.exe" "/c/Program Files/DoNotBelieveTest/"
+          node tests/agent-os/flows.mjs "C:\Program Files\DoNotBelieveTest\dnb-agent.exe" windows
+
+  macos-keychain:
+    name: "macOS: the browsers' key in a real keychain, on each supported version"
+    needs: needed
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.needed.outputs.macos == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-26] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - run: sw_vers -productVersion && npx vitest run apps/agent/src/macKeychain.test.ts
+  macos:
+    name: "macOS: unit tests, everything a person does, and the launchd daemon"
+    needs: needed
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.needed.outputs.macos == 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Agent and certificate tests on macOS
+        run: npx vitest run apps/agent tests/security/review19-devices.test.ts
+      - name: Build dnb-agent (Node single executable)
+        if: ${{ !cancelled() }}   # one run says everything
+        run: |
+          node scripts/build-clients.mjs        # as in a release, and as the guide says
+          mkdir -p "$RUNNER_TEMP/sea" && cp dist/clients/dnb-agent* "$RUNNER_TEMP/sea/"
+          "$RUNNER_TEMP/sea/dnb-agent" facts
+      - name: As the person (login keychain, claim, renewal, lost, enroll again)
+        if: ${{ !cancelled() }}   # one run says everything
+        run: node tests/agent-os/flows.mjs "$RUNNER_TEMP/sea/dnb-agent" macos
+      - name: As a launchd daemon (who may change it, install, crash, the person's keychain, reinstall, lost)
+        if: ${{ !cancelled() }}   # one run says everything
+        run: tests/macos/install.sh "$RUNNER_TEMP/sea/dnb-agent"
+
+  result:
+    # The one to require before a merge (.github/rulesets/protect-main.json): it always ends, also when nothing was needed.
+    name: Device agent on Windows and macOS
+    if: always()
+    needs: [needed, windows-install, windows-user, macos-keychain, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: node scripts/agent-os-needed.mjs --result
+        env: { EVENT: "${{ github.event_name }}", NEEDS: "${{ toJSON(needs) }}" }

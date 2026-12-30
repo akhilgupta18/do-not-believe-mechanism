@@ -1,0 +1,57 @@
+# Rules of our own for `make security-scan`: the public ones miss these. The scan first checks
+# them on an example of each (scripts/security-scan.sh).
+rules:
+  - id: dnb-shell
+    message: A program is started through a shell, or from a text put together. Use execFile/spawn with a list of arguments.
+    severity: ERROR
+    languages: [typescript, javascript]
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: 'exec($A, ...)'
+              - pattern: 'execSync($A, ...)'
+          - pattern-inside: |
+              import { ..., $F, ... } from 'node:child_process';
+              ...
+          - pattern-not: exec("...", ...)
+          - pattern-not: execSync("...", ...)
+      - pattern: "$F($A, $B, { ..., shell: true, ... })"
+      - pattern: "$F($A, { ..., shell: true, ... })"
+  - id: dnb-code-from-text
+    message: Text is run as a program.
+    severity: ERROR
+    languages: [typescript, javascript]
+    pattern-either:
+      - pattern: 'eval(...)'
+      - pattern: 'new Function(...)'
+  - id: dnb-tls-unchecked
+    message: The certificate of the other side is not checked.
+    severity: ERROR
+    languages: [typescript, javascript]
+    pattern-either:
+      - pattern: "{ ..., rejectUnauthorized: false, ... }"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = ...
+  - id: dnb-weak-random
+    message: Math.random() can be guessed. Use randomBytes/randomInt, or say why it doesn't matter.
+    severity: ERROR
+    languages: [typescript, javascript]
+    pattern: Math.random()
+    paths: { include: ["apps/*/src/**", "packages/*/src/**"] }
+  - id: dnb-server-request
+    message: The server asks an address. Go through lib/ssrf.ts (safeGetJson, safePost, …), which refuses internal ones, or say why this address is fixed.
+    severity: ERROR
+    languages: [typescript]
+    pattern-either:
+      - pattern: 'fetch(...)'
+      - pattern: 'http.request(...)'
+      - pattern: 'https.request(...)'
+    paths: { include: ["apps/api/src/**"], exclude: ["apps/api/src/lib/ssrf.ts"] }
+  - id: dnb-sql-from-request
+    message: Something of the request is written into the text of an SQL statement. Use a parameter ($1).
+    severity: ERROR
+    languages: [typescript]
+    patterns:
+      - pattern-either:
+          - pattern: "$DB.query(`...${$X}...`, ...)"
+          - pattern: "$DB.one(`...${$X}...`, ...)"
+      - metavariable-regex: { metavariable: $X, regex: "^(req|body|q|query|params)\\b[.\\[]" }

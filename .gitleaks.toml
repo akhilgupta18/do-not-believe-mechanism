@@ -1,0 +1,23 @@
+# Secrets in the files and in every commit (make security-scan). The rules are those of Gitleaks; below is what looks like a secret
+# and is none. Exact values and shapes only, never whole folders: a real key in a test must still be found.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up passwords and codes of the tests, throwaway keys of the drills, the example from RFC 6455"
+regexTarget = "line"
+regexes = [
+  '''A-long-Passw0rd-1|Sweep-Passw0rd-123|Seven-calm-Rivers-41|1q2w3e4r5t6y''',
+  '''MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=''',
+  '''dGhlIHNhbXBsZSBub25jZQ==|ZG8gbm90IGJlbGlldmUhIQ==''',
+  '''#token=inv_1234567890123456789012''',
+]
+
+[[allowlists]]
+description = "Programs that write a key they have just made, and the first line of a key in a pattern"
+regexTarget = "line"
+regexes = [
+  '''-----BEGIN (OPENSSH )?PRIVATE KEY-----\\n(\$\{|AAA)''',
+  '''curl -sf? -u ["']\$''',
+  '''new XMLParser\(''',
+]

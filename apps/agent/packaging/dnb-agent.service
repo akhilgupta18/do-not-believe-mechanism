@@ -1,0 +1,73 @@
+# systemd unit (Linux). Install: copy to /etc/systemd/system/, then
+#   sudo dnb-agent enroll --url https://access.example.com   (open the link it prints, type the code the portal shows)
+#   sudo systemctl enable --now dnb-agent
+# Runs as root so it can read firewall rules and DMI serials. The agent only READS system state, apart from the certificate in people's
+# browsers. That is what it does, not what it could: the limits below don't isolate it from this computer (docs/threat-model.md, R34).
+[Unit]
+Description=Do Not Believe device agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=DNB_AGENT_STATE_DIR=/var/lib/dnb-agent
+# A home folder on a network drive that is down can keep a few of these waiting; the others carry on with the check-ins.
+Environment=UV_THREADPOOL_SIZE=16
+ExecStart=/usr/local/bin/dnb-agent run --interval 300
+Restart=on-failure
+RestartSec=30
+# Hardening: read-only system, private state directory, no new privileges.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Not read-only: after each certificate renewal the agent updates the device certificate in the user's browser
+# stores (~/.pki/nssdb and Firefox profiles, as that user); with /home read-only those updates fail and browsers
+# lose the device certificate a week later. The rest of the system stays read-only (ProtectSystem=strict).
+ProtectHome=no
+StateDirectory=dnb-agent
+StateDirectoryMode=0700
+# Fedora and Red Hat: dnf lists the waiting security updates only if it can write its log (here: /run/dnb-agent) and
+# its own cache. Nothing is installed or downloaded. "-": not there on other distributions.
+RuntimeDirectory=dnb-agent
+RuntimeDirectoryMode=0700
+ReadWritePaths=-/var/cache/dnf -/var/cache/libdnf5
+PrivateTmp=yes
+# The real ones, to read only: known-bad files are looked for there.
+BindReadOnlyPaths=/tmp:/run/dnb-agent/real/tmp /var/tmp:/run/dnb-agent/real/var/tmp
+Environment=DNB_AGENT_REAL_TMP=/run/dnb-agent/real
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+# The privileges root keeps here, and what for:
+#   CAP_DAC_OVERRIDE       read any file (sudo rules, people's home folders) and use the TPM
+#   CAP_SETUID, CAP_SETGID run the browsers' certificate tools as the person whose browsers they are, not as root; and look at the
+#                          programs of each user as that user
+#   CAP_NET_ADMIN          read the firewall's rules (Linux has no privilege for only reading them)
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_NET_ADMIN
+# Other programs are not changed: not through /proc, and not with the calls below. Nor can a key be put in root's home.
+ReadOnlyPaths=/proc -/root
+# Who may talk to these can have programs started as root, outside these limits. The agent needs none of them.
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/systemd/io.systemd.Manager -/run/snapd.socket -/run/snapd-snap.socket
+InaccessiblePaths=-/run/docker.sock -/run/podman -/run/containerd -/run/crio -/run/libvirt
+# This raises the bar, it is no wall: CAP_SETUID still leads out through a program somebody has running (docs/threat-model.md, R34).
+# Programs start from the system's folders only. "/" alone would leave out what systemd mounts for this service: /tmp, /home, and the
+# folders it may write to. So these are named (tests/linux/service.sh tries each).
+NoExecPaths=/ /tmp /var/tmp /home -/root /run /run/dnb-agent /run/dnb-agent/real/tmp /run/dnb-agent/real/var/tmp /var /var/lib/dnb-agent -/var/cache/dnf -/var/cache/libdnf5 /dev/shm
+ExecPaths=/usr -/bin -/sbin -/lib -/lib64
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev pidfd_getfd @module @reboot @swap @raw-io
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+# No disks: root could otherwise write to them directly, past the read-only system. Only the TPM, for the agent's key.
+DevicePolicy=closed
+DeviceAllow=/dev/tpmrm0 rw
+# Not ProtectKernelModules: that also hides /usr/lib/modules, and whether a newer kernel waits for a restart is read there. Loading a
+# module takes a privilege and calls that this service doesn't have anyway (above).
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=multi-user.target

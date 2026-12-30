@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security vulnerability
+    url: https://github.com/akhilgupta18/do-not-believe-mechanism/security/advisories/new
+    about: Report it privately, never in a public issue.
+  - name: Questions about setting it up
+    url: https://github.com/akhilgupta18/do-not-believe-mechanism/blob/main/docs/troubleshooting.md
+    about: Most problems are answered in Troubleshooting.

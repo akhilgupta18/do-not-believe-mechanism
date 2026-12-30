@@ -1,0 +1,13 @@
+# Only programs: guides, YAML and generated files have a layout of their own.
+*
+!*/
+!*.ts
+!*.tsx
+!*.mjs
+!*.css
+node_modules
+dist
+coverage
+.data
+docs/security-reviews
+apps/web/coverage

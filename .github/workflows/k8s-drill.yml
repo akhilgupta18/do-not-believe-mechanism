@@ -1,0 +1,32 @@
+name: Kubernetes drill
+# The Helm charts on a real cluster (minikube with Calico and Envoy Gateway), as docs/install-kubernetes.md describes them.
+# It takes too long for every push: every week, and whenever the charts or the drill change.
+on:
+  schedule: [{ cron: "41 4 * * 2" }]
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ["infra/helm/**", "infra/docker/**", "scripts/k8s-drill.sh", "scripts/k8s-drill/**", "scripts/stack-drill/client.mjs", ".github/workflows/k8s-drill.yml"]
+  pull_request:
+    paths: ["infra/helm/**", "infra/docker/**", "scripts/k8s-drill.sh", "scripts/k8s-drill/**", "scripts/stack-drill/client.mjs", ".github/workflows/k8s-drill.yml"]
+permissions: { contents: read }
+concurrency: { group: "k8s-drill-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  drill:
+    name: The Helm charts on minikube
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --ignore-scripts
+      - name: Build images
+        run: |
+          docker build -f infra/docker/api.Dockerfile -t dnb-api:local .
+          docker build -f infra/docker/connector.Dockerfile -t dnb-connector:local .
+          docker build -f infra/docker/backup.Dockerfile -t dnb-backup:local .
+      - run: scripts/docker-pull.sh postgres:16-alpine
+      - name: Start the cluster (minikube, kubectl and helm come with the runner)
+        run: minikube start -p dnb-test --driver=docker --cni=calico --memory=6g --wait=all
+      - run: scripts/k8s-drill.sh

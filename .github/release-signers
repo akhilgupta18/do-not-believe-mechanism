@@ -1,0 +1,6 @@
+# Who may sign release tags: one line for each person, "<email> namespaces="git" <public SSH key>". Read from main only
+# (scripts/check-release-tag.sh). Without a line here nothing can be released. To add yourself, on your own computer:
+#   ssh-keygen -t ed25519 -f ~/.ssh/dnb-release                       # best on a security key: -t ed25519-sk
+#   git config gpg.format ssh && git config user.signingkey ~/.ssh/dnb-release.pub
+#   echo "$(git config user.email) namespaces=\"git\" $(cat ~/.ssh/dnb-release.pub)" >> .github/release-signers
+61245313+akhilgupta18@users.noreply.github.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbV0JLQkAw5ssd/eHnj+sHVHmiVVikkpub6QrLbY2nn

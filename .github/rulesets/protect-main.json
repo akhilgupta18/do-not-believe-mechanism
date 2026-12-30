@@ -1,0 +1,92 @@
+{
+  "name": "protect-main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "~DEFAULT_BRANCH"
+      ],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "pull_request"
+    }
+  ],
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "require_code_owner_review": true,
+        "dismiss_stale_reviews_on_push": true,
+        "require_last_push_approval": true,
+        "required_review_thread_resolution": true,
+        "allowed_merge_methods": [
+          "squash",
+          "rebase",
+          "merge"
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Lint, unit, API, security and web tests (backend on real PostgreSQL)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Backend suite in memory (PGlite)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Device agent on Linux (the packaged program, as the person and as a service)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Browser end-to-end (headless Chromium)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Secrets, dangerous code and settings, known holes",
+            "integration_id": 15368
+          },
+          {
+            "context": "Dependency audit and image scan",
+            "integration_id": 15368
+          },
+          {
+            "context": "Device agent on Windows and macOS",
+            "integration_id": 15368
+          }
+        ]
+      }
+    },
+    {
+      "type": "code_scanning",
+      "parameters": {
+        "code_scanning_tools": [
+          {
+            "tool": "CodeQL",
+            "security_alerts_threshold": "medium_or_higher",
+            "alerts_threshold": "errors"
+          }
+        ]
+      }
+    }
+  ]
+}
